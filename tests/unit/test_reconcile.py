@@ -12,7 +12,7 @@ from sqlalchemy import select
 from heliopuddle.config.models import RuleConfig
 from heliopuddle.server import models
 from heliopuddle.server.context import AppContext
-from heliopuddle.server.database.orm import File, FileStorageLocation
+from heliopuddle.server.database.orm import File, FileStorageLocation, RuleState
 from heliopuddle.server.schemas import FileState
 from heliopuddle.server.services import transfer
 from heliopuddle.server.services.reconcile import reconcile
@@ -132,6 +132,37 @@ def test_reconcile_reaches_a_fixed_point_and_a_second_run_changes_nothing(
     assert dump(ctx) == rows
     assert snapshot_stores(roots) == stores
     assert_invariants(ctx)
+
+
+def rule_state(ctx: AppContext, name: str) -> RuleState | None:
+    with ctx.sessionmaker() as session:
+        return session.scalar(select(RuleState).where(RuleState.rule_name == name))
+
+
+@pytest.mark.req("SVC-06")
+def test_reconcile_records_rule_progress_like_a_normal_run(
+    ctx: AppContext, roots: dict[str, Path]
+) -> None:
+    """Last success and the watermark move after a reconcile, not only after a rule run."""
+    use(
+        ctx,
+        rule("stage", "move", "primary", "secondary"),
+        rule("idle", "copy", "tertiary", "secondary"),
+    )
+    put(roots["primary"], "move/a.dat", b"alpha")
+    put(roots["primary"], "move/b.dat", b"bravo")
+    reconcile.fn("demo")
+    stage, idle = rule_state(ctx, "stage"), rule_state(ctx, "idle")
+    assert stage is not None and stage.last_success_at is not None
+    assert stage.watermark_at is not None and stage.watermark_id is not None
+    # A rule with nothing to do still succeeded.
+    assert idle is not None and idle.last_success_at is not None and idle.watermark_at is None
+    first = stage.last_success_at
+
+    reconcile.fn("demo")
+    again = rule_state(ctx, "stage")
+    assert again is not None and again.last_success_at is not None
+    assert again.last_success_at > first
 
 
 @pytest.mark.req("SVC-06")
@@ -288,6 +319,11 @@ def test_a_failed_file_does_not_stop_the_pass_or_start_another(
     assert present(roots["secondary"]) == {"move/a.dat", "move/c.dat"}
     assert present(roots["tertiary"]) == {"move/a.dat", "move/c.dat"}  # the next rule ran
     assert attempts.count("move/b.dat") == 1  # no second pass
+    # A rule with a failed file keeps its progress, so incremental runs retry it.
+    failed = rule_state(ctx, "r1")
+    assert failed is None or (failed.last_success_at is None and failed.watermark_at is None)
+    passed = rule_state(ctx, "r2")
+    assert passed is not None and passed.last_success_at is not None
     assert_invariants(ctx)
 
 

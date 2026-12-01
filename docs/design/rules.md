@@ -317,7 +317,9 @@ phase calls the batch function with the returned continuation until no work
 remains, waiting `pause_between_runs` between batches, and never schedules a
 successor. Batch limits still bound each batch and progress is saved after
 each batch exactly as in a normal run, so a failed reconcile resumes cheaply
-when run again. Nothing new is queued or stored.
+when run again. A rule's progress (its watermark, and `last_success_at` once
+its chain has no work left) is recorded the same way, so the Rules page shows
+a reconcile like any other run. Nothing new is queued or stored.
 
 ### Fixed point
 
@@ -346,7 +348,8 @@ rules. When the pass ends the reconcile fails, listing every failure. If
 failures reach `reconcile.max_failures` (default 5) the reconcile fails at
 once. After any failure no further pass starts, so a fixed point is never
 claimed over failed work. Continuing past a failed file never moves a rule's
-persisted incremental watermark past it: full mode walks file ids inline.
+persisted incremental watermark past it: once a file of a rule has failed,
+reconcile records no further progress for that rule.
 
 A failed index or verify batch, or an incomplete repair, fails the reconcile
 immediately, naming the phase and storage location (`reconcile index of
