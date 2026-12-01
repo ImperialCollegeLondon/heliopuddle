@@ -47,8 +47,8 @@ def reconcile_now(
 ) -> Response:
     """Start a reconcile run and redirect to the Overview with its notice."""
     verify = form_bool(form.get("verify", [""])[0], "verify")
-    # The select lists every rule; when it was offered, what is selected is the
-    # choice (all of them sends None, none of them sends an empty list).
+    # The form has a checkbox per rule; when it was offered, what is ticked is
+    # the choice (all of them sends None, none of them sends an empty list).
     rules: list[str] | None = None
     if form.get("has_rules"):
         rules = form.get("rules", [])

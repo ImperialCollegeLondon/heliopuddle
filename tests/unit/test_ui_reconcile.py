@@ -18,24 +18,23 @@ def two_rules() -> Factory:
     return Factory(rules=[rule(), other])
 
 
-def test_form_has_verify_and_all_rules_selected_by_default() -> None:
+def test_form_has_verify_and_all_rules_ticked_by_default() -> None:
     html = ui_client(two_rules()).get("/projects/demo").text
     assert "/projects/demo/reconcile" in html
     assert 'name="verify"' in html
-    assert 'name="rules"' in html and "multiple" in html
-    assert '<option value="archive" selected>' in html
-    assert '<option value="other" selected>' in html
+    assert "<select" not in html.split("/projects/demo/reconcile")[1].split("</form>")[0]
+    assert '<input type="checkbox" name="rules" value="archive" checked>' in html
+    assert '<input type="checkbox" name="rules" value="other" checked>' in html
     assert "Reconcile now" in html
 
 
-@pytest.mark.req("UI-08")
-def test_a_single_rule_still_shows_a_multi_row_picker() -> None:
-    """With one rule a size-1 multi-select looks like a single-choice dropdown."""
+def test_a_single_rule_is_a_single_checkbox() -> None:
     html = ui_client(Factory(rules=[rule()])).get("/projects/demo").text
-    assert '<select name="rules" multiple size="2">' in html
+    assert html.count('type="checkbox" name="rules"') == 1
+    assert '<input type="checkbox" name="rules" value="archive" checked>' in html
 
 
-def test_form_without_rules_has_no_select() -> None:
+def test_form_without_rules_has_no_rule_checkboxes() -> None:
     html = ui_client(Factory()).get("/projects/demo").text
     assert 'name="verify"' in html
     assert 'name="rules"' not in html
