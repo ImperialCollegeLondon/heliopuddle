@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from heliopuddle.client import HelioPuddleError
-from tests.unit._ui_helpers import RUN_ID, Factory, ui_client
+from tests.unit._ui_helpers import RUN_ID, UI_DIR, Factory, section, ui_client
 from tests.unit.test_ui_rules import rule
 
 pytestmark = pytest.mark.req("UI-08")
@@ -95,3 +95,13 @@ def test_api_errors_render_the_error_page(status: int) -> None:
 def test_invalid_verify_value_is_a_bad_request() -> None:
     response = ui_client(two_rules()).post("/projects/demo/reconcile", data={"verify": "maybe"})
     assert response.status_code == 400
+
+
+def test_many_rules_sit_in_a_scrolling_list() -> None:
+    """A long rule list scrolls inside the menu instead of overflowing it."""
+    many = [rule().model_copy(update={"name": f"rule-{i:02d}"}) for i in range(30)]
+    html = ui_client(Factory(rules=many)).get("/projects/demo").text
+    box = section(html, '<div class="checks rule-checks">', "</div>")
+    assert box.count('type="checkbox" name="rules"') == 30
+    css = (UI_DIR / "static" / "hp.css").read_text()
+    assert ".rule-checks {" in css and "overflow-y: auto" in section(css, ".rule-checks {", "}")

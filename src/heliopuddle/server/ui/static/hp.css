@@ -363,7 +363,16 @@ input:focus, select:focus, textarea:focus { outline: 0; border-color: #8F95E8; b
 fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .checks { display: flex; flex-direction: column; gap: 8px; }
 .checks legend { margin-bottom: 8px; }
-.rule-checks { max-height: 168px; overflow-y: auto; }
+/* Many rules scroll inside the menu; the shadows show there is more above or below. */
+.rule-checks {
+  max-height: 168px; overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere;
+  background:
+    linear-gradient(var(--surface) 50%, transparent) top / 100% 24px no-repeat local,
+    linear-gradient(transparent, var(--surface) 50%) bottom / 100% 24px no-repeat local,
+    radial-gradient(farthest-side at 50% 0, rgba(15, 23, 42, .22), transparent) top / 100% 10px no-repeat scroll,
+    radial-gradient(farthest-side at 50% 100%, rgba(15, 23, 42, .22), transparent) bottom / 100% 10px no-repeat scroll;
+}
+.rule-checks .check input { flex: none; }
 
 .switch {
   position: relative; flex: none;

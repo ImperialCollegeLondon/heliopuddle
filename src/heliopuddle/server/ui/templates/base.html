@@ -69,11 +69,13 @@
               <label class="check"><input type="checkbox" name="verify" value="true"> Verify (re-hash every available copy)</label>
               {% if actions.rules %}
               <input type="hidden" name="has_rules" value="1">
-              <fieldset class="checks rule-checks">
+              <fieldset class="checks">
                 <legend class="lbl">Rules</legend>
-                {% for name in actions.rules %}
-                <label class="check"><input type="checkbox" name="rules" value="{{ name }}" checked> {{ name }}</label>
-                {% endfor %}
+                <div class="checks rule-checks">
+                  {% for name in actions.rules %}
+                  <label class="check"><input type="checkbox" name="rules" value="{{ name }}" checked> {{ name }}</label>
+                  {% endfor %}
+                </div>
               </fieldset>
               {% endif %}
               <button class="btn btn-pri" type="submit">Reconcile now</button>
