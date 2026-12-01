@@ -105,7 +105,10 @@ time. Durations are written back as days, hours, minutes and seconds.
 1. SQL filters live, non-ignored files with an `available`, unowned copy in
    the active source storage location. It also filters `is_latest`, content
    dates, age and the escaped SQL `LIKE` prefix of each include glob.
-2. Python applies exact include and exclude globs using the shared matcher.
+2. Python applies exact include and exclude globs using the shared matcher
+   (`globs.glob_match_tree`). A glob also matches every file below a folder it
+   matches, so `exclude: [sci/2026/03]` (with or without a trailing `/`)
+   leaves out everything in that folder, as in `.gitignore`.
 3. Limits count selected files, not SQL candidates rejected by exact globs.
 
 Every age bound is a SQL condition on its date (see [Age criteria](#age-criteria));

@@ -129,7 +129,8 @@ create one run.
 *Verify:* unit tests with racing probes; integration test with two processes.
 
 **SVC-04 (M4, amended M6A)** Match criteria select exactly the expected
-files: include/exclude globs; `is_latest` (`null` every version, `true` latest
+files: include/exclude globs, where a glob that matches a folder also matches
+every file below it (amended M7); `is_latest` (`null` every version, `true` latest
 only, `false` all but the latest); ignored-file exclusion; and `age`, any
 combination of `modified`, `created`, `content_date` and `arrived`, each with
 `older_than` and/or `younger_than` given as a duration or an absolute ISO

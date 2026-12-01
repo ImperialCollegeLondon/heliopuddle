@@ -8,7 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from heliopuddle.config.models import VersionRule
-from heliopuddle.globs import glob_match, literal_prefix
+from heliopuddle.globs import glob_match, glob_match_tree, literal_prefix
 from heliopuddle.versioning import (
     MAX_VERSION_NUMBER,
     MAX_VERSION_TEXT,
@@ -220,6 +220,23 @@ def test_valid_rules() -> None:
 )
 def test_glob_match(path: str, pattern: str, expected: bool) -> None:
     assert glob_match(path, pattern) is expected
+
+
+@pytest.mark.parametrize(
+    ("path", "pattern", "expected"),
+    [
+        ("a/b/c.cdf", "a/b", True),
+        ("a/b/c.cdf", "a/b/", True),
+        ("a/b/c.cdf", "a/*", True),
+        ("a/b/c.cdf", "a/b/c.cdf", True),
+        ("a/bc/d.cdf", "a/b", False),
+        ("a/b", "a/b/c", False),
+        ("x/a/b/c.cdf", "a/b", False),
+        ("x/a/b/c.cdf", "**/b", True),
+    ],
+)
+def test_glob_match_tree(path: str, pattern: str, expected: bool) -> None:
+    assert glob_match_tree(path, pattern) is expected
 
 
 def test_literal_prefix() -> None:
