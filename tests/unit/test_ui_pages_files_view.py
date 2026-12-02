@@ -240,3 +240,21 @@ def test_download_without_an_available_copy_or_in_another_project_is_404() -> No
     broken = Factory(files=[make_file(1)], error=HelioPuddleError(503, "down"))
     assert ui_client(broken).get("/projects/demo/files/1/download").status_code == 503
     assert all(c.closed for c in no_copy.made + other.made + broken.made)
+
+
+@pytest.mark.req("UI-12")
+def test_path_column_keeps_the_file_name_and_offers_a_width_handle() -> None:
+    """Long paths: the folder and name are separate parts and the header has a resize handle."""
+    html = ui_client(fleet_factory()).get("/projects/demo/files").text
+    head = section(html, "<thead>", "</thead>")
+    handle = re.search(r'<span class="col-resize"[^>]*>', head)
+    assert handle is not None
+    # Hidden until hp.js shows it, so a page without JavaScript shows no dead control.
+    assert " hidden" in handle.group(0) and 'role="separator"' in handle.group(0)
+    for row in rows_by_id(html).values():
+        link = re.search(r'<a class="path-link[^>]*title="([^"]+)" aria-label="([^"]+)"', row)
+        assert link is not None and link.group(1) == link.group(2)
+        folder, _, name = link.group(1).rpartition("/")
+        assert f'<span class="name">{name}</span>' in row
+        if folder:
+            assert f'<span class="dir">{folder}/</span>' in row
