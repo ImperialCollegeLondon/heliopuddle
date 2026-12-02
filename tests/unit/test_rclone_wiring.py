@@ -30,7 +30,7 @@ REMOTE_CONF = "[archive]\ntype = memory\n"
 def fake_rclone(tmp_path: Path) -> Path:
     exe = tmp_path / "bin" / "rclone"
     exe.parent.mkdir()
-    exe.write_text("#!/bin/sh\nexit 0\n")
+    exe.write_text('#!/bin/sh\n[ "$1" = version ] && echo "rclone v1.76.0"\nexit 0\n')
     exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
     return exe
 
@@ -106,6 +106,21 @@ def test_problems_name_a_missing_binary(settings: Settings, tmp_path: Path) -> N
         rclone.configure(binary=None, auto_download=True)
     assert len(problems) == 1
     assert "not an executable" in problems[0]
+
+
+@pytest.mark.req("STO-20", "DEP-21")
+def test_problems_name_an_rclone_too_old_to_use(settings: Settings, tmp_path: Path) -> None:
+    old = tmp_path / "rclone"
+    old.write_text('#!/bin/sh\necho "rclone v1.60.1-DEV"\n')
+    old.chmod(0o755)
+    rclone.configure(binary=str(old), auto_download=False)
+    try:
+        problems = rclone_hooks.rclone_problems(
+            "rclone://archive/p", {"config_file": str(tmp_path / "rclone.conf")}
+        )
+    finally:
+        rclone.configure(binary=None, auto_download=True)
+    assert problems == [f"rclone {str(old)!r} is version 1.60.1; hp needs rclone 1.76.0 or newer"]
 
 
 @pytest.mark.req("STO-20")

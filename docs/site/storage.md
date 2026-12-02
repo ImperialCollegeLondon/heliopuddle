@@ -254,3 +254,9 @@ The Docker image includes rclone. Elsewhere heliopuddle uses
 downloads a pinned rclone release (its SHA256 checked) into the data
 directory. Set `HELIOPUDDLE_RCLONE_AUTO_DOWNLOAD=false` to turn the download
 off; a storage location then stays incomplete until rclone is installed.
+
+heliopuddle needs rclone 1.76.0 or newer. An older `rclone` on the `PATH` (Debian
+and Ubuntu packages are 1.60) is ignored in favour of the download; an older
+`HELIOPUDDLE_RCLONE_BINARY` makes the rclone storage locations incomplete,
+with the version in the problem. A failed download is retried after 10
+minutes at the earliest.

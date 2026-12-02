@@ -331,7 +331,19 @@ the pinned release (`heliopuddle/storage/rclone/binary.py`) from
 `<data dir>/bin/rclone-v<ver>/`, checking its SHA256 against values pinned
 in that module (rclone's `SHA256SUMS` are PGP-signed; pinning them avoids
 needing gpg). `HELIOPUDDLE_RCLONE_AUTO_DOWNLOAD=false` disables it. A failure
-makes the rclone storage locations incomplete.
+makes the rclone storage locations incomplete. A failed download is
+remembered for 10 minutes (`DOWNLOAD_RETRY_AFTER`) and not retried before,
+so the problem check that runs on every storage-location listing does not
+wait for the download on a host without network.
+
+A configured or `PATH` binary must be at least `MIN_RCLONE_VERSION`
+(1.76.0), read once per binary from `rclone version`: rcd cannot listen on a
+Unix socket before 1.61, and before 1.76 `operations/stat` fails the whole
+call when `hashTypes` names `crc32c`, which verify asks for (checked against
+1.60.1 to 1.76.0). An older one on `PATH` (distribution packages are 1.60) is
+skipped with a warning, falling through to the pinned download; an older
+configured `HELIOPUDDLE_RCLONE_BINARY` is unavailable, which the problem check
+reports. The pinned download is not version-checked.
 
 ### Constraints
 

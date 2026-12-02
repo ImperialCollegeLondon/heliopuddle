@@ -31,6 +31,14 @@ from typing import Any
 from urllib.parse import unquote
 
 HASHERS = {"md5": hashlib.md5, "sha1": hashlib.sha1, "sha256": hashlib.sha256}
+#: The hash types rclone 1.76 knows (``rclone hashsum``); it rejects any other
+#: in ``operations/stat`` ``hashTypes``, as older releases reject ``crc32c``.
+KNOWN_HASHES = frozenset(
+    {
+        *("md5", "sha1", "whirlpool", "crc32", "sha256", "sha512", "blake3", "xxh3"),
+        *("xxh128", "crc32c", "dropbox", "hidrive", "mailru", "quickxor"),
+    }
+)
 
 
 class RcError(Exception):
@@ -106,6 +114,9 @@ class Rc:
         if not opt.get("showHash"):
             return None
         supported = [h for h in self.remotes.section(fs).get("hashes", "").split(",") if h]
+        for name in opt.get("hashTypes") or []:
+            if name not in KNOWN_HASHES:
+                raise RcError(500, f'unknown hash type "{name}"')
         wanted = opt.get("hashTypes") or supported
         return [h for h in supported if h in wanted]
 

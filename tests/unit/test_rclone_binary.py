@@ -18,6 +18,14 @@ KEY = "linux-amd64"
 NAME = f"rclone-v{binary.RCLONE_VERSION}-{KEY}"
 
 
+def _script(path: Path, version: str = "v1.76.0") -> Path:
+    """An executable stand-in that answers ``rclone version`` like rclone does."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'#!/bin/sh\n[ "$1" = version ] && echo "rclone {version}"\nexit 0\n')
+    path.chmod(0o755)
+    return path
+
+
 def _archive(content: bytes = b"#!/bin/sh\necho fake\n") -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as zf:
@@ -137,18 +145,63 @@ def test_auto_download_off(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
 def test_path_is_preferred_and_configured_binary_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    on_path = tmp_path / "path" / "rclone"
-    on_path.parent.mkdir()
-    on_path.write_text("#!/bin/sh\n")
-    on_path.chmod(0o755)
+    on_path = _script(tmp_path / "path" / "rclone")
     monkeypatch.setenv("PATH", str(on_path.parent))
     configure(auto_download=False, download_dir=tmp_path / "bin")
     assert find_rclone() == str(on_path)
-    explicit = tmp_path / "explicit-rclone"
-    explicit.write_text("#!/bin/sh\n")
-    explicit.chmod(0o755)
+    explicit = _script(tmp_path / "explicit-rclone", "v1.77.2-beta.1")
     configure(binary=str(explicit))
     assert find_rclone() == str(explicit)
+
+
+@pytest.mark.req("DEP-21")
+def test_an_old_rclone_on_path_is_skipped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Distribution packages ship rclone 1.60, whose rcd cannot listen on a Unix
+    # socket and which rejects the crc32c hash type.
+    old = _script(tmp_path / "path" / "rclone", "v1.60.1-DEV")
+    monkeypatch.setenv("PATH", str(old.parent))
+    configure(auto_download=False, download_dir=tmp_path / "bin")
+    with pytest.raises(RcloneUnavailable, match=r"version 1\.60\.1; hp needs rclone 1\.76\.0"):
+        find_rclone()
+    pinned = _script(tmp_path / "bin" / f"rclone-v{binary.RCLONE_VERSION}" / "rclone")
+    configure(auto_download=False)
+    assert find_rclone() == str(pinned)
+
+
+@pytest.mark.req("DEP-21")
+@pytest.mark.parametrize("version", ["v1.75.0", "unknown"])
+def test_an_old_configured_rclone_is_unavailable(tmp_path: Path, version: str) -> None:
+    configure(binary=str(_script(tmp_path / "rclone", version)))
+    with pytest.raises(RcloneUnavailable, match=r"hp needs rclone 1\.76\.0 or newer"):
+        find_rclone()
+
+
+@pytest.mark.req("DEP-21")
+def test_a_failed_download_is_not_retried_for_a_while(
+    server: tuple[str, dict[str, bytes], list[str]],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url, files, requests = server  # serves nothing: every download fails
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setattr(binary, "platform_key", lambda: KEY)
+    binary.configure_binary(base_url=url, download_dir=tmp_path / "bin")
+    with pytest.raises(RcloneUnavailable, match="downloading rclone"):
+        find_rclone()
+    for _ in range(2):  # remembered: no new download attempt
+        with pytest.raises(RcloneUnavailable, match=r"404.*not retried for 10 minutes"):
+            find_rclone()
+    assert len(requests) == 1
+    monkeypatch.setattr(binary, "DOWNLOAD_RETRY_AFTER", 0.0)
+    with pytest.raises(RcloneUnavailable, match="downloading rclone"):
+        find_rclone()
+    assert len(requests) == 2
+    data = _archive()
+    _serve(files, data)
+    monkeypatch.setitem(binary.RCLONE_SHA256, KEY, hashlib.sha256(data).hexdigest())  # type: ignore[arg-type]
+    binary.configure_binary(base_url=url)  # a new setting retries at once
+    assert find_rclone().endswith("rclone")
+    assert len(requests) == 3
 
 
 @pytest.mark.req("DEP-21")
