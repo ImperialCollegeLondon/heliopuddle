@@ -26,7 +26,12 @@ class PrefectBlockResolver:
     """Loads Prefect ``Secret`` and ``RemoteFileSystem`` blocks with the sync API."""
 
     def secret(self, name: str) -> Any:
-        """The value of the Secret block ``name``.
+        """The value of the Secret block ``name``, exactly as stored.
+
+        Not ``Secret.get()``: that parses a string as JSON, so a password such
+        as ``12345`` or ``1.50`` would come back as a number (``1.5``). A string
+        stays a string here; whether a whole-value placeholder takes it as a
+        JSON object or array is decided by :mod:`heliopuddle.storage.credentials`.
 
         Raises:
             LookupError: the block does not exist.
@@ -39,7 +44,7 @@ class PrefectBlockResolver:
             if _missing(e):
                 raise LookupError(name) from e
             raise
-        return block.get()
+        return block.value.get_secret_value()
 
     def remote_file_system(self, name: str) -> tuple[str, dict[str, Any]]:
         """The ``basepath`` and ``settings`` of the RemoteFileSystem block ``name``.

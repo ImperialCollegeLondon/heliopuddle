@@ -159,13 +159,17 @@ auto` creating the root, and key and password authentication.
 storage location's `url` and every string of its `storage_options`:
 literal values, `${VAR}`/`${VAR:-default}` (resolved at load; an unset
 variable stops startup, as before), and `{{ prefect.blocks.secret.<name> }}`
-(a Prefect Secret block). A value that is only the placeholder takes the
+(a Prefect Secret block). A `${VAR}` value is literal text, never a
+placeholder, even when it holds `{{` or `}}`; in the YAML (and a block's
+basepath and settings) `{{{{` and `}}}}` are literal `{{` and `}}`. A value
+that is only the placeholder takes the
 secret's JSON value when it holds JSON (so a whole `storage_options` mapping
 can come from one block). Blocks are resolved lazily when a storage location
 is used and cached for 60s, so a block created after startup works without a
 restart. A missing block, or Prefect being unreachable, never stops startup:
 the storage location is `incomplete`, the startup root check skips it with a
-warning, runs that use it fail with a message naming the file, field and
+warning (any other root-check failure of a storage location that uses blocks
+is a warning too, since it is fixed in the Prefect UI), runs that use it fail with a message naming the file, field and
 block, API calls that need it return `409 storage_location_incomplete`, the
 storage-locations API returns `status: incomplete` and `problems`, and the UI
 storage pages show a warning. Resolved values are redacted like the URL
@@ -177,8 +181,9 @@ without a restart.
 
 **STO-19 (M7)** **Prefect RemoteFileSystem blocks.** `block: <name>` on a storage
 location loads a Prefect `RemoteFileSystem` block: `basepath` is the `url` and
-`settings` the `storage_options`. Inline `storage_options` are merged over the
-block's settings and placeholders are then expanded. `block` with `url` is a
+`settings` the `storage_options`. Placeholders in the block's values and in
+the inline `storage_options` are expanded (each once: a secret's own value is
+never expanded), then the inline options are merged over the block's settings. `block` with `url` is a
 config error. A missing block marks the storage location `incomplete`
 (STO-18). When the root a block (or a whole-URL Secret) resolves to changes,
 even after startup, the storage location is reset as for a changed `url`

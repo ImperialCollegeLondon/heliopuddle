@@ -116,6 +116,13 @@ SERVER_ONLY_PROTOCOLS: frozenset[str] = frozenset({"rclone"})
 location, and clients transfer through the API (``direct_access: false``)."""
 
 
+FIRST_LOCATION_SERVER_ONLY = (
+    "the first storage location receives uploads and cannot be an rclone storage "
+    "location; list it after another storage location (STO-05)"
+)
+"""Why a project's first storage location cannot be :func:`server_only`."""
+
+
 def server_only(url: str | None) -> bool:
     """Whether the storage location at ``url`` is reached only by the server.
 

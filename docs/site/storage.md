@@ -80,6 +80,8 @@ avoid it for passwords and keys, because the YAML is plain text.
 `${VAR}` and `${VAR:-default}` are replaced from the environment in `url` and
 in every string of `storage_options` when the server starts. An unset variable
 with no default stops the server with a message naming the file and field.
+A variable's value is always used as it is: a `{{` or `}}` in it (say, in a
+password) is never read as a Prefect placeholder (below).
 
 Most backends also read their own variables and files when an option is not
 given, so `storage_options` can be left out:
@@ -104,14 +106,28 @@ in `url` or any string of `storage_options`:
       password: "{{ prefect.blocks.secret.smb-password }}"
 ```
 
-A value that is only a placeholder takes the secret's JSON value when it holds
-JSON, so one Secret block can supply a whole mapping:
+The secret is used as stored: a password such as `12345` or `1.50` stays that
+text. A value that is only a placeholder takes the secret's JSON value when it
+holds a JSON object (or array), so one Secret block can supply a whole mapping:
 
 ```yaml
   - name: azure
     url: az://archive/project
     storage_options: "{{ prefect.blocks.secret.azure-archive }}"   # {"connection_string": "..."}
 ```
+
+A secret is put into a URL as it is. If it holds a character with a meaning in
+URLs (`/`, `?`, `#`, `@`, `[`, ...), the URL breaks: the storage location is
+then incomplete, with a message saying so. Put such a password in
+`storage_options` instead (`password: "{{ prefect.blocks.secret.<name> }}"`),
+or store it percent-encoded (`/` as `%2F`) in the Secret.
+
+Placeholders and `${VAR}` can be mixed in one value, for example
+`url: "sftp://${SFTP_USER}:{{ prefect.blocks.secret.sftp-password }}@host/data"`.
+To write a literal `{{` or `}}` in the file in `url` or `storage_options` (or in
+a RemoteFileSystem block's base path or settings), double it: `{{{{` is `{{`
+and `}}}}` is `}}`. Any other `{{` in the file that is not a placeholder is a
+config error.
 
 Create Secret blocks in the Prefect UI (Blocks, Secret) or in Python:
 
@@ -149,11 +165,22 @@ running to create the block. Until the block exists, the storage location is
 - runs and requests that need it fail with the same message;
 - other storage locations work as normal.
 
+The same goes for a block that exists but is wrong (an unknown protocol in its
+base path, a root that does not exist): the server still starts, logs a
+warning, and you fix the block in the Prefect UI. An unknown protocol also
+shows as a problem on the storage page. Storage locations configured without
+blocks still stop the server when their root is missing and cannot be
+created. An rclone storage location's startup check waits at most
+`HELIOPUDDLE_RCLONE_API_WAIT` for its config (another server may be using
+it); a busy config or an unreachable remote is a warning, not an error.
+
 Blocks are read when a storage location is used and cached for a minute, so a
 block you create or change is picked up within a minute, without a restart.
 
-Values taken from blocks and the environment are hidden in logs and error
-messages. The API returns a storage location's URL and options only to users
+Values taken from Secret blocks and the environment are hidden in logs and
+error messages, and so are a RemoteFileSystem block's base-path password and
+settings whose names look secret (`password`, `key`, `token`, `secret`, `sas`,
+`connection_string`, ...). The API returns a storage location's URL and options only to users
 with the `hp-client-storage-read-write` role.
 
 ## rclone (SharePoint, OneDrive, Box)

@@ -79,8 +79,9 @@ A storage location's credentials can come from four places; they can be mixed.
    supplies a whole mapping.
 4. **Prefect RemoteFileSystem block.** `block: <name>` (instead of `url`)
    loads a `RemoteFileSystem` block: `basepath` becomes the `url` and
-   `settings` the `storage_options`; inline `storage_options` are merged over
-   them, then placeholders are expanded. Prefect stores `settings` as plain
+   `settings` the `storage_options`; placeholders in the block's values and
+   in the inline `storage_options` are expanded, then the inline options are
+   merged over the settings. Prefect stores `settings` as plain
    text, so keep secrets in Secret blocks and reference them from the
    settings with placeholders.
 
@@ -89,28 +90,58 @@ resolved lazily, when a storage location is used, by
 `storage/credentials.py` (`resolve` gives the URL and options;
 `open_location` builds the `StorageLocation`; `location_problems` lists the
 problems and never raises), with a 60s cache per block (missing and failed
-lookups are cached too), so a block created or changed after startup is picked
+lookups are cached too; the 60s count from the end of the lookup, which can
+take a minute while Prefect retries; threads that want the same block at the
+same time wait for one lookup; each caller gets its own copy of a cached
+value), so a block created or changed after startup is picked
 up without a restart. The Prefect lookups are a resolver the server registers
 (`set_block_resolver`; `server/services/blocks.py`, installed after Prefect is
 up and by flow-run processes); without one (unit tests, client) placeholders
 are unresolvable. Other modules add problems for a resolved storage location
 with `register_problem_check` (rclone uses it).
 
-A whole-value placeholder takes the secret's value as JSON only when it is a
-JSON object or array, so a password such as `12345` stays a string; every
-string inside such a value is registered for redaction on its own. A
+The resolver returns a Secret's value exactly as stored
+(`value.get_secret_value()`, not Prefect's `Secret.get()`, which parses a
+string as JSON and so turns a password `1.50` into the number `1.5`). A
+whole-value placeholder takes a string secret as JSON only when it is a JSON
+object or array, so a password such as `12345` stays a string; every string
+inside such a value is registered for redaction on its own, and so is a Secret
+that is a number as a whole (its text). Numbers and booleans inside a JSON
+value are settings and are not registered (hiding `false` or `30` everywhere
+would mangle messages). A
 malformed placeholder is reported by field and expected syntax only, never by
-value, because `${VAR}` has already been expanded into it. A
+value, which may hold an inline secret.
+
+Text from `${VAR}` is literal. The loader expands `${VAR}` before the
+placeholder syntax check runs, so it escapes the value
+(`placeholders.escape_literal`: `{{` becomes `{{{{`, `}}` becomes `}}}}`);
+the check and the resolver (`placeholders.substitute`, one left-to-right pass
+over escapes and placeholders) read a doubled pair as a literal pair. So a
+password `abc}}def` neither fails the check nor is resolved, and
+`sftp://${USER}:{{ prefect.blocks.secret.pw }}@host` still resolves its
+placeholder. The same escapes work in the YAML and in a RemoteFileSystem
+block's `basepath` and `settings`; other stray braces from a block are kept as
+they are. `display_url` shows escapes as the braces they stand for, so a URL
+without placeholders is stored in the DB exactly as it resolves. A
 storage location configured with `block:` shows as `prefect-block:<name>` in
 logs, messages and the DB `storage_location.url` column; a `url` with
 placeholders is stored unresolved. Inline options are merged over the block's
-settings key by key (nested mappings merge recursively).
+settings key by key (nested mappings merge recursively). Each source (the
+`url`, the inline options, the block's `basepath` and `settings`) is expanded
+exactly once, so a placeholder inside a Secret's value is literal text; a
+string naming several missing blocks reports every one of them. Secrets are
+substituted into a URL verbatim, so one holding `/`, `?`, `#`, `@` or `[` can
+break it; a URL that resolves from blocks but cannot be parsed (`urlsplit`
+and its port) makes the storage location incomplete with a message, which
+quotes neither the URL nor the error, saying to move the credential into
+`storage_options` or percent-encode it.
 
 Because that configured `url` does not change when a block's base path (or a
 whole-URL Secret) does, a moved root is detected on open instead:
 `stores.note_resolved_root` (called by `store_for` and the index's
 `resolve_location`) compares the credential-free resolved root
-(`credentials.root_identity`: scheme, host, port and path) with
+(`credentials.root_identity`: scheme, host, port and path; it never raises,
+and gives `unparseable:<scheme>` for a URL that cannot be parsed) with
 `storage_location.resolved_root`. The first one is recorded; a different one
 resets the storage location exactly as a changed `url` does
 (`models.storage_location_moved`: copies pending re-check, generations
@@ -123,6 +154,18 @@ running to create it. The storage location is **incomplete** instead:
 
 - the startup root check skips it with a warning naming the file, field and
   block (storage locations that use blocks are checked once Prefect is up);
+  any other failure of a storage location that uses blocks (a `ValueError`
+  for an unknown protocol, a `TypeError` for a bad setting, a missing root
+  with `create_root: false`, an unreachable host) is a warning too, since the
+  fix is in the Prefect UI, which needs the server running. A block-resolved
+  URL whose protocol no installed fsspec filesystem has
+  (`fsspec.get_filesystem_class`) is also a problem, so it shows on the
+  storage pages; the others show when the storage location is used.
+  Storage locations without blocks still fail fast. rclone storage
+  locations are checked in the same pass inside
+  `rclone.wait_limit(HELIOPUDDLE_RCLONE_API_WAIT)`, so another node holding
+  the config lock cannot block startup; a busy lock or failing remote is a
+  warning, a missing root without blocks still a startup error;
 - a run that uses it fails with the same message; other storage locations
   keep working;
 - an API call that needs it returns `409` with
@@ -138,7 +181,10 @@ rclone binary that cannot be found or downloaded make a storage location
 incomplete in the same way.
 
 Resolved values are treated like `${VAR}` values: redacted in logs and errors
-(STO-16; resolved Secret values are registered with `storage/redact.py`) and
+(STO-16; resolved Secret values are registered with `storage/redact.py`, and
+so are a RemoteFileSystem block's `basepath` password and every value under a
+setting whose key looks secret, `redact.is_secret_key`: `password`, `*key*`,
+`*token*`, `*secret*`, `sas`, `connection_string`, ...) and
 returned only to `hp-client-storage-read-write` (`GET
 /storage-locations/{name}` returns the resolved `url` and `storage_options`,
 or the configured ones while incomplete).
