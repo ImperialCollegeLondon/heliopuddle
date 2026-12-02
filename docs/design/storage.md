@@ -408,10 +408,11 @@ Around it:
 - **Uploads and registration** refuse a path outside the target storage
   location's prefix with `422` before anything is written
   (`api.errors.require_covered`).
-- **Clients** get `path_prefix` in the storage-location record. A prefixed
-  storage location reports `direct_access: false`, because a client released
-  before `path_prefix` would put files at `<root>/<project path>`; clients
-  that know the field pass it to `StorageLocation`.
+- **Clients** get `path_prefix` in the storage-location record, for
+  information. A prefixed storage location always reports `direct_access:
+  false`, because a client released before `path_prefix` would put files at
+  `<root>/<project path>`: every client transfers through the API, so the
+  client itself never maps paths.
 - **Identity:** `storage_location.path_prefix` (migration 0003) is compared
   at config sync; a change moves every copy, so they are reset as for a
   changed `url` (SVC-12), and the incremental watermark of every rule into

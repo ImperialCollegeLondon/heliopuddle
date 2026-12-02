@@ -199,21 +199,18 @@ def test_api_reports_the_prefix(api: TestClient) -> None:
     assert rows["primary"]["path_prefix"] == ""
 
 
-def test_client_direct_access_maps_project_paths(api: TestClient, mirror: Path) -> None:
-    from heliopuddle.client._base import ClientBase
-    from heliopuddle.server.schemas import StorageLocationDetail
+def test_the_client_adds_and_reads_through_the_server(
+    api: TestClient, mirror: Path, tmp_path: Path
+) -> None:
+    from heliopuddle.client import HelioPuddleClient
 
-    detail = StorageLocationDetail.model_validate(
-        api.get("/projects/demo/storage-locations/mirror").json()
-    )
-    from heliopuddle.storage import StorageLocation
-
-    store = StorageLocation(
-        detail.url, detail.storage_options, detail.create_root, detail.path_prefix
-    )
-    store.write("upload_mirror/c.csv", io.BytesIO(b"client"))
-    assert (mirror / "c.csv").read_bytes() == b"client"
-    assert ClientBase  # the client passes path_prefix in _content and _uploads the same way
+    local = tmp_path / "c.csv"
+    local.write_bytes(b"client")
+    with HelioPuddleClient("http://testserver", "demo", user="alice", http_client=api) as hp:
+        hp.add_file(local, "upload_mirror/c.csv", storage_location="mirror")
+        assert (mirror / "c.csv").read_bytes() == b"client"
+        with hp.open("upload_mirror/c.csv") as stream:
+            assert stream.read() == b"client"
 
 
 class TestRcloneMirror:
