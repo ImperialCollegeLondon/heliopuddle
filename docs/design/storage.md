@@ -282,7 +282,7 @@ configured remote's tokens, so:
   environment (readable only by its owner), not as `--rc-user`/`--rc-pass`
   (any local user can read a command line), and every inherited `RCLONE_*`
   variable is dropped, so none (such as `RCLONE_RC_NO_AUTH`) can loosen this;
-- only remotes defined in the session's configs can be addressed (the remote
+- only remotes defined in the storage location's own config can be addressed (the remote
   name is checked; rclone's on-the-fly `:backend:` and local paths are not),
   and a path with an empty, `.` or `..` segment is a `ValueError`;
 - hp calls only `operations/{list,stat,about,hashsum,copyfile,movefile,deletefile,mkdir,rmdir,purge}`,
