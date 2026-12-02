@@ -147,3 +147,15 @@ def test_repair_finds_staged_files_next_to_a_file_in_the_prefix_folder(
     staged = prefixed.write_staged("upload_mirror/x.csv", token, io.BytesIO(b"new"))
     assert temp_files(prefixed, "upload_mirror/x.csv") == ([staged], [])
     assert temp_files(prefixed, "elsewhere/x.csv") == ([], [])
+    # A file directly in the root and a parent of the prefix: the parent maps
+    # to the root for listings, but x.csv there is not this path's file.
+    assert temp_files(prefixed, "x.csv") == ([], [])
+
+
+def test_temp_files_of_a_path_in_a_parent_of_a_nested_prefix_are_none(tmp_path: Path) -> None:
+    from heliopuddle.server.services.upload.objects import temp_files
+
+    loc = StorageLocation(f"file://{tmp_path}", path_prefix="data/mirror")
+    loc.write_staged("data/mirror/x.csv", str(uuid.uuid4()), io.BytesIO(b"new"))
+    assert temp_files(loc, "data/x.csv") == ([], [])
+    assert len(temp_files(loc, "data/mirror/x.csv")[0]) == 1
