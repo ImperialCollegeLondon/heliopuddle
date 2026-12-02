@@ -103,13 +103,6 @@ class Settings(BaseSettings):
         description="Failed password logins per username before it is blocked for "
         "login_window (AUTH-18)",
     )
-    login_max_failures_per_ip: int = Field(
-        default=100,
-        ge=1,
-        description="Failed password logins per client address before it is blocked for "
-        "login_window; higher than the per-username limit because the UI's API calls share "
-        "one address (AUTH-18)",
-    )
     login_window: Duration = Field(
         default=timedelta(minutes=15),
         description="How long failed logins are counted, and how long a block lasts",

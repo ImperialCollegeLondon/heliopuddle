@@ -28,7 +28,6 @@ The tables below are generated from the settings models by
 | `HELIOPUDDLE_AUTH_SECRET_KEY` |  | Signs local tokens and UI sessions; generated into data_dir |
 | `HELIOPUDDLE_AUTH_TOKEN_TTL` | `8h` | Lifetime of a local access token |
 | `HELIOPUDDLE_LOGIN_MAX_FAILURES` | `10` | Failed password logins per username before it is blocked for login_window |
-| `HELIOPUDDLE_LOGIN_MAX_FAILURES_PER_IP` | `100` | Failed password logins per client address before it is blocked for login_window; higher than the per-username limit because the UI's API calls share one address |
 | `HELIOPUDDLE_LOGIN_WINDOW` | `15m` | How long failed logins are counted, and how long a block lasts |
 | `HELIOPUDDLE_OIDC_ISSUER` |  | e.g. https://host/realms/&lt;realm&gt; |
 | `HELIOPUDDLE_OIDC_DISCOVERY_URL` |  | Where hp reads the provider's discovery document, when hp reaches the provider at another address than browsers do (e.g. on a private network); default: &lt;issuer&gt;/.well-known/openid-configuration |

@@ -111,8 +111,7 @@ def login_submit(request: Request, ui: Ui, form: dict[str, str] = FormData) -> R
         return _go(ui, next_path)
     username, password = form.get("username", ""), form.get("password", "")
     throttle = get_throttle(ui.settings)
-    ip = request.client.host if request.client else None
-    wait = throttle.retry_after(username, ip)
+    wait = throttle.retry_after(username)  # counted by the API (AUTH-18)
     if wait is not None:
         return _too_many(ui, request, next_path, username, wait)
     if not username or not password:
@@ -125,9 +124,6 @@ def login_submit(request: Request, ui: Ui, form: dict[str, str] = FormData) -> R
         if e.status_code == 429:  # the API's throttle (AUTH-18)
             return _too_many(ui, request, next_path, username, 60)
         if e.status_code in _BAD_LOGIN:
-            # The API counts the username; count the real client address here, because
-            # the API only sees this server's.
-            throttle.record_failure(None, ip)
             return _bad_credentials(ui, request, next_path, username)
         logger.warning("UI login failed: the API answered %s", e.status_code or "no reply")
         return ui.error_page(

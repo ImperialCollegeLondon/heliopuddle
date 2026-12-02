@@ -257,13 +257,15 @@ bearer call, a project-scoped role, introspection on delete. No automated e2e.
 **AUTH-18 (M6A)** **Login throttling.** `POST /auth/token` and the UI's
 `POST /login` share an in-process limiter. More than
 `HELIOPUDDLE_LOGIN_MAX_FAILURES` (default 10) consecutive failures for one
-username (case-insensitive), or `HELIOPUDDLE_LOGIN_MAX_FAILURES_PER_IP`
-(default 100) from one client address, within `HELIOPUDDLE_LOGIN_WINDOW`
-(default `15m`) get `429` with `Retry-After` (API) or a friendly message (UI)
-until the window ends, even with the right password. A success resets the
-username's count. The counters are per process.
-*Verify:* unit tests with an injectable clock: per-username, per-address,
-reset on success, expiry, and the UI message.
+username (case-insensitive, whether or not it exists) within
+`HELIOPUDDLE_LOGIN_WINDOW` (default `15m`) get `429` with `Retry-After` (API)
+or a friendly message (UI) until the window ends, even with the right
+password. A success resets the username's count. Failures are not counted per
+client address, so users behind one proxy or NAT never lock each other out.
+At most 100,000 usernames are counted at once; the oldest windows are
+forgotten first. The counters are per process.
+*Verify:* unit tests with an injectable clock: per-username, no per-address
+block, reset on success, expiry, the bounded table, and the UI message.
 
 **AUTH-19 (M6A, amended M7)** **Security headers.** Every API and UI response carries
 `Content-Security-Policy: frame-ancestors 'none'`, `X-Frame-Options: DENY`,

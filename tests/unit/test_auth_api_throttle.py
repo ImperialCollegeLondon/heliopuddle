@@ -8,9 +8,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from heliopuddle.server.api import create_api
-from heliopuddle.server.auth.roles import ROLE_READER
 from heliopuddle.server.context import AppContext
-from tests.local_auth import PASSWORD, add_user, local_context
+from tests.local_auth import PASSWORD, local_context
 from tests.unit import _auth_api_helpers as _fixtures
 from tests.unit._auth_api_helpers import password_form, post_token
 
@@ -47,30 +46,43 @@ def test_token_throttles_failures_per_username_and_resets_on_success(
     assert int(blocked.headers["retry-after"]) > 0
     assert blocked.json()["error"] == "too_many_requests"
     assert blocked.headers["cache-control"] == "no-store"
-    # Other usernames are not affected (the per-address limit is higher).
+    # Other usernames are not affected.
     assert post_token(client, **password_form("bob", "wrong-password-1")).status_code == 400
     clock.now += 15 * 60 + 1  # the window ends
     assert post_token(client, **password_form("ann", PASSWORD)).status_code == 200
 
 
 @pytest.mark.req("AUTH-18")
-def test_token_throttles_failures_per_client_address(
-    tmp_path: Path, config_dir: Path, migrated_db: Path
+def test_token_failures_for_other_usernames_do_not_block_an_address(
+    client: TestClient, lctx: AppContext
 ) -> None:
-    from heliopuddle.server.auth.throttle import get_throttle
+    assert not hasattr(lctx.settings, "login_max_failures_per_ip")
+    for i in range(25):  # different usernames, one address
+        assert post_token(client, **password_form(f"u{i}", "wrong-password-1")).status_code == 400
+    assert post_token(client, **password_form("ann", PASSWORD)).status_code == 200
 
-    ctx = local_context(
-        tmp_path, config_dir, migrated_db, login_max_failures=50, login_max_failures_per_ip=3
-    )
-    try:
-        add_user(ctx, "ann", [ROLE_READER])
-        get_throttle(ctx.settings).clock = _Clock()
-        with TestClient(create_api(ctx)) as c:
-            for name in ("u1", "u2", "u3"):  # different usernames, one address
-                assert post_token(c, **password_form(name, "wrong-password-1")).status_code == 400
-            assert post_token(c, **password_form("ann", PASSWORD)).status_code == 429
-    finally:
-        ctx.dispose()
+
+@pytest.mark.req("AUTH-18")
+def test_the_throttle_tracks_a_bounded_number_of_usernames() -> None:
+    from datetime import timedelta
+
+    from heliopuddle.server.auth.throttle import LoginThrottle
+
+    clock = _Clock()
+    throttle = LoginThrottle(3, timedelta(minutes=15), clock=clock, max_usernames=10)
+    for _ in range(3):
+        throttle.record_failure("ann")
+    for i in range(9):
+        throttle.record_failure(f"junk{i}")
+    assert len(throttle) == 10
+    assert throttle.retry_after("ann") is not None  # still counted while there is room
+    for i in range(9, 1000):
+        throttle.record_failure(f"junk{i}")
+    assert len(throttle) == 10  # the oldest windows make room
+    assert throttle.retry_after("ann") is None
+    clock.now += 15 * 60 + 1
+    throttle.record_failure("late")
+    assert len(throttle) == 1  # expired windows are dropped too
 
 
 @pytest.mark.req("AUTH-18")

@@ -438,16 +438,25 @@ hidden.
 - **Login throttling (AUTH-18).** `POST /auth/token` and the UI's `POST /login`
   share one in-process counter (`server/auth/throttle.py`). After
   `HELIOPUDDLE_LOGIN_MAX_FAILURES` (default 10) failures for a username (case
-  insensitive), or `HELIOPUDDLE_LOGIN_MAX_FAILURES_PER_IP` (default 100) from a
-  client address, within `HELIOPUDDLE_LOGIN_WINDOW` (default `15m`), further
-  attempts get `429` with `Retry-After` (the UI shows a friendly message) until
-  the window since the first failure ends, even with the right password. A
-  successful login clears the username's count. The address limit is higher
-  because the UI calls the API from one address; the UI also counts the real
-  browser address itself. The counters are **per process**: with several server
-  processes each keeps its own, and a restart clears them. A rate-limiting
-  proxy remains a good idea for an exposed server. Tests drive an injectable
-  clock.
+  insensitive, known or not, so a block does not reveal which users exist)
+  within `HELIOPUDDLE_LOGIN_WINDOW` (default `15m`), further attempts get `429`
+  with `Retry-After` (the UI shows a friendly message) until the window since
+  the first failure ends, even with the right password. A successful login
+  clears the username's count. The API does the counting; the UI only checks
+  the shared counter first so a blocked username does not reach the API. This
+  is the same per-user lockout an identity provider such as Keycloak applies.
+  There is deliberately **no per-address limit**: the UI calls the API from one
+  address, and users behind one proxy or NAT share one, so an address limit
+  would let one person lock everyone out. The trade-offs: anyone can keep a
+  known username blocked (for one window at a time), and trying one password
+  against many usernames is slowed only by the password hash. The counter
+  holds at most 100,000 usernames, dropping the oldest windows first, so made-up
+  usernames cannot grow memory without limit. The counters are **per
+  process**: with several server processes each keeps its own, and a restart
+  clears them. A rate-limiting proxy that sees real client addresses can add a
+  per-address limit for an exposed server. In OIDC mode password logins are
+  off, and the identity provider's brute-force protection applies instead.
+  Tests drive an injectable clock.
 - **Security headers (AUTH-19).** Every API and UI response carries
   `Content-Security-Policy: frame-ancestors 'none'`, `X-Frame-Options: DENY`,
   `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`
