@@ -104,8 +104,9 @@ in `url` or any string of `storage_options`:
       password: "{{ prefect.blocks.secret.smb-password }}"
 ```
 
-A value that is only a placeholder takes the secret's JSON value when it holds
-JSON, so one Secret block can supply a whole mapping:
+The secret is used as stored: a password such as `12345` or `1.50` stays that
+text. A value that is only a placeholder takes the secret's JSON value when it
+holds a JSON object (or array), so one Secret block can supply a whole mapping:
 
 ```yaml
   - name: azure

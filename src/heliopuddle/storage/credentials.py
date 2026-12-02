@@ -175,8 +175,11 @@ def _lookup(kind: str, name: str, what: str, where: str) -> Any:
 
 
 def _register_secrets(value: Any) -> None:
+    """Register every leaf of a secret value for redaction, as it appears in text."""
     if isinstance(value, str):
         register_secret(value)
+    elif isinstance(value, int | float):  # bool too: substituted as JSON text
+        register_secret(_as_text(value))
     elif isinstance(value, dict):
         for item in value.values():
             _register_secrets(item)

@@ -96,9 +96,12 @@ up and by flow-run processes); without one (unit tests, client) placeholders
 are unresolvable. Other modules add problems for a resolved storage location
 with `register_problem_check` (rclone uses it).
 
-A whole-value placeholder takes the secret's value as JSON only when it is a
-JSON object or array, so a password such as `12345` stays a string; every
-string inside such a value is registered for redaction on its own. A
+The resolver returns a Secret's value exactly as stored
+(`value.get_secret_value()`, not Prefect's `Secret.get()`, which parses a
+string as JSON and so turns a password `1.50` into the number `1.5`). A
+whole-value placeholder takes a string secret as JSON only when it is a JSON
+object or array, so a password such as `12345` stays a string; every string
+(and number) inside such a value is registered for redaction on its own. A
 malformed placeholder is reported by field and expected syntax only, never by
 value, because `${VAR}` has already been expanded into it. A
 storage location configured with `block:` shows as `prefect-block:<name>` in
