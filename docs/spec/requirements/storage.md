@@ -236,9 +236,15 @@ files found under the root as `<folder>/...`; the API reports `path_prefix`
 and `direct_access: false` (older clients would map paths wrongly). A changed
 prefix moves every copy, like a changed `url` (SVC-12), restarts the rules into
 that storage location from a full run, and stops an index started before it;
-copies left outside the new prefix read as not found.
+copies left outside the new prefix read as not found. Two storage locations
+of a project whose roots are the same place or nested in one store (same
+filesystem, host, account or endpoint) are refused when the config loads, with
+or without a prefix: their files would be one object under two names. A root
+resolved from a Prefect block is checked when used: a transfer whose source and
+destination are one physical object is refused, whatever the two storage
+locations' other options.
 *Verify:* unit tests of the mapping, listing and validation on local and
-memory storage; a rule copying `upload_mirror/**` into a prefixed local and a
+memory storage; the overlap refusal at load and at transfer; a rule copying `upload_mirror/**` into a prefixed local and a
 prefixed rclone (stand-in) storage location; index adoption; the 422; the
 config-sync reset; integration test with the real rclone binary over WebDAV.
 

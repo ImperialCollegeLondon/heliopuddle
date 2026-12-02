@@ -417,6 +417,18 @@ Around it:
   saved continuation hashes its destination's prefix with its spec.
 - The prefix is validated when the config loads: relative, `/`-separated,
   with no empty, `.` or `..` segment, no `\` and no glob character.
+- **Overlapping roots** are refused when the config loads
+  (`ProjectConfig._refuse_overlapping_roots`): two storage locations of a
+  project whose literal root URLs have equal `identity.root_key` stores
+  (filesystem class plus `backends.endpoint`) and one path equal to or below
+  the other. The rule is deliberately the simple one, prefix or not: nested
+  roots always give some files two names (`/data` and `/data/upload_mirror`
+  name one object `upload_mirror/x.csv` and `x.csv` without a prefix, or
+  `upload_mirror/x.csv` twice with one), which confuses the index and lets a
+  move or delete through one storage location remove the other's copy.
+  Separate roots in one store (`/data/a` and `/data/ab`, two prefixes of one
+  bucket) are fine. Roots resolved from Prefect blocks or placeholders are not
+  known at load and rely on the transfer's same-object check.
 
 ## Backend-specific knowledge is isolated
 

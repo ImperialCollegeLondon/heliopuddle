@@ -13,7 +13,9 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from pydantic import ValidationError
 
+from heliopuddle.config import ProjectConfig
 from heliopuddle.server.models import transfers
 from heliopuddle.server.services.transfer_io import _refuse_same_object
 from heliopuddle.storage import StorageLocation
@@ -78,3 +80,43 @@ def test_root_key_names_the_store_and_the_path(
 
 def test_root_key_of_an_unknown_protocol_is_none() -> None:
     assert root_key("nosuchprotocol://x/y", {}) is None
+
+
+def _project(*locations: dict[str, Any]) -> ProjectConfig:
+    return ProjectConfig.model_validate({"project": "demo", "storage_locations": list(locations)})
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        {"url": "file:///data/upload_mirror", "path_prefix": "upload_mirror"},
+        {"url": "file:///data/upload_mirror"},
+        {"url": "file:///data", "path_prefix": "other"},
+        {"url": "/data/./sub/", "storage_options": {"auto_mkdir": True}},
+        {"url": "file:///", "path_prefix": "data"},
+    ],
+)
+def test_overlapping_roots_are_refused_at_load(second: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError, match="'primary' and 'mirror'.*overlap"):
+        _project({"name": "primary", "url": "file:///data"}, {"name": "mirror", **second})
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        {"url": "file:///data2", "path_prefix": "upload_mirror"},
+        {"url": "file:///other/data"},
+        {"url": "memory:///data"},
+        {"url": "sftp://host/data", "path_prefix": "upload_mirror"},
+        {"block": "remote-fs"},  # resolved later: left to the transfer check
+        {"url": "{{ prefect.blocks.secret.root }}/data"},
+    ],
+)
+def test_separate_roots_load(second: dict[str, Any]) -> None:
+    _project({"name": "primary", "url": "file:///data"}, {"name": "mirror", **second})
+
+
+def test_object_store_prefixes_in_one_bucket_overlap_only_when_nested() -> None:
+    _project({"name": "a", "url": "s3://bucket/a"}, {"name": "b", "url": "s3://bucket/ab"})
+    with pytest.raises(ValidationError, match="overlap"):
+        _project({"name": "a", "url": "s3://bucket"}, {"name": "b", "url": "s3://bucket/a"})

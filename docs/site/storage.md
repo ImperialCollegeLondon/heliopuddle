@@ -199,6 +199,12 @@ rules:
   again from a full run.
 - Clients transfer files in such a storage location through the API rather
   than directly.
+- Give each storage location its own root. Two storage locations of one
+  project whose roots are the same folder, or one inside the other, on the
+  same store are refused when the config loads (with or without
+  `path_prefix`): `share` at `file:///data/project` and a mirror at
+  `file:///data/project/upload_mirror` would hold the same files twice under
+  two names, and moving a file from one to the other would delete it.
 
 It works the same for every kind of storage location, not only rclone.
 
