@@ -4,6 +4,7 @@
  *   - typeahead under the header search box (/search/suggest fragments);
  *   - the in-page file inspector on the Files page (/files/{id}/inspector fragments);
  *   - the column chooser (rewrites columns= and reloads);
+ *   - resizing the Files table's path column (remembered in localStorage);
  *   - the file preview, fetched after the file page has loaded (/files/{id}/preview);
  *   - closing <details> menus on an outside click or Escape, and confirm prompts.
  * Vanilla JavaScript, no build step, no framework.
@@ -300,6 +301,101 @@
     chooser.addEventListener("submit", function (event) {
       event.preventDefault();
       apply();
+    });
+  });
+
+  /* --- path column width ---------------------------------------------------------------- */
+
+  var PATH_WIDTH_KEY = "hp.files.pathWidth";
+  var PATH_WIDTH_MIN = 160;
+  var PATH_WIDTH_MAX = 2400;
+  var PATH_WIDTH_STEP = 40;
+
+  var clampWidth = function (width) {
+    return Math.round(Math.min(PATH_WIDTH_MAX, Math.max(PATH_WIDTH_MIN, width)));
+  };
+  var savedWidth = function () {
+    try {
+      var stored = parseInt(window.localStorage.getItem(PATH_WIDTH_KEY), 10);
+      return isNaN(stored) ? null : clampWidth(stored);
+    } catch (error) {
+      return null; /* storage blocked: use the stylesheet default */
+    }
+  };
+  var saveWidth = function (width) {
+    try {
+      window.localStorage.setItem(PATH_WIDTH_KEY, String(width));
+    } catch (error) { /* not remembered, still applied */ }
+  };
+
+  document.querySelectorAll("[data-col-resize]").forEach(function (handle) {
+    var table = handle.closest("table");
+    var header = handle.parentElement;
+    if (!table || !header) return;
+    var setWidth = function (width, save) {
+      var clamped = clampWidth(width);
+      table.style.setProperty("--path-w", clamped + "px");
+      table.classList.add("path-sized");
+      handle.setAttribute("aria-valuenow", String(clamped));
+      if (save) saveWidth(clamped);
+    };
+    var current = function () {
+      return header.getBoundingClientRect().width;
+    };
+    handle.setAttribute("aria-valuemin", String(PATH_WIDTH_MIN));
+    handle.setAttribute("aria-valuemax", String(PATH_WIDTH_MAX));
+    var stored = savedWidth();
+    if (stored !== null) setWidth(stored, false);
+    handle.hidden = false;
+
+    handle.addEventListener("pointerdown", function (event) {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      var startX = event.clientX;
+      var startWidth = current();
+      handle.setPointerCapture(event.pointerId);
+      handle.classList.add("dragging");
+      document.body.classList.add("resizing-col");
+      var move = function (moveEvent) {
+        setWidth(startWidth + moveEvent.clientX - startX, false);
+      };
+      var stop = function () {
+        handle.removeEventListener("pointermove", move);
+        handle.removeEventListener("pointerup", stop);
+        handle.removeEventListener("pointercancel", stop);
+        handle.classList.remove("dragging");
+        document.body.classList.remove("resizing-col");
+        setWidth(current(), true);
+      };
+      handle.addEventListener("pointermove", move);
+      handle.addEventListener("pointerup", stop);
+      handle.addEventListener("pointercancel", stop);
+    });
+    /* A click on the handle must not sort or select anything behind it. */
+    handle.addEventListener("click", function (event) { event.stopPropagation(); });
+    handle.addEventListener("dblclick", function () {
+      var widest = PATH_WIDTH_MIN;
+      table.querySelectorAll("td.col-path").forEach(function (cell) {
+        var content = cell.querySelector(".path-cell");
+        var style = window.getComputedStyle(cell);
+        var width = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) + 2;
+        /* Each part clips its own overflow, so its scrollWidth is its full text. */
+        if (content) {
+          content.querySelectorAll(".path-link .dir, .path-link .name").forEach(function (part) {
+            width += Math.ceil(part.getBoundingClientRect().width) + part.scrollWidth - part.clientWidth;
+          });
+          content.querySelectorAll(".pill").forEach(function (pill) { width += pill.offsetWidth + 6; });
+        }
+        widest = Math.max(widest, width);
+      });
+      setWidth(Math.ceil(widest), true);
+    });
+    handle.addEventListener("keydown", function (event) {
+      var step = event.shiftKey ? PATH_WIDTH_STEP * 4 : PATH_WIDTH_STEP;
+      if (event.key === "ArrowRight") setWidth(current() + step, true);
+      else if (event.key === "ArrowLeft") setWidth(current() - step, true);
+      else return;
+      event.preventDefault();
     });
   });
 })();

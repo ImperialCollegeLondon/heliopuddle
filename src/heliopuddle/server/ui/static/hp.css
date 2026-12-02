@@ -590,7 +590,27 @@ a.hm-cell:hover { text-decoration: none; box-shadow: inset 0 0 0 2px currentColo
 .ft th.col-st { text-transform: none; letter-spacing: 0; font: 600 12px var(--font-text); color: var(--ink-2); text-align: center; }
 .ft td { padding: 0 10px; height: 44px; border-bottom: 1px solid var(--border-soft); font-size: 13px; }
 .ft td.col-st { text-align: center; }
-.ft td.col-path { max-width: 380px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The path column fills the width the other columns leave. Dragging its
+   header handle (hp.js) gives it an exact width instead (.path-sized,
+   --path-w), wider than the screen if need be. A long folder shortens before
+   the file name does; the full path is the link's title. */
+.ft th.col-path { width: 100%; z-index: 2; } /* above the next header, which its handle overlaps */
+.ft td.col-path { max-width: 0; min-width: 240px; white-space: nowrap; }
+.ft.path-sized { width: auto; min-width: 100%; }
+.ft.path-sized th.col-path, .ft.path-sized td.col-path { width: var(--path-w); min-width: var(--path-w); max-width: var(--path-w); }
+.path-cell { display: flex; align-items: center; min-width: 0; }
+.path-link { display: inline-flex; min-width: 0; overflow: hidden; }
+.path-link .dir { flex: 0 100000 auto; min-width: 1.5em; overflow: hidden; text-overflow: ellipsis; }
+.path-link .name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.path-cell .pill { flex: none; }
+.col-resize {
+  position: absolute; top: 0; right: -4px; bottom: 0; width: 9px; z-index: 2;
+  cursor: col-resize; touch-action: none;
+}
+.col-resize::after { content: ""; position: absolute; top: 25%; bottom: 25%; left: 4px; width: 1px; background: var(--border); }
+.col-resize:hover::after, .col-resize:focus-visible::after, .col-resize.dragging::after { background: var(--accent); width: 2px; left: 3px; }
+.col-resize:focus-visible { outline: none; }
+body.resizing-col, body.resizing-col * { cursor: col-resize !important; user-select: none; }
 .ft .col-rules { text-align: center; width: 1%; }
 .ft .switch { transform: scale(.82); }
 .ft td.mono { font-size: 12.5px; color: var(--ink-2); }
@@ -602,7 +622,7 @@ a.hm-cell:hover { text-decoration: none; box-shadow: inset 0 0 0 2px currentColo
 .ft tr.deleted .path-link { color: var(--muted); text-decoration: line-through; text-decoration-color: rgba(91, 100, 120, .5); }
 .path-link { color: var(--ink); font-size: 12.5px; }
 .path-link:hover { color: var(--link); }
-.ft td.col-path .pill { margin-left: 6px; }
+.path-cell .pill { margin-left: 6px; }
 
 .tbl-foot {
   display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px;

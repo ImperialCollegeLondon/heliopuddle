@@ -114,7 +114,7 @@
       <table class="ft">
         <thead>
           <tr>
-            <th scope="col" class="col-path">Path</th>
+            <th scope="col" class="col-path">Path<span class="col-resize" role="separator" aria-orientation="vertical" aria-label="Path column width" title="Drag to resize the path column; double-click to fit the longest path" tabindex="0" data-col-resize hidden></span></th>
             <th scope="col">Ver</th>
             <th scope="col" class="num">Size</th>
             {% for name in columns %}<th scope="col" class="col-st" title="Copy state in {{ name }}">{{ name }}</th>{% endfor %}
@@ -129,10 +129,10 @@
           {%- set parts = f.path | split_path -%}
           {%- set states = f | copy_map -%}
           <tr class="row{% if f.id == selected_id %} sel{% endif %}{% if f.deleted_at %} deleted{% endif %}" data-file="{{ f.id }}"{% if f.id == selected_id %} aria-selected="true"{% endif %}>
-            <td class="col-path">
-              <a class="path-link mono" href="{{ path_for('ui_file_detail', project=project, file_id=f.id) }}" data-inspect="{{ path_for('ui_inspector', project=project, file_id=f.id) }}" data-row-url="{{ row_url(f) }}" title="{{ f.path }}"><span class="dir">{{ parts[0] }}</span>{{ parts[1] }}</a>
+            <td class="col-path"><div class="path-cell">
+              <a class="path-link mono" href="{{ path_for('ui_file_detail', project=project, file_id=f.id) }}" data-inspect="{{ path_for('ui_inspector', project=project, file_id=f.id) }}" data-row-url="{{ row_url(f) }}" title="{{ f.path }}" aria-label="{{ f.path }}"><span class="dir">{{ parts[0] }}</span><span class="name">{{ parts[1] }}</span></a>
               {% if f.deleted_at %}<span class="pill pill-deleted">deleted</span>{% elif f is not latest_eligible %}<span class="pill pill-ineligible" title="No pending or available copy">not latest-eligible</span>{% endif %}
-            </td>
+            </div></td>
             <td class="mono nowrap">{{ f | version_label }}{% if f.is_latest %} {{ m.latest_pill() }}{% endif %}</td>
             <td class="mono num nowrap" title="{{ f.size }} bytes">{{ f.size | human_size }}</td>
             {% for name in columns %}<td class="col-st">{{ m.st(states.get(name)) }}</td>{% endfor %}
