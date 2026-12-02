@@ -40,14 +40,27 @@ def record_index_progress(
     mode: Literal["full", "incremental"],
     at: datetime,
     *,
-    expected_url: str | None = None,
+    expected_identity: str | None = None,
 ) -> IndexProgress:
     """Upsert ``last_full_at`` or ``last_incremental_at`` for a storage location.
 
     The index flows call this only on success, holding the storage location's
     concurrency limit, so two writers never race on the insert.
+
+    Args:
+        session: an open session in a write transaction.
+        storage_location_id: the storage location's id.
+        mode: which index chain finished.
+        at: when it finished.
+        expected_identity: the storage location's identity when the run
+            started (``StorageLocationConfig.identity``: URL plus any
+            ``path_prefix``); a different identity now raises instead of
+            recording progress. None skips the check.
+
+    Raises:
+        RuntimeError: the storage location's URL or ``path_prefix`` changed.
     """
-    _check_progress_storage(session, storage_location_id, expected_url)
+    _check_progress_storage(session, storage_location_id, expected_identity)
     progress = session.get(IndexProgress, storage_location_id, with_for_update=True)
     if progress is None:
         progress = IndexProgress(storage_location_id=storage_location_id)
@@ -68,15 +81,15 @@ def record_index_progress(
 
 
 def _check_progress_storage(
-    session: Session, storage_location_id: int, expected_url: str | None
+    session: Session, storage_location_id: int, expected_identity: str | None
 ) -> None:
-    if expected_url is None:
+    if expected_identity is None:
         return
     storage = session.get(StorageLocation, storage_location_id, with_for_update={"key_share": True})
     if (
         storage is None
         or not storage.active
-        or storage_identity(storage.url, storage.path_prefix) != expected_url.rstrip("/")
+        or storage_identity(storage.url, storage.path_prefix) != expected_identity
     ):
         raise RuntimeError("storage location changed while indexing; progress was not advanced")
 
@@ -122,12 +135,15 @@ def save_index_checkpoint(
     mode: Literal["full", "incremental"],
     checkpoint: IndexCheckpoint,
     *,
-    expected_url: str | None = None,
+    expected_identity: str | None = None,
 ) -> None:
-    """Persist only completed work, leaving completed-chain watermarks unchanged."""
+    """Persist only completed work, leaving completed-chain watermarks unchanged.
+
+    ``expected_identity`` is checked as in :func:`record_index_progress`.
+    """
     # Config URL resets take this same storage-row lock before deleting progress.
     # It also fences the first checkpoint insert, where no progress row exists.
-    _check_progress_storage(session, storage_location_id, expected_url)
+    _check_progress_storage(session, storage_location_id, expected_identity)
     row = session.get(IndexProgress, storage_location_id, with_for_update=True)
     if row is None:
         row = IndexProgress(storage_location_id=storage_location_id)
