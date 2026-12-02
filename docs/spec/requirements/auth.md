@@ -294,6 +294,13 @@ reads the discovery document. hp uses the endpoints in it as they are (the
 provider returns its server-to-server endpoints at the address it was asked on,
 and its browser endpoints at the public one) and still requires its `issuer` to
 equal `HELIOPUDDLE_OIDC_ISSUER`. A document that cannot be read stops startup
-with a message naming `HELIOPUDDLE_OIDC_DISCOVERY_URL`. Unset, the document is
+with a message naming `HELIOPUDDLE_OIDC_DISCOVERY_URL`, as does a document
+read from there that lacks an endpoint. When the issuer is https but the
+discovery URL or the document's `jwks_uri` is plain http, startup logs a
+WARNING (the keys that sign tokens would travel in cleartext); the docs
+recommend https with an internal CA or an encrypted network, and say that
+`/auth/config` then announces the private token endpoint, so password login
+works only on that network. Unset, the document is
 read from `<issuer>/.well-known/openid-configuration` as before.
-*Verify:* unit tests against the fake issuer with split endpoints.
+*Verify:* unit tests against the fake issuer with split endpoints, of the
+warning (and its absence over https) and of the error messages.

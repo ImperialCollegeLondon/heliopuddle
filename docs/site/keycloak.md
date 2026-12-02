@@ -104,9 +104,23 @@ issuer and browsers are sent to the public login page) and
 `KC_HOSTNAME_BACKCHANNEL_DYNAMIC=true` (so the token, key and introspection
 endpoints in that document use the private address). heliopuddle checks the
 document's issuer against `HELIOPUDDLE_OIDC_ISSUER` and uses its endpoints as
-they are. Clients on the private network fetch their tokens from the private
-token endpoint that `GET /api/v1/auth/config` announces; a client elsewhere
-passes a token it got from Keycloak itself (`token=` or `--token`).
+they are.
+
+`GET /api/v1/auth/config` then announces the **private** token endpoint.
+Clients on the private network fetch their tokens there, but a client
+elsewhere cannot reach it: `heliopuddle user login` with a password, and a
+client built with a username and password or a client secret, fail outside
+that network. Such a client passes a token it got from Keycloak itself
+(`token=` or `--token`).
+
+The discovery document and the key set (JWKS) decide which token signatures
+heliopuddle trusts. Over plain http, as in the example above, anyone who can
+tamper with that traffic could make heliopuddle accept tokens they signed, and
+heliopuddle logs a WARNING at startup when the issuer is https but the
+discovery URL or the key set URL is http. Prefer https on the private address
+too, with a certificate from an internal CA that heliopuddle trusts (e.g. via
+`SSL_CERT_FILE`), or keep that hop on an encrypted network (an encrypted
+Docker overlay network, a VPN).
 
 ## Showing heliopuddle inside a portal
 

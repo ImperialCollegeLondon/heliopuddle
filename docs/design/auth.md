@@ -282,9 +282,21 @@ it was asked on and its browser endpoints (authorization, end session) on the
 public one. Keycloak does this with `KC_HOSTNAME=<public URL>` and
 `KC_HOSTNAME_BACKCHANNEL_DYNAMIC=true`. The document's `issuer` must still equal
 `HELIOPUDDLE_OIDC_ISSUER`, which tokens carry as `iss`. `GET /auth/config`
-announces the document's token endpoint, so clients on the same network get
-tokens there; a client elsewhere passes a token it got itself (`token=`,
-`--token`). hp does not rewrite any URL.
+announces the document's token endpoint, which is then the private one: clients
+on the same network get tokens there, but a client elsewhere cannot reach it, so
+`heliopuddle user login` with a password (and any client built with a
+username and password or a client secret) fails outside that network; such a
+client passes a token it got itself (`token=`, `--token`). hp does not rewrite
+any URL. Startup errors about the document name
+`HELIOPUDDLE_OIDC_DISCOVERY_URL` when it was read from there.
+
+The discovery document and the JWKS decide which keys hp trusts, so whoever
+can change them in transit can mint tokens hp accepts. When the issuer is
+https but the discovery URL or the document's `jwks_uri` is plain http (as in
+the `http://keycloak:8080` example), startup logs a WARNING naming those URLs.
+Use https on the private address too (with a certificate from an internal CA
+that hp trusts, e.g. via `SSL_CERT_FILE`), or keep that hop on a network
+encrypted underneath (e.g. an encrypted Docker overlay network or a VPN).
 
 **Validation.** `PyJWT`, with a `PyJWKClient` (as in the guide) fetching the keys
 from the provider's JWKS. The client caches the key set for an hour and, on an
