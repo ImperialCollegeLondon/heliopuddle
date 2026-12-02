@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from heliopuddle.config import StorageLocationConfig
+from heliopuddle.config import StorageLocationConfig, load_project
 from heliopuddle.storage import credentials as creds
 from heliopuddle.storage.credentials import resolve
 from heliopuddle.storage.redact import redact_text
@@ -82,3 +83,62 @@ def test_non_text_secret_values_are_redacted(blocks: FakeResolver) -> None:
     assert url == "memory://x/98765"
     assert options == {"ratio": 31.415}
     assert redact_text("pin 98765, ratio 31.415") == "pin ***, ratio ***"
+
+
+# --- text from environment variables is literal ---------------------------------
+
+
+def _load_env(tmp_path: Path, body: str) -> StorageLocationConfig:
+    path = tmp_path / "p.yaml"
+    path.write_text(f"project: p\nstorage_locations:\n{body}")
+    return load_project(path).storage_locations[0]
+
+
+@pytest.mark.req("STO-18")
+@pytest.mark.parametrize(
+    "value", ["abc}}def", "x{{y", "{{{", "a}}}b", "}}}}", "{{ prefect.blocks.secret.pw }}"]
+)
+def test_env_values_with_braces_are_literal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocks: FakeResolver, value: str
+) -> None:
+    monkeypatch.setenv("PW", value)
+    monkeypatch.setenv("DIR", value)
+    cfg = _load_env(
+        tmp_path,
+        "  - name: a\n    url: memory://root/${DIR}\n"
+        "    storage_options:\n      password: ${PW}\n      nested: [ 'k-${PW}' ]\n",
+    )
+    assert not cfg.uses_blocks
+    assert cfg.display_url == f"memory://root/{value}"
+    assert resolve(cfg) == (f"memory://root/{value}", {"password": value, "nested": [f"k-{value}"]})
+    assert blocks.calls == []
+
+
+@pytest.mark.req("STO-18")
+def test_env_values_mix_with_placeholders_written_in_yaml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocks: FakeResolver
+) -> None:
+    monkeypatch.setenv("SFTP_USER", "u{{1}}")
+    monkeypatch.setenv("BLOCK", "pw")
+    blocks.secrets["pw"] = "s3cret"
+    cfg = _load_env(
+        tmp_path,
+        "  - name: a\n"
+        "    url: 'sftp://${SFTP_USER}:{{ prefect.blocks.secret.${BLOCK} }}@host/data'\n",
+    )
+    assert cfg.uses_blocks
+    assert cfg.display_url == "sftp://u{{1}}:{{ prefect.blocks.secret.pw }}@host/data"
+    assert resolve(cfg) == ("sftp://u{{1}}:s3cret@host/data", {})
+    compact = _cfg(url="memory://{{prefect.blocks.secret.pw}}/x")
+    assert compact.display_url == "memory://{{prefect.blocks.secret.pw}}/x"
+
+
+@pytest.mark.req("STO-18")
+def test_doubled_braces_in_yaml_are_literal_braces(tmp_path: Path, blocks: FakeResolver) -> None:
+    cfg = _load_env(
+        tmp_path,
+        "  - name: a\n    url: memory://x\n"
+        "    storage_options:\n      template: 'a{{{{ prefect.blocks.secret.pw }}}}b'\n",
+    )
+    assert not cfg.uses_blocks
+    assert resolve(cfg) == ("memory://x", {"template": "a{{ prefect.blocks.secret.pw }}b"})

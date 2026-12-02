@@ -21,6 +21,7 @@ from heliopuddle.config.models.versioning import DEFAULT_VERSION_RULES, VersionR
 from heliopuddle.config.placeholders import (
     BLOCK_NAME_PATTERN,
     check_placeholders,
+    display_text,
     has_placeholders,
     is_whole_placeholder,
 )
@@ -98,9 +99,10 @@ class StorageLocationConfig(BaseModel):
     def display_url(self) -> str:
         """The configured URL (placeholders unresolved), or ``prefect-block:<name>``.
 
+        Escaped braces (``{{{{``, ``}}}}``) are shown as the braces they stand for.
         Safe for logs and messages; it is also the storage location's ``url`` in the DB.
         """
-        return self.url if self.url is not None else f"prefect-block:{self.block}"
+        return display_text(self.url) if self.url is not None else f"prefect-block:{self.block}"
 
     @property
     def uses_blocks(self) -> bool:

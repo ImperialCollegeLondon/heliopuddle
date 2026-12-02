@@ -28,7 +28,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 from urllib.parse import urlsplit, urlunsplit
 
-from heliopuddle.config.placeholders import PLACEHOLDER, is_whole_placeholder
+from heliopuddle.config.placeholders import PLACEHOLDER, is_whole_placeholder, substitute
 from heliopuddle.storage.backends import server_only
 from heliopuddle.storage.location import StorageLocation
 from heliopuddle.storage.redact import redact_text, register_secret
@@ -219,14 +219,14 @@ def _expand(value: Any, where: str, problems: list[str]) -> Any:
         return {k: _expand(v, f"{where}.{k}", problems) for k, v in value.items()}
     if isinstance(value, list):
         return [_expand(v, f"{where}.{i}", problems) for i, v in enumerate(value)]
-    if not isinstance(value, str) or PLACEHOLDER.search(value) is None:
+    if not isinstance(value, str) or ("{{" not in value and "}}" not in value):
         return value
     try:
         if is_whole_placeholder(value):
             match = PLACEHOLDER.search(value)
             assert match is not None
             return _whole_value(_secret(match.group(1), where))
-        return PLACEHOLDER.sub(lambda m: _as_text(_secret(m.group(1), where)), value)
+        return substitute(value, lambda name: _as_text(_secret(name, where)))
     except _MissingBlock as e:
         problems.append(e.problem)
         return value

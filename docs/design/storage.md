@@ -103,7 +103,19 @@ whole-value placeholder takes a string secret as JSON only when it is a JSON
 object or array, so a password such as `12345` stays a string; every string
 (and number) inside such a value is registered for redaction on its own. A
 malformed placeholder is reported by field and expected syntax only, never by
-value, because `${VAR}` has already been expanded into it. A
+value, which may hold an inline secret.
+
+Text from `${VAR}` is literal. The loader expands `${VAR}` before the
+placeholder syntax check runs, so it escapes the value
+(`placeholders.escape_literal`: `{{` becomes `{{{{`, `}}` becomes `}}}}`);
+the check and the resolver (`placeholders.substitute`, one left-to-right pass
+over escapes and placeholders) read a doubled pair as a literal pair. So a
+password `abc}}def` neither fails the check nor is resolved, and
+`sftp://${USER}:{{ prefect.blocks.secret.pw }}@host` still resolves its
+placeholder. The same escapes work in the YAML and in a RemoteFileSystem
+block's `basepath` and `settings`; other stray braces from a block are kept as
+they are. `display_url` shows escapes as the braces they stand for, so a URL
+without placeholders is stored in the DB exactly as it resolves. A
 storage location configured with `block:` shows as `prefect-block:<name>` in
 logs, messages and the DB `storage_location.url` column; a `url` with
 placeholders is stored unresolved. Inline options are merged over the block's

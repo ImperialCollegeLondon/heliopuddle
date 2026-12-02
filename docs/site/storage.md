@@ -80,6 +80,8 @@ avoid it for passwords and keys, because the YAML is plain text.
 `${VAR}` and `${VAR:-default}` are replaced from the environment in `url` and
 in every string of `storage_options` when the server starts. An unset variable
 with no default stops the server with a message naming the file and field.
+A variable's value is always used as it is: a `{{` or `}}` in it (say, in a
+password) is never read as a Prefect placeholder (below).
 
 Most backends also read their own variables and files when an option is not
 given, so `storage_options` can be left out:
@@ -113,6 +115,13 @@ holds a JSON object (or array), so one Secret block can supply a whole mapping:
     url: az://archive/project
     storage_options: "{{ prefect.blocks.secret.azure-archive }}"   # {"connection_string": "..."}
 ```
+
+Placeholders and `${VAR}` can be mixed in one value, for example
+`url: "sftp://${SFTP_USER}:{{ prefect.blocks.secret.sftp-password }}@host/data"`.
+To write a literal `{{` or `}}` in the file in `url` or `storage_options` (or in
+a RemoteFileSystem block's base path or settings), double it: `{{{{` is `{{`
+and `}}}}` is `}}`. Any other `{{` in the file that is not a placeholder is a
+config error.
 
 Create Secret blocks in the Prefect UI (Blocks, Secret) or in Python:
 

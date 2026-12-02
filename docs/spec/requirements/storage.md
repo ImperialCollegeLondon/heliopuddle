@@ -159,7 +159,10 @@ auto` creating the root, and key and password authentication.
 storage location's `url` and every string of its `storage_options`:
 literal values, `${VAR}`/`${VAR:-default}` (resolved at load; an unset
 variable stops startup, as before), and `{{ prefect.blocks.secret.<name> }}`
-(a Prefect Secret block). A value that is only the placeholder takes the
+(a Prefect Secret block). A `${VAR}` value is literal text, never a
+placeholder, even when it holds `{{` or `}}`; in the YAML (and a block's
+basepath and settings) `{{{{` and `}}}}` are literal `{{` and `}}`. A value
+that is only the placeholder takes the
 secret's JSON value when it holds JSON (so a whole `storage_options` mapping
 can come from one block). Blocks are resolved lazily when a storage location
 is used and cached for 60s, so a block created after startup works without a
