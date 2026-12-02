@@ -50,11 +50,12 @@ from __future__ import annotations
 
 import base64
 import binascii
-import contextlib
+import os
 import shutil
-from collections.abc import Iterator, Mapping
+import stat
+from collections.abc import Mapping
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, cast
 from urllib.parse import urlsplit
 
@@ -63,6 +64,7 @@ from fsspec.core import split_protocol
 from fsspec.implementations.local import LocalFileSystem
 from fsspec.registry import known_implementations
 
+from heliopuddle.storage.busy import wait_limit, wait_per_call
 from heliopuddle.storage.writes import abort_write, begin_write, finish_write, is_deferred
 
 __all__ = [
@@ -76,16 +78,17 @@ __all__ = [
     "free_space",
     "info_mtime",
     "is_deferred",
-    "is_link",
     "is_object_store",
+    "is_special_entry",
+    "list_dir",
     "local_path",
     "local_root",
     "move_replaces",
     "native_md5",
-    "path_has_symlink",
     "root_anchor",
     "same_filesystem",
     "ssh_host",
+    "unsafe_path",
     "verified_md5",
     "wait_limit",
     "wait_per_call",
@@ -100,36 +103,6 @@ if "rclone" not in known_implementations:
     fsspec.register_implementation(
         "rclone", "heliopuddle.storage.rclone.fs.RcloneFileSystem", clobber=False
     )
-
-
-@contextlib.contextmanager
-def wait_limit(seconds: float | None) -> Iterator[None]:
-    """Within this block, wait at most ``seconds`` for a busy backend (None: no limit).
-
-    Only hp's rclone backend waits (for an rclone config's cluster-wide lock,
-    STO-20); past the limit it raises
-    :class:`~heliopuddle.storage.busy.StorageBusyError`. API requests use a
-    limit; services wait without one.
-
-    Args:
-        seconds: the longest wait.
-    """
-    from heliopuddle.storage.rclone import wait_limit as rclone_wait_limit
-
-    with rclone_wait_limit(seconds):
-        yield
-
-
-def wait_per_call() -> None:
-    """From now on in this request, give each later wait the full limit again.
-
-    Called once a response has started streaming: a 503 is no longer
-    possible, and a long download must be able to re-acquire a busy backend
-    between reads instead of failing on the request's spent deadline.
-    """
-    from heliopuddle.storage.rclone import wait_per_call as rclone_wait_per_call
-
-    rclone_wait_per_call()
 
 
 #: fsspec protocols of object stores (S3 and S3-compatible, GCS, Azure Blob and
@@ -308,40 +281,62 @@ def ssh_host(url: str, options: Mapping[str, Any]) -> str | None:
     return str(options.get("host") or urlsplit(url).hostname or "")
 
 
-def is_link(fs: fsspec.AbstractFileSystem, info: Mapping[str, Any]) -> bool:
-    """Whether a listing entry (``fs.ls(detail=True)`` item) is a symbolic link.
+def list_dir(fs: fsspec.AbstractFileSystem, path: str) -> list[dict[str, Any]]:
+    """``fs.ls(path, detail=True)``, with each SFTP entry's ``mode`` (its own, not a target's)."""
+    if not set(_protocols(fs.protocol)) & {"sftp", "ssh"}:
+        return cast(list[dict[str, Any]], fs.ls(path, detail=True))
+    decode = fs._decode_stat  # type: ignore[attr-defined]  # pyright: ignore
+    return [{**decode(st, path), "mode": st.st_mode} for st in fs.ftp.listdir_iter(path)]  # type: ignore[attr-defined]  # pyright: ignore
 
-    Only the local filesystem has symbolic links that point outside a storage
-    location's root; every other backend returns False.
+
+def is_special_entry(fs: fsspec.AbstractFileSystem, info: Mapping[str, Any]) -> bool:
+    """Whether a :func:`list_dir` entry is anything but a plain file or directory.
+
+    Symbolic links (local and SFTP), FIFOs, sockets and devices are never
+    indexed, read or followed (STO-15). Object stores have only files.
     """
-    return local_path(fs, "") is not None and bool(info.get("islink"))
+    if info.get("type") not in ("file", "directory"):
+        return True
+    if local_path(fs, "") is not None and info.get("islink"):
+        return True
+    mode = info.get("mode")
+    return isinstance(mode, int) and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode))
 
 
-def path_has_symlink(fs: fsspec.AbstractFileSystem, root: str, path: str) -> bool:
-    """Whether ``path`` is, or lies below, a symbolic link inside ``root``.
+def unsafe_path(fs: fsspec.AbstractFileSystem, root: str, path: str) -> str | None:
+    """Why ``path`` must not be used, or None: a link below ``root``, or not a plain file.
 
-    A planted link inside a local storage location could otherwise point at a
-    file outside it. The root itself may be a link (an operator's choice); only
-    the components below it are checked. Remote backends return False.
+    Each component below the root is examined without following it (local
+    ``lstat``; SFTP ``lstat`` over the connection, one round trip each); the
+    last must be a regular file or directory, if it exists. The root itself
+    may be a link (an operator's choice). Backends without links return None.
 
     Args:
         fs: the connected filesystem.
         root: the storage location's root, a filesystem path on ``fs``.
         path: a filesystem path on ``fs`` at or below ``root``.
     """
-    if local_path(fs, "") is None:
-        return False
-    base = Path(root)
+    if local_path(fs, "") is not None:
+        lstat, base = os.lstat, Path(root)
+    elif set(_protocols(fs.protocol)) & {"sftp", "ssh"}:
+        lstat, base = fs.ftp.lstat, PurePosixPath(root)  # type: ignore[attr-defined]  # pyright: ignore
+    else:
+        return None
     try:
-        relative = Path(path).relative_to(base)
+        parts = PurePosixPath(path).relative_to(PurePosixPath(root)).parts
     except ValueError:
-        return True  # not below the root at all
-    current = base
-    for part in relative.parts:
-        current = current / part
-        if current.is_symlink():
-            return True
-    return False
+        return "is not below the root"
+    for index, part in enumerate(parts):
+        base = base / part
+        try:
+            mode = lstat(str(base)).st_mode
+        except OSError:
+            return None  # missing (or unreadable): the operation itself reports it
+        if stat.S_ISLNK(mode):
+            return "goes through a symbolic link"
+        if index == len(parts) - 1 and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+            return "is not a regular file"
+    return None
 
 
 def same_filesystem(

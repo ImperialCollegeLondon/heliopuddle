@@ -119,18 +119,24 @@ size. Object stores without quota are unlimited.
 *Verify:* shared conformance tests on local and fake backends, plus Azurite
 with quota.
 
-**STO-15 (M6A)** **Symlinks are never followed.** Listing a local storage
-location skips symlinked files and directories; reading, writing, moving,
-deleting, `info` or `exists` of a path that is, or lies below, a symlink inside
-the root raises `SymlinkError`. The root itself may be a symlink. A local delete
+**STO-15 (M6A)** **Symlinks are never followed.** Listing a local or SFTP
+storage location skips symlinked files and directories and anything else that
+is not a regular file or directory (FIFOs, sockets, devices; amended M7);
+reading, writing, moving, deleting, `info` or `exists` of a path that is, or
+lies below, a symlink inside the root, or that is such a special file, raises
+`SymlinkError`. On SFTP each component is checked with `lstat` over the
+connection. An rclone `sftp` remote must set `skip_links = true` and a `local`
+remote must not set `copy_links`, or the remote (and any remote wrapping it) is
+refused as in STO-25. The root itself may be a symlink. A local delete
 opens each directory below the root without following links and removes the
 file relative to its directory, so a directory swapped for a link after the
 check cannot redirect it (amended M7). A delete that meets a link leaves the
 copy in the store and reports it `unknown`. Only `backends.py` knows which
 protocols have links.
-*Verify:* unit tests with links to a file and a directory outside the root,
-including a link swapped in after the check and an API delete of a file behind
-a planted link.
+*Verify:* unit tests with links to a file and a directory outside the root and
+a FIFO, on local storage and an SFTP stand-in, including a link swapped in
+after the check and an API delete of a file behind a planted link; rclone
+`skip_links`/`copy_links` refusals, direct, inline and overridden.
 
 **STO-16 (M6A)** **Storage URLs are redacted.** The password in a storage URL's
 user info (and secret query values) is replaced by `***` in every exception message

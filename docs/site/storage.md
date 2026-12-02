@@ -65,6 +65,22 @@ files without the allow-list above. Use a local root listed in
 command rclone would run) are refused too, as is any rclone remote that wraps
 a refused one (alias, crypt, union, combine and so on).
 
+### Symbolic links and special files
+
+heliopuddle never follows a symbolic link inside a storage location, and never
+indexes or reads anything that is not a plain file (a FIFO, socket or device),
+on local disk or over SFTP: such entries are skipped when indexing, and a read
+or delete through one fails. An rclone `sftp` remote must set
+`skip_links = true`, so that rclone skips them too, and an rclone `local`
+remote must not set `copy_links`:
+
+```ini
+[drop]
+type = sftp
+host = data.example.org
+skip_links = true
+```
+
 ### Examples
 
 ```yaml

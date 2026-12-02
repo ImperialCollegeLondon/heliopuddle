@@ -176,15 +176,27 @@ def parse_sections(text: str, where: str = "config") -> Sections:
     return {name: dict(parser[name]) for name in parser.sections()}
 
 
+def _true(value: str | None) -> bool:
+    return (value or "").strip().lower() in ("1", "t", "true")  # rclone's booleans
+
+
 def _own_reason(values: Mapping[str, str]) -> str | None:
-    """Why one remote's own settings are refused (STO-25), or None."""
-    if values.get("type", "").strip().lower() != "sftp":
+    """Why one remote's own settings are refused (STO-15, STO-25), or None."""
+    kind = values.get("type", "").strip().lower()
+    if kind == "local" and _true(values.get("copy_links")):
+        return "sets copy_links, so it would follow symbolic links"
+    if kind != "sftp":
         return None
     if values.get("ssh", "").strip():
         return "sets ssh, an external SSH command, which heliopuddle does not run"
     host = values.get("host", "").strip()
     if host and is_this_machine(host):
         return f"connects to this machine ({host}) over SFTP"
+    if not _true(values.get("skip_links")):
+        return (
+            "does not set skip_links = true, so it would follow symbolic links and read "
+            "FIFOs and devices; add skip_links = true to it"
+        )
     return None
 
 
@@ -198,8 +210,8 @@ def _wrapped(values: Mapping[str, str]) -> Iterator[tuple[str | None, dict[str, 
     for spec in specs:
         spec = spec.strip("'\"")
         head = spec.split(":", 1)[0]
-        if "=" in head and not spec.startswith(":"):
-            spec = spec.split("=", 1)[1]  # combine: dir=remote:path
+        if not spec.startswith(":") and "=" in head.split(",", 1)[0]:
+            spec = spec.split("=", 1)[1]  # combine: dir=remote:path (not remote,key=value:)
         if ":" not in spec:
             continue
         inline = spec.startswith(":")
@@ -213,10 +225,11 @@ def _wrapped(values: Mapping[str, str]) -> Iterator[tuple[str | None, dict[str, 
 
 
 def refused_remotes(sections: Sections) -> dict[str, str]:
-    """Remotes heliopuddle refuses to use, with the reason (STO-25).
+    """Remotes heliopuddle refuses to use, with the reason (STO-15, STO-25).
 
-    An SFTP remote whose host is this machine, or that runs an external
-    ``ssh`` command, and any remote that wraps one, directly or inline.
+    An SFTP remote whose host is this machine, that runs an external ``ssh``
+    command or that does not set ``skip_links = true``; a local remote with
+    ``copy_links``; and any remote that wraps one, directly or inline.
     """
     refused: dict[str, str] = {}
 

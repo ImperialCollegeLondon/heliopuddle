@@ -89,7 +89,11 @@ def parse_temp_path(path: str) -> TempName | None:
 
 
 class SymlinkError(ValueError):
-    """A path goes through a symbolic link, which a storage location never follows (STO-15)."""
+    """A path goes through a symbolic link, or is not a regular file (STO-15).
+
+    A storage location never follows links, and never reads FIFOs, sockets or
+    devices (a FIFO would block a reader forever).
+    """
 
 
 class StorageRootMissingError(FileNotFoundError):

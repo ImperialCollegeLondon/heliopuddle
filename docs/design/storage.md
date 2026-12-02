@@ -770,13 +770,21 @@ a missing prefix yields nothing.
 
 ### Symlinks and credentials (STO-15, STO-16)
 
-On the local filesystem a link planted inside a root could point at a file
-outside it (for example the auth secret). `backends.is_link` and
-`backends.path_has_symlink` (the only code that knows which protocols have
-links) let `StorageLocation` skip symlinked files and directories when listing
-and raise `SymlinkError` for any read, write, move, delete, `info` or `exists`
-whose path is, or lies below, a link inside the root. The root itself may be a
-link. Other backends return False at no cost.
+On the local filesystem and over SFTP a link planted inside a root could point
+at a file outside it (for example the auth secret, or another account's
+`~/.ssh`), and a FIFO would block a reader forever. `backends.list_dir`,
+`backends.is_special_entry` and `backends.unsafe_path` (the only code that knows
+which protocols have links) let `StorageLocation` skip anything but regular
+files and directories when listing and raise `SymlinkError` for any read,
+write, move, delete, `info` or `exists` whose path is, or lies below, a link
+inside the root, or is not a regular file. Local paths are examined with
+`os.lstat`; SFTP paths with `lstat` over the connection (one round trip per
+component), and SFTP listings carry each entry's own `mode` from
+`listdir_iter`, because fsspec's SFTP types a FIFO as a file. The root itself
+may be a link. Object stores have no links and return at no cost. On SFTP the
+check and the operation are separate requests, so a link swapped in between
+them is not caught; an rclone `sftp` remote must set `skip_links = true`, which
+makes rclone itself skip links and special files (`config.refused_remotes`).
 
 Checking first and acting after leaves a window in which a directory can be
 swapped for a link. Reads are content-checked (the hash must match), but a

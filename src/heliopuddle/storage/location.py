@@ -158,9 +158,13 @@ class StorageLocation:
         return True
 
     def refuse_symlink(self, path: str) -> None:
-        """Raise :class:`SymlinkError` if ``path`` is, or lies below, a symlink in the root."""
-        if backends.path_has_symlink(self.fs, self.root, self.full_path(path)):
-            raise SymlinkError(f"path goes through a symbolic link: {path!r}")
+        """Raise :class:`SymlinkError` if ``path`` is, or lies below, a link, or is not a file.
+
+        A FIFO, socket or device is refused like a link (STO-15).
+        """
+        reason = backends.unsafe_path(self.fs, self.root, self.full_path(path))
+        if reason is not None:
+            raise SymlinkError(f"path {reason}: {path!r}")
 
     def exists(self, path: str) -> bool:
         """Return True if ``path`` exists (False outside the ``path_prefix``: nothing can).
@@ -415,8 +419,8 @@ class StorageLocation:
         deterministic. A directory that vanishes during the listing is
         skipped; any other listing error is raised, so an incomplete listing
         is never mistaken for removed files (``fs.walk`` itself silently
-        omits subdirectories it fails to list, so it is not used). Symbolic
-        links (to files or directories) are skipped (STO-15).
+        omits subdirectories it fails to list, so it is not used). Links,
+        FIFOs, sockets and devices are skipped on every backend (STO-15).
         """
         base = self.dir_path(prefix)
         if base is None:
@@ -426,14 +430,14 @@ class StorageLocation:
         while pending:
             path = pending.pop()
             try:
-                listing = cast(list[dict[str, Any]], self.fs.ls(path, detail=True))
+                listing = backends.list_dir(self.fs, path)
             except FileNotFoundError:
                 continue
             files: list[tuple[str, dict[str, Any]]] = []
             subdirs: list[str] = []
             for info in listing:
-                if backends.is_link(self.fs, info):
-                    continue  # a link may point outside the root: never followed (STO-15)
+                if backends.is_special_entry(self.fs, info):
+                    continue  # a link may point outside the root; FIFOs etc. are not files
                 name = self._strip(str(info.get("name", "")))
                 if info.get("type") == "directory":
                     if name and name != path:

@@ -107,10 +107,12 @@ CONF = """\
 [far]
 type = sftp
 host = files.invalid
+skip_links = true
 
 [loop]
 type = sftp
 host = 127.0.0.1
+skip_links = true
 
 [viassh]
 type = sftp
