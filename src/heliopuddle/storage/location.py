@@ -17,7 +17,7 @@ from typing import Any, BinaryIO, cast
 import fsspec
 from fsspec.core import url_to_fs
 
-from heliopuddle.storage import backends
+from heliopuddle.storage import backends, nofollow
 from heliopuddle.storage.hashing import CHUNK_SIZE, md5_stream
 from heliopuddle.storage.paths import (
     TEMP_SUFFIX,
@@ -163,11 +163,16 @@ class StorageLocation:
             raise SymlinkError(f"path goes through a symbolic link: {path!r}")
 
     def exists(self, path: str) -> bool:
-        """Return True if ``path`` exists (False outside the ``path_prefix``: nothing can)."""
+        """Return True if ``path`` exists (False outside the ``path_prefix``: nothing can).
+
+        Raises:
+            SymlinkError: ``path`` is, or lies below, a symbolic link (STO-15).
+        """
         try:
             full = self.full_path(path)
         except PathOutsideStorageLocation:
             return False  # invalid paths still raise ValueError
+        self.refuse_symlink(path)
         return self.fs.exists(full)
 
     def info(self, path: str) -> FileInfo:
@@ -175,7 +180,9 @@ class StorageLocation:
 
         Raises:
             FileNotFoundError: if it does not exist.
+            SymlinkError: ``path`` is, or lies below, a symbolic link (STO-15).
         """
+        self.refuse_symlink(path)
         info = self.fs.info(self.full_path(path))
         return FileInfo(size=int(info["size"]), mtime=backends.info_mtime(info))
 
@@ -470,5 +477,20 @@ class StorageLocation:
         return backends.native_md5(self.fs.info(self.full_path(path)))
 
     def rm(self, path: str) -> None:
-        """Delete ``path``."""
-        self.fs.rm(self.full_path(path))
+        """Delete the file ``path``, never through a symbolic link.
+
+        On a local root the file is removed relative to its directory, opened
+        component by component without following links, so a directory swapped
+        for a link after the check cannot redirect the delete (STO-15).
+
+        Raises:
+            SymlinkError: ``path`` is, or lies below, a symbolic link.
+            FileNotFoundError: it does not exist.
+        """
+        full = self.full_path(path)
+        self.refuse_symlink(path)
+        local = backends.local_path(self.fs, self.root)
+        if local is not None and nofollow.SUPPORTED:
+            nofollow.unlink_below(local, posixpath.relpath(full, self.root))
+            return
+        self.fs.rm(full)

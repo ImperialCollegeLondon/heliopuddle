@@ -774,9 +774,20 @@ On the local filesystem a link planted inside a root could point at a file
 outside it (for example the auth secret). `backends.is_link` and
 `backends.path_has_symlink` (the only code that knows which protocols have
 links) let `StorageLocation` skip symlinked files and directories when listing
-and raise `SymlinkError` for any read, write or move whose path is, or lies below,
-a link inside the root. The root itself may be a link. Other backends return
-False at no cost.
+and raise `SymlinkError` for any read, write, move, delete, `info` or `exists`
+whose path is, or lies below, a link inside the root. The root itself may be a
+link. Other backends return False at no cost.
+
+Checking first and acting after leaves a window in which a directory can be
+swapped for a link. Reads are content-checked (the hash must match), but a
+delete is not, so `StorageLocation.rm` on a local root uses
+`storage/nofollow.unlink_below`: it opens each directory below the root with
+`O_NOFOLLOW` relative to the previous one and removes the file with `unlinkat`,
+which never follows the last component. A link swapped in at any point makes
+the delete fail with `SymlinkError` or remove only the link itself, never a file
+outside the root. Platforms without `dir_fd` support (Windows) fall back to the
+check and `fs.rm`. The delete service treats `SymlinkError` as "left in the
+store" (`unknown`), not as a store failure to retry.
 
 A storage URL may embed a password (`sftp://user:pass@host/path`), but
 **credentials belong in `storage_options`**, written as `${ENV}` references so

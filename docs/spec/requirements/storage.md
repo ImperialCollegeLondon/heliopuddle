@@ -120,10 +120,17 @@ size. Object stores without quota are unlimited.
 with quota.
 
 **STO-15 (M6A)** **Symlinks are never followed.** Listing a local storage
-location skips symlinked files and directories; reading, writing or moving a path
-that is, or lies below, a symlink inside the root raises `SymlinkError`. The root
-itself may be a symlink. Only `backends.py` knows which protocols have links.
-*Verify:* unit tests with links to a file and a directory outside the root.
+location skips symlinked files and directories; reading, writing, moving,
+deleting, `info` or `exists` of a path that is, or lies below, a symlink inside
+the root raises `SymlinkError`. The root itself may be a symlink. A local delete
+opens each directory below the root without following links and removes the
+file relative to its directory, so a directory swapped for a link after the
+check cannot redirect it (amended M7). A delete that meets a link leaves the
+copy in the store and reports it `unknown`. Only `backends.py` knows which
+protocols have links.
+*Verify:* unit tests with links to a file and a directory outside the root,
+including a link swapped in after the check and an API delete of a file behind
+a planted link.
 
 **STO-16 (M6A)** **Storage URLs are redacted.** The password in a storage URL's
 user info (and secret query values) is replaced by `***` in every exception message

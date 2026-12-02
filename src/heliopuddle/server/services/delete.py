@@ -22,6 +22,7 @@ from heliopuddle.server.services.run_logging import run_logger
 from heliopuddle.server.services.stores import ObservationChanged, observe, store_for
 from heliopuddle.storage import StorageBusyError, StorageLocation
 from heliopuddle.storage.credentials import StorageLocationIncomplete
+from heliopuddle.storage.paths import SymlinkError
 
 logger = run_logger(__name__)
 
@@ -45,6 +46,8 @@ def _unchanged(
         return FileState.DELETED
     except StorageBusyError:
         raise  # an API request answers 503 with Retry-After
+    except SymlinkError:
+        return _left_behind_link(snap)
     except Exception:
         logger.exception("delete: reading %s in %s failed", snap.path, snap.storage_location)
         return FileState.DELETING
@@ -67,6 +70,16 @@ def _unchanged(
         )
         return FileState.UNKNOWN
     return _recheck_hash(store, snap, expected_hash)
+
+
+def _left_behind_link(snap: CopySnapshot) -> FileState:
+    """A copy whose path goes through a symbolic link is never removed (STO-15)."""
+    logger.warning(
+        "delete: %s in %s goes through a symbolic link; it is left in the store",
+        snap.path,
+        snap.storage_location,
+    )
+    return FileState.UNKNOWN
 
 
 def _changed_since_observed(store: StorageLocation, snap: CopySnapshot, info: Any) -> bool:
@@ -183,6 +196,8 @@ def delete_object(
         store.rm(snap.path)
     except FileNotFoundError:
         pass
+    except SymlinkError:
+        return _left_behind_link(snap)
     except Exception:
         logger.exception(
             "delete: deleting %s from %s failed; the copy stays deleting",
