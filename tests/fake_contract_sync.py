@@ -275,6 +275,46 @@ def sync_file_replaces_what_another_writer_added_meanwhile(h: Harness) -> None:
 
 
 @sync_scenario
+def sync_file_finds_identical_content_another_writer_added(h: Harness) -> None:
+    path = h.p("s/same.txt")
+    local = h.local("same.txt", b"identical")
+    h.client.sync_file(local, path)
+
+    assert h.client.sync_file(local, path, current=None).action == SyncAction.UNCHANGED
+    with_metadata = h.client.sync_file(local, path, metadata={"k": 1}, current=None)
+    assert with_metadata.action == SyncAction.METADATA
+    assert with_metadata.file is not None and with_metadata.file.metadata == {"k": 1}
+
+
+@sync_scenario
+def sync_file_with_a_deleted_current_record_adds(h: Harness) -> None:
+    path = h.p("s/del.txt")
+    h.client.sync_file(h.local("del.txt", b"one"), path)
+    removed = h.client.sync_removed(path).file
+    assert removed is not None and removed.deleted_at is not None
+
+    result = h.client.sync_file(h.local("del2.txt", b"two"), path, current=removed)
+    assert result.action == SyncAction.ADDED
+    assert result.file is not None and result.file.id != removed.id
+
+
+@sync_scenario
+def sync_removed_looks_again_when_current_is_stale(h: Harness) -> None:
+    path = h.p("s/stale.txt")
+    old = h.client.sync_file(h.local("stale.txt", b"one"), path).file
+    assert old is not None
+    h.client.remove_file(old.id)
+    new = h.client.sync_file(h.local("stale2.txt", b"two"), path).file  # another writer
+    assert new is not None
+
+    result = h.client.sync_removed(path, current=old)
+    assert result.action == SyncAction.REMOVED
+    assert result.file is not None and result.file.id == new.id
+    assert result.file.deleted_at is not None
+    assert h.client.sync_removed(path, current=old).action == SyncAction.UNCHANGED
+
+
+@sync_scenario
 def sync_file_adds_a_copy_in_another_storage_location(h: Harness) -> None:
     secondary = h.needs_secondary()
     path = h.p("s/two.txt")

@@ -151,6 +151,8 @@ class SyncMixin:
         digest, size = file_digest(source)
         if current is UNSET:
             current = self._live_or_none(path)
+        elif current is not None and current.deleted_at is not None:
+            current = None  # stale: nothing of it is live any more
         location = storage_location or self._default_storage_location()
         put = Put(source, path, digest, size, location, metadata, content_date, in_place)
 
@@ -172,6 +174,8 @@ class SyncMixin:
         else:
             action, record = SyncAction.UPDATED, self._converge(put, current)
         check_synced(record, put)
+        if action == SyncAction.UNCHANGED and needs_record_changes(record, metadata, content_date):
+            action = SyncAction.METADATA
         return SyncResult(action, self._apply_record_changes(record, metadata, content_date))
 
     def sync_removed(
@@ -182,6 +186,10 @@ class SyncMixin:
         dry_run: bool = False,
     ) -> SyncResult:
         """Make sure no live file is at ``path``, removing it if there is one.
+
+        A ``current`` that is already deleted, or that another writer removed
+        meanwhile (``404`` on the delete), is stale: the path is looked up
+        again, and a file another writer has since added there is removed.
 
         Args:
             path: relative, ``/``-separated path in the store.
@@ -199,7 +207,7 @@ class SyncMixin:
             BusyError: the path was still busy after the retries.
             HelioPuddleError: any other API error.
         """
-        if current is UNSET:
+        if current is UNSET or (current is not None and current.deleted_at is not None):
             current = self._live_or_none(path)
         if current is None:
             return SyncResult(SyncAction.UNCHANGED, None)
@@ -207,8 +215,11 @@ class SyncMixin:
             return SyncResult(SyncAction.REMOVED, current)
         try:
             record = self.remove_file(current.id)
-        except NotFoundError:  # removed by another writer meanwhile
-            return SyncResult(SyncAction.UNCHANGED, None)
+        except NotFoundError:  # removed by another writer meanwhile; the path may be live again
+            current = self._live_or_none(path)
+            if current is None:
+                return SyncResult(SyncAction.UNCHANGED, None)
+            record = self.remove_file(current.id)
         if record.deleted_at is None:
             states = ", ".join(f"{c.storage_location}={c.state}" for c in record.storage_locations)
             raise SyncError(f"{path!r} is still live after the delete: {states}", record)
@@ -223,13 +234,20 @@ class SyncMixin:
             return None
 
     def _sync_new_or_race(self, put: Put) -> tuple[SyncAction, FileRead]:
+        """Add the file; ``unchanged`` if another writer added the same content meanwhile."""
         try:
-            return SyncAction.ADDED, self._sync_new(put)
+            record, wrote = self._sync_new(put)
         except ConflictError as conflict:  # another writer added other content meanwhile
             return SyncAction.UPDATED, self._converge(put, conflict.file)
+        return (SyncAction.ADDED if wrote else SyncAction.UNCHANGED), record
 
-    def _sync_new(self, put: Put) -> FileRead:
-        """Register (``in_place``) or upload the content; also on a copy with the same hash."""
+    def _sync_new(self, put: Put) -> tuple[FileRead, bool]:
+        """Register (``in_place``) or upload the content; also on a copy with the same hash.
+
+        Returns:
+            The record, and whether a file was created or content written
+            (False: an identical file was already there).
+        """
         if put.in_place:
             body = FileCreate(
                 path=put.path,
@@ -239,10 +257,10 @@ class SyncMixin:
                 metadata=put.metadata,
                 content_date=put.content_date,
             )
-            return self._register(body)[0]
+            return self._register(body)
         return self._add(put, overwrite=False)
 
-    def _add(self, put: Put, *, overwrite: bool) -> FileRead:
+    def _add(self, put: Put, *, overwrite: bool) -> tuple[FileRead, bool]:
         """``add_file`` of the local file, without hashing it again."""
         return self._upload(
             put.source,
@@ -252,14 +270,14 @@ class SyncMixin:
             overwrite=overwrite,
             content_date=put.content_date,
             digest=(put.digest, put.size),
-        )[0]
+        )
 
     def _converge(self, put: Put, current: FileRead, *, accept: bool = True) -> FileRead:
         """Bring the live ``current``, not yet in step, to the local content."""
         state = copy_state(current, put.storage_location)
         if current.hash == put.digest:
             # The server reserves a copy with the same hash again unless it is available.
-            return current if state == FileState.AVAILABLE else self._sync_new(put)
+            return current if state == FileState.AVAILABLE else self._sync_new(put)[0]
         if state == FileState.UNKNOWN and accept:
             accepted = self._accept(put, current)
             if accepted is not None:
@@ -280,7 +298,7 @@ class SyncMixin:
 
     def _overwrite(self, put: Put, current: FileRead) -> FileRead:
         try:
-            return self._add(put, overwrite=True)
+            return self._add(put, overwrite=True)[0]
         except ConflictError as conflict:  # the copy is not overwritable (any more)
             raise SyncError(
                 f"cannot overwrite {put.path!r}: {conflict.detail}", conflict.file
@@ -293,7 +311,7 @@ class SyncMixin:
         if removed.deleted_at is None:
             raise SyncError(f"could not remove {put.path!r} to add it again", removed)
         try:
-            return self._sync_new(put)
+            return self._sync_new(put)[0]
         except ConflictError as conflict:
             raise SyncError(
                 f"another writer added {put.path!r} again meanwhile", conflict.file

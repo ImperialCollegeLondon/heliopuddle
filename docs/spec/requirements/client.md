@@ -296,7 +296,9 @@ else the project's first, the API's default, matched by name):
 - no live file: `register_file` when `in_place` (the content is already at
   `path` in the storage location, e.g. a store the caller shares with hp),
   else `add_file`; a `ConflictError` (another writer added different content
-  meanwhile) continues as a replace of that writer's record;
+  meanwhile) continues as a replace of that writer's record (`updated`), and
+  identical content another writer added meanwhile is `unchanged` (or
+  `metadata`). A `current` that is already deleted counts as no live file;
 - the same hash and an `available` copy: only the metadata and the content
   date change;
 - the same hash but a copy that is not `available` (`unknown`, `missing`,
@@ -321,7 +323,9 @@ given, replaces the record's metadata, and `content_date`, when given, is set.
 `sync_removed(path, *, current=<look up>,
 dry_run=False) -> SyncResult` removes a live file at `path`; nothing live is
 `unchanged`, and a file still live after the delete (failed store delete, or
-changed content kept as `unknown`) raises `SyncError`. `SyncResult` holds the
+changed content kept as `unknown`) raises `SyncError`. A stale `current`
+(already deleted, or removed by another writer meanwhile, `404`) makes it look
+the path up again, so a file another writer has since added there is removed. `SyncResult` holds the
 `action` (`SyncAction`: `added`, `updated`, `metadata`, `removed`,
 `unchanged`) and the record. A dry run makes no change and returns the action
 it would take. Both methods use the client's public file methods plus three
@@ -333,7 +337,8 @@ follow CLI-17.
 in-process API (unit) and real `server start` processes (integration),
 including same-hash copies that are not `available`, different-hash `unknown`
 copies (object present or gone), a copy in another storage location, the
-`ConflictError` race and a busy path; unit tests on the fake and the
+`ConflictError` race, identical content added meanwhile, stale `current`
+records and a busy path; unit tests on the fake and the
 in-process API with a `missing` copy; mock-transport tests at the dependency
 floors that the local file is hashed once and the default storage location is
 matched by name; a test of `file_digest`.
