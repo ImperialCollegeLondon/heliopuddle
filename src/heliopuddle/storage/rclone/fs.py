@@ -98,10 +98,14 @@ class RcloneFileSystem(AbstractFileSystem):
 
         Raises:
             RcloneConfigError: the first segment is not a valid remote name.
+            ValueError: the path has an empty, ``.`` or ``..`` segment (rclone
+                would resolve it to another object than the one named).
         """
         remote, _, rel = self._strip_protocol(path).partition("/")
         if not _REMOTE_NAME.match(remote):
             raise RcloneConfigError(f"not an rclone remote name: {remote!r}")
+        if rel and any(part in ("", ".", "..") for part in rel.split("/")):
+            raise ValueError(f"rclone path {path!r} has an empty, '.' or '..' segment")
         return f"{remote}:", rel
 
     @contextlib.contextmanager
@@ -148,6 +152,11 @@ class RcloneFileSystem(AbstractFileSystem):
         return True
 
     def ls(self, path: str, detail: bool = True, **kwargs: Any) -> list[Any]:
+        """List a directory; a file lists as itself; a missing path raises ``FileNotFoundError``.
+
+        Some backends (bucket-based ones) list a file or a missing directory
+        as empty, so an empty listing is checked with :meth:`info`.
+        """
         fs, rel = self.split(path)
         try:
             items = self._call("operations/list", fs, remote=rel, opt={}).get("list") or []
@@ -156,6 +165,10 @@ class RcloneFileSystem(AbstractFileSystem):
             if info["type"] != "file":
                 raise
             return [info] if detail else [info["name"]]
+        if not items and rel:
+            info = self.info(path)  # FileNotFoundError if there is nothing there
+            if info["type"] == "file":
+                return [info] if detail else [info["name"]]
         entries = [self._entry(fs, item) for item in items]
         return entries if detail else [e["name"] for e in entries]
 
@@ -243,6 +256,7 @@ class RcloneFileSystem(AbstractFileSystem):
                 continue
             fs, rel = self.split(one)
             self._call("operations/purge" if recursive else "operations/rmdir", fs, remote=rel)
+            verifying.forget_under(self._key(one))
 
     def mv(
         self,

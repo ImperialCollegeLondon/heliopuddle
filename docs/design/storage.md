@@ -251,7 +251,8 @@ configured remote's tokens, so:
   (any local user can read a command line), and every inherited `RCLONE_*`
   variable is dropped, so none (such as `RCLONE_RC_NO_AUTH`) can loosen this;
 - only remotes defined in the session's configs can be addressed (the remote
-  name is checked; rclone's on-the-fly `:backend:` and local paths are not);
+  name is checked; rclone's on-the-fly `:backend:` and local paths are not),
+  and a path with an empty, `.` or `..` segment is a `ValueError`;
 - hp calls only `operations/{list,stat,about,hashsum,copyfile,movefile,deletefile,mkdir,rmdir,purge}`,
   `config/listremotes`, `core/version`, `core/quit` and `--rc-serve` GETs;
 - rcd runs in its own process group, is stopped (SIGTERM; `core/quit` where
@@ -293,7 +294,12 @@ configured remote's tokens, so:
 - Free space is `operations/about`'s `free` when the backend reports it,
   otherwise unknown (the `quota` setting applies).
 - Listing is `operations/list`; modification time is `ModTime`; there is no
-  md5 for Box or OneDrive, so the indexer reads content as for SFTP.
+  md5 for Box or OneDrive, so the indexer reads content as for SFTP. As
+  fsspec expects, `ls` of a file is `[info]` and of a missing path raises
+  `FileNotFoundError`; bucket-based backends list both as empty, so an
+  empty listing below the remote's root is checked with `operations/stat`.
+- A recursive `rm` (`operations/purge`) drops the verify records of
+  everything below the directory, as `rm_file` drops the file's.
 - An rcd error is a missing object (`FileNotFoundError`) only when rclone
   answers `404` (its "object not found" and "directory not found") or says
   "object not found", "directory not found" or "no such file or directory";

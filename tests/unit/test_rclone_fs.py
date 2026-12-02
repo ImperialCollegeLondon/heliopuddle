@@ -76,6 +76,9 @@ def test_protocol_resolves_and_urls_parse() -> None:
     for bad in ("", ":local:", "a:b/c", "x,y/z"):
         with pytest.raises(RcloneConfigError):
             fs.split(bad)
+    for bad in ("remote/a//b", "remote/./a", "remote/a/..", "remote/../other/x", "remote/a/."):
+        with pytest.raises(ValueError, match=r"empty, '\.' or '\.\.'"):
+            fs.split(bad)
 
 
 @pytest.mark.req("STO-05")
@@ -126,6 +129,35 @@ def test_ls_info_and_files(make_remote: RemoteFactory) -> None:
     assert fs.info(f"{root}/a")["mtime"].tzinfo == UTC
     with pytest.raises(FileNotFoundError):
         fs.ls(f"{root}/nope")
+
+
+@pytest.mark.req("STO-05")
+def test_ls_of_a_file_or_a_missing_path_on_a_bucket_like_remote(make_remote: RemoteFactory) -> None:
+    # Bucket-based backends list a file or a missing directory as empty.
+    loc = _loc(make_remote(flat="true"))
+    loc.write("a/x.txt", io.BytesIO(b"xx"))
+    fs, root = loc.fs, loc.root
+    [entry] = fs.ls(f"{root}/a/x.txt")
+    assert entry["name"] == f"{root}/a/x.txt" and entry["type"] == "file"
+    assert fs.ls(f"{root}/a/x.txt", detail=False) == [f"{root}/a/x.txt"]
+    with pytest.raises(FileNotFoundError):
+        fs.ls(f"{root}/nope")
+    fs.mkdir(f"{root}/empty")
+    assert fs.ls(f"{root}/empty") == []
+
+
+@pytest.mark.req("STO-05")
+def test_purge_forgets_the_verify_records_below(make_remote: RemoteFactory) -> None:
+    config = make_remote(hashes="sha1")
+    loc = _loc(config)
+    loc.write("d/e/f.txt", io.BytesIO(b"payload"))
+    loc.write("d2/f.txt", io.BytesIO(b"payload"))
+    loc.fs.rm(loc.full_path("d"), recursive=True)
+    # The same bytes put back behind hp's back: no record may vouch for them.
+    (data_dir(config) / "root" / "d" / "e").mkdir(parents=True)
+    (data_dir(config) / "root" / "d" / "e" / "f.txt").write_bytes(b"payload")
+    assert backends.verified_md5(loc.fs, loc.full_path("d/e/f.txt")) is None
+    assert backends.verified_md5(loc.fs, loc.full_path("d2/f.txt")) == _md5(b"payload")
 
 
 @pytest.mark.req("STO-05")
@@ -265,7 +297,11 @@ def test_verified_md5_follows_moves_and_changes(make_remote: RemoteFactory) -> N
     (data_dir(config) / "root" / "g.txt").write_bytes(b"changed")  # behind hp's back
     assert backends.verified_md5(loc.fs, full) is None
     assert loc.md5("g.txt") == _md5(b"changed")
+    (data_dir(config) / "root" / "g.txt").write_bytes(b"payload")  # the bytes hp wrote
+    assert backends.verified_md5(loc.fs, full) == _md5(b"payload")
     loc.rm("g.txt")
+    # Put back behind hp's back: the record went with the delete, so it cannot vouch.
+    (data_dir(config) / "root" / "g.txt").write_bytes(b"payload")
     assert backends.verified_md5(loc.fs, full) is None
 
 
