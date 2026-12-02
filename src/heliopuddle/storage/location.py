@@ -9,16 +9,15 @@ from __future__ import annotations
 import contextlib
 import logging
 import posixpath
-import shutil
-from collections.abc import Callable, Iterator, Mapping
-from pathlib import Path
-from typing import Any, BinaryIO, cast
+from collections.abc import Iterator, Mapping
+from typing import Any, BinaryIO
 
 import fsspec
 from fsspec.core import url_to_fs
 
 from heliopuddle.storage import backends, nofollow
-from heliopuddle.storage.hashing import CHUNK_SIZE, md5_stream
+from heliopuddle.storage.hashing import md5_stream
+from heliopuddle.storage.location_writes import WritesMixin
 from heliopuddle.storage.paths import (
     TEMP_SUFFIX,
     CheckedReader,
@@ -73,7 +72,7 @@ def _relative(path: str) -> str:
     return "" if normalised == "." else normalised
 
 
-class StorageLocation:
+class StorageLocation(WritesMixin):
     """A root URL plus storage options, addressed with relative ``/`` paths.
 
     Args:
@@ -210,7 +209,10 @@ class StorageLocation:
             SymlinkError: ``path`` is, or lies below, a symbolic link (STO-15).
         """
         self.refuse_symlink(path)
-        return self.fs.open(self.full_path(path), "rb")  # type: ignore[return-value]
+        full = self.full_path(path)
+        if (local := self._local()) is not None:
+            return nofollow.open_below(local, posixpath.relpath(full, self.root))
+        return self.fs.open(full, "rb")  # type: ignore[return-value]
 
     def md5(self, path: str) -> str:
         """Return the hex md5 of ``path`` by hashing its content (never a stored md5).
@@ -266,141 +268,6 @@ class StorageLocation:
             self.fs.invalidate_cache()
         if not self.root_exists():
             raise StorageRootMissingError(self.url, "creating it did not take effect")
-
-    def write(
-        self,
-        path: str,
-        source: BinaryIO | str | Path,
-        *,
-        check: Callable[[], None] | None = None,
-    ) -> None:
-        """Write ``source`` (a local file path or a binary stream) straight to ``path``.
-
-        The caller names the path: the final path of a new file (under an
-        upload reservation) or a staging path (:meth:`write_staged`). The root
-        is checked first and created if ``create_root`` allows
-        (:meth:`ensure_root`); missing parent directories below it are created.
-
-        A failure part-way (the source raises, or flushing or committing
-        fails) never publishes partial bytes where the backend defers its
-        commit (the buffered object-store writers): the write is discarded
-        (:func:`heliopuddle.storage.backends.abort_write`), so an existing
-        object at ``path`` is left as it was. On other backends the file is
-        written in place, and a partial file this call created is removed.
-
-        Args:
-            path: relative destination path.
-            source: a local path or readable binary stream.
-            check: optional ownership guard, called before commit and before
-                removing a partial object. A refused guard never removes a
-                newer owner's object.
-
-        Raises:
-            StorageRootMissingError: the root does not exist and may not be created.
-            SymlinkError: ``path`` is, or lies below, a symbolic link (STO-15).
-        """
-        target = self.full_path(path)
-        self.refuse_symlink(path)
-        # Checked on every write, before makedirs, which could otherwise create it.
-        self.ensure_root()
-        try:
-            with contextlib.suppress(FileExistsError):
-                self.fs.makedirs(posixpath.dirname(target), exist_ok=True)
-            existed = self._exists_or_unknown(target)
-            if isinstance(source, str | Path):
-                with open(source, "rb") as src:
-                    self._write_to(target, src, existed, check)
-            else:
-                self._write_to(target, source, existed, check)
-        except BaseException as exc:
-            if isinstance(exc, Exception) and not self._root_still_exists():
-                raise StorageRootMissingError(self.url) from exc
-            raise
-
-    def _exists_or_unknown(self, target: str) -> bool:
-        """``fs.exists(target)``; True when it cannot be told, so nothing is removed later."""
-        try:
-            return bool(self.fs.exists(target))
-        except Exception:
-            return True
-
-    def _write_to(
-        self,
-        target: str,
-        source: BinaryIO,
-        existed: bool,
-        check: Callable[[], None] | None = None,
-    ) -> None:
-        """Copy ``source`` to ``target``; on any failure abort and clean up, then re-raise."""
-        out = backends.begin_write(self.fs, target)
-        deferred = backends.is_deferred(out)
-        try:
-            shutil.copyfileobj(source, cast(BinaryIO, out), CHUNK_SIZE)
-            if check is not None:
-                check()
-            backends.finish_write(out)
-        except BaseException:
-            backends.abort_write(out)
-            if not existed and not deferred:
-                with contextlib.suppress(Exception):
-                    if check is not None:
-                        check()
-                    self.fs.rm(target)
-            raise
-
-    def write_staged(self, path: str, token: str, source: BinaryIO | str | Path) -> str:
-        """Write ``source`` to the unique staging path of ``path`` for ``token`` (STO-11).
-
-        The staging path is :func:`staging_path` (``<path>.<token>.hp-tmp``),
-        so concurrent attempts never share a file. On failure only this
-        attempt's staging object is removed; no other ``*.hp-tmp`` name is
-        touched, and the final ``path`` is never touched at all.
-
-        Args:
-            path: the final relative path.
-            token: the operation's token (unique per attempt).
-            source: a local file path or a binary stream.
-
-        Returns:
-            The relative staging path written.
-
-        Raises:
-            StorageRootMissingError: the root does not exist and may not be created.
-        """
-        staged = staging_path(path, token)
-        try:
-            self.write(staged, source)
-        except BaseException:
-            with contextlib.suppress(Exception):
-                if self.exists(staged):
-                    self.rm(staged)
-            raise
-        return staged
-
-    @property
-    def move_replaces(self) -> bool:
-        """Whether :meth:`move` replaces an existing destination on this backend.
-
-        See :func:`heliopuddle.storage.backends.move_replaces`.
-        """
-        return backends.move_replaces(self.fs.protocol)
-
-    def move(self, src: str, dst: str) -> None:
-        """Move ``src`` to ``dst`` (generic ``fs.mv``) within this storage location.
-
-        Whether an existing ``dst`` is replaced depends on the backend
-        (:attr:`move_replaces`); where it is not, the move fails and ``dst``
-        keeps its content.
-        """
-        self.refuse_symlink(src)
-        self.refuse_symlink(dst)
-        self.fs.mv(self.full_path(src), self.full_path(dst))
-
-    def _root_still_exists(self) -> bool:
-        try:
-            return self.root_exists()
-        except Exception:
-            return True  # cannot tell: report the original error
 
     def list_files(self, prefix: str = "") -> Iterator[ListEntry]:
         """Yield every file under ``prefix`` (recursively), with size, mtime and native md5.
@@ -479,22 +346,3 @@ class StorageLocation:
         Only an indexing shortcut: see :func:`heliopuddle.storage.backends.native_md5`.
         """
         return backends.native_md5(self.fs.info(self.full_path(path)))
-
-    def rm(self, path: str) -> None:
-        """Delete the file ``path``, never through a symbolic link.
-
-        On a local root the file is removed relative to its directory, opened
-        component by component without following links, so a directory swapped
-        for a link after the check cannot redirect the delete (STO-15).
-
-        Raises:
-            SymlinkError: ``path`` is, or lies below, a symbolic link.
-            FileNotFoundError: it does not exist.
-        """
-        full = self.full_path(path)
-        self.refuse_symlink(path)
-        local = backends.local_path(self.fs, self.root)
-        if local is not None and nofollow.SUPPORTED:
-            nofollow.unlink_below(local, posixpath.relpath(full, self.root))
-            return
-        self.fs.rm(full)

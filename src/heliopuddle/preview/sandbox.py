@@ -17,6 +17,8 @@ an interpreter start, and never forks the multi-threaded server itself.
 
 from __future__ import annotations
 
+import functools
+import logging
 import multiprocessing as mp
 import os
 import sys
@@ -25,6 +27,8 @@ from multiprocessing.connection import Connection
 from typing import Any, Literal
 
 from heliopuddle.preview.cells import Content
+
+logger = logging.getLogger(__name__)
 
 MAX_CONCURRENT = 2
 """Binary previews running at once; others wait their turn."""
@@ -60,6 +64,16 @@ def _address_space() -> int | None:
     return pages * os.sysconf("SC_PAGE_SIZE")
 
 
+@functools.cache
+def _warn_if_unlimited() -> None:
+    """Say once when the memory cap cannot be applied here (only the timeout then bounds)."""
+    if sys.platform != "linux" or _address_space() is None:
+        logger.warning(
+            "Preview memory is not limited on this system (HELIOPUDDLE_PREVIEW_MEMORY needs "
+            "Linux and /proc/self/statm); only HELIOPUDDLE_PREVIEW_TIMEOUT bounds a preview"
+        )
+
+
 def _limit_memory(memory: int) -> None:
     """Cap this process's address space at its current size plus ``memory``."""
     if sys.platform != "linux":  # RLIMIT_AS is not enforced elsewhere
@@ -72,13 +86,23 @@ def _limit_memory(memory: int) -> None:
         resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
 
 
-def _child(conn: Connection, reader: Reader, path: str, memory: int) -> None:
-    """Child process: apply the limit, read the preview, send it back."""
+def _child(conn: Connection, reader: Reader, path: str, memory: int, root: str | None) -> None:
+    """Child process: open the file, apply the limit, read the preview, send it back.
+
+    With ``root``, the file is opened below it without following links and the
+    reader gets ``/dev/fd/N``, so a link swapped in after the server's check
+    cannot point it elsewhere (STO-15).
+    """
     try:
         if reader == "cdf":
             from heliopuddle.preview.cdf import preview_cdf as run
         else:
             from heliopuddle.preview.parquet import preview_parquet_path as run
+        if root is not None:
+            from heliopuddle.storage.nofollow import open_below
+
+            opened = open_below(root, os.path.relpath(path, root))  # kept open while reading
+            path = f"/dev/fd/{opened.fileno()}"
         _limit_memory(memory)
         conn.send(("ok", run(path)))
     except MemoryError:
@@ -106,14 +130,31 @@ def too_large(reason: str) -> Content:
     return Content(kind="too_large", message=f"This file is too large to preview: {reason}.")
 
 
-def run_sandboxed(reader: Reader, path: str, *, memory: int, timeout: float) -> Content:
+BUSY = "Too many previews are being made; try again shortly."
+"""The message of a preview refused because every slot stayed busy (never cached)."""
+
+
+def is_transient(content_kind: str, message: str | None) -> bool:
+    """Whether a preview result says only that it could not be made now (do not cache it)."""
+    return content_kind == "too_large" and (
+        message == BUSY or "took longer than" in (message or "")
+    )
+
+
+def run_sandboxed(
+    reader: Reader, path: str, *, memory: int, timeout: float, root: str | None = None
+) -> Content:
     """Read a CDF or Parquet preview of a local file in a limited child process.
 
     Args:
         reader: which reader to run.
         path: a local path of the file.
         memory: bytes the child may allocate beyond its own baseline.
-        timeout: seconds before the child is killed.
+        timeout: seconds before the child is killed; also the longest wait for
+            a free slot (then :data:`BUSY`), so waiting requests cannot hold
+            every server thread.
+        root: the storage root ``path`` lies below; the child opens it without
+            following links (STO-15).
 
     Returns:
         The preview content, or ``too_large`` content when a limit stopped it.
@@ -121,24 +162,34 @@ def run_sandboxed(reader: Reader, path: str, *, memory: int, timeout: float) -> 
     Raises:
         PreviewFailed: the reader raised (the file is not of that format).
     """
-    with _slots:
-        ctx = _mp_context()
-        parent, child = ctx.Pipe(duplex=False)
-        process = ctx.Process(target=_child, args=(child, reader, path, memory), daemon=True)
-        process.start()
-        child.close()
+    _warn_if_unlimited()
+    if not _slots.acquire(timeout=timeout):
+        return Content(kind="too_large", message=BUSY)
+    try:
+        return _run(reader, path, memory, timeout, root)
+    finally:
+        _slots.release()
+
+
+def _run(reader: Reader, path: str, memory: int, timeout: float, root: str | None) -> Content:
+    """Run one sandboxed read; the caller holds a slot."""
+    ctx = _mp_context()
+    parent, child = ctx.Pipe(duplex=False)
+    process = ctx.Process(target=_child, args=(child, reader, path, memory, root), daemon=True)
+    process.start()
+    child.close()
+    try:
+        if not parent.poll(timeout):
+            return too_large(f"reading it took longer than {timeout:g} s")
         try:
-            if not parent.poll(timeout):
-                return too_large(f"reading it took longer than {timeout:g} s")
-            try:
-                status, value = parent.recv()
-            except EOFError:  # the child died without answering (killed for memory)
-                return too_large("reading it needed more memory than previews may use")
-        finally:
-            parent.close()
-            if process.is_alive():
-                process.kill()
-            process.join()
+            status, value = parent.recv()
+        except EOFError:  # the child died without answering (killed for memory)
+            return too_large("reading it needed more memory than previews may use")
+    finally:
+        parent.close()
+        if process.is_alive():
+            process.kill()
+        process.join()
     if status == "ok":
         return value
     if status == "memory":

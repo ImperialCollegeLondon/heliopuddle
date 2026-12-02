@@ -16,11 +16,11 @@ from typing import IO, BinaryIO, cast
 
 from heliopuddle.preview import text
 from heliopuddle.preview.cells import Content, clip
-from heliopuddle.preview.sandbox import PreviewFailed, Reader, run_sandboxed
+from heliopuddle.preview.sandbox import PreviewFailed, Reader, is_transient, run_sandboxed
 from heliopuddle.preview.streams import GuardedReader, StorageReadError
 from heliopuddle.server.schemas.preview import FilePreview, PreviewKind
 
-__all__ = ["Format", "StorageReadError", "build_preview", "format_of"]
+__all__ = ["Format", "StorageReadError", "build_preview", "format_of", "is_transient"]
 
 COPY_CHUNK = 1024 * 1024
 
@@ -116,6 +116,7 @@ def build_preview(
     storage_location: str | None = None,
     memory: int = DEFAULT_MEMORY,
     timeout: float = DEFAULT_TIMEOUT,
+    local_root: str | None = None,
 ) -> FilePreview:
     """Build the preview of one file's content, reading only what its format needs.
 
@@ -130,6 +131,8 @@ def build_preview(
         storage_location: the storage location reported in the preview.
         memory: bytes a CDF or Parquet reader may allocate in its child process.
         timeout: seconds a CDF or Parquet reader may take.
+        local_root: the local storage root ``local_path`` lies below; the
+            reader opens it without following links below the root (STO-15).
 
     Returns:
         The preview; content that cannot be parsed gives kind ``error``.
@@ -167,7 +170,12 @@ def build_preview(
     temp_paths: list[str] = []
     try:
         content = _read(
-            fmt, open_guarded, size, local_path, temp_paths, _Bounds(max_bytes, memory, timeout)
+            fmt,
+            open_guarded,
+            size,
+            local_path,
+            temp_paths,
+            _Bounds(max_bytes, memory, timeout, local_root),
         )
     except (FileNotFoundError, StorageReadError):
         raise
@@ -198,6 +206,7 @@ class _Bounds:
     max_bytes: int
     memory: int
     timeout: float
+    root: str | None = None
 
 
 def _read(
@@ -221,7 +230,9 @@ def _read(
         return text.preview_jsonl(open_guarded(), size)
     binary: Reader = "parquet" if reader == "parquet" else "cdf"
     if local_path is not None:
-        return run_sandboxed(binary, local_path, memory=bounds.memory, timeout=bounds.timeout)
+        return run_sandboxed(
+            binary, local_path, memory=bounds.memory, timeout=bounds.timeout, root=bounds.root
+        )
     return _read_copy(fmt, binary, open_guarded, size, temp_paths, bounds)
 
 

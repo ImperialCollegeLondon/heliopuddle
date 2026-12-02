@@ -103,8 +103,19 @@ child process (`sandbox.run_sandboxed`), never in the server:
   libraries are loaded (`RLIMIT_AS`, Linux), and it is killed after
   `HELIOPUDDLE_PREVIEW_TIMEOUT` (default `60s`). Either limit gives kind
   `too_large` with the reason. A reader error comes back as kind `error`
-  with the reader's exception name and text.
-- At most two run at once (`sandbox.MAX_CONCURRENT`); other previews wait.
+  with the reader's exception name and text. Where the memory cap cannot be
+  applied (not Linux, no `/proc/self/statm`) hp logs a warning once.
+- At most two run at once (`sandbox.MAX_CONCURRENT`); another preview waits
+  at most the timeout for a slot, then gets `too_large` with "try again"
+  (`sandbox.BUSY`), so waiting requests cannot hold every server thread. A
+  busy or timed-out result is not cached (`is_transient`).
+- A local file is opened by the child itself below the storage root without
+  following links (`storage/nofollow.py`), and the reader gets `/dev/fd/N`,
+  so a link swapped in after the server's check cannot point it elsewhere.
+- A Parquet file on remote storage is copied in part (footer and leading
+  row groups); its footer is parsed in the server only when the last 8
+  bytes say it is at most 16 MiB (`parquet.MAX_FOOTER`), since its metadata
+  expands several times in memory.
 
 ## Limits and safety
 

@@ -144,3 +144,48 @@ def test_a_remote_parquet_bomb_is_copied_in_part_and_stopped(tmp_path: Path) -> 
         timeout=30,
     )
     assert preview.kind == "too_large"
+
+
+@pytest.mark.req("API-18")
+def test_a_preview_waits_a_bounded_time_for_a_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    from heliopuddle.preview import is_transient, sandbox
+
+    monkeypatch.setattr(sandbox, "_slots", threading.BoundedSemaphore(1))
+    sandbox._slots.acquire()  # every slot busy
+    try:
+        content = sandbox.run_sandboxed("parquet", str(tmp_path / "x"), memory=MB, timeout=0.05)
+    finally:
+        sandbox._slots.release()
+    assert content.message == sandbox.BUSY
+    assert is_transient(content.kind, content.message)
+    assert is_transient(
+        "too_large", "This file is too large to preview: reading it took longer than 1 s."
+    )
+    assert not is_transient("too_large", "This file is too large to preview: memory.")
+
+
+@pytest.mark.req("API-18")
+def test_a_remote_parquet_footer_is_bounded_before_it_is_parsed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from heliopuddle.preview import parquet
+
+    wide = tmp_path / "wide.parquet"
+    pq.write_table(pa.table({f"c{i}": [i] for i in range(200)}), wide)
+    monkeypatch.setattr(parquet, "MAX_FOOTER", 1000)
+    parsed: list[int] = []
+    monkeypatch.setattr(parquet, "_needed_ranges", lambda *a: parsed.append(1) or [])
+    preview = build_preview(
+        file_id=1,
+        name="wide.parquet",
+        opener=lambda: wide.open("rb"),
+        size=wide.stat().st_size,
+        max_bytes=10**9,
+        local_path=None,
+    )
+    assert preview.kind == "too_large"
+    assert parsed == []

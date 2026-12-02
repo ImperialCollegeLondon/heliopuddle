@@ -75,6 +75,28 @@ _TAIL = 8
 """A Parquet file ends with its 4-byte footer length and ``PAR1``."""
 
 
+MAX_FOOTER = 16 * 1024 * 1024
+"""The largest Parquet footer parsed in the server process (API-18).
+
+Its metadata expands several times in memory, so a remote file with a larger
+footer (many columns times many row groups) is not previewed.
+"""
+
+
+def _footer_length(stream: BinaryIO, size: int) -> int:
+    """The footer length from the file's last 8 bytes, before anything is parsed."""
+    if size < 12:
+        raise ValueError("the file is too small to be Parquet")
+    stream.seek(size - _TAIL)
+    tail = stream.read(_TAIL)
+    if tail[4:] != b"PAR1":
+        raise ValueError("the file does not end with the Parquet magic bytes")
+    length = int.from_bytes(tail[:4], "little")
+    if length > size - 12:
+        raise ValueError("the Parquet footer length is larger than the file")
+    return length
+
+
 def _needed_ranges(stream: BinaryIO, size: int) -> list[tuple[int, int]]:
     """``(offset, length)`` of every byte :func:`preview_parquet` reads.
 
@@ -115,13 +137,16 @@ def copy_needed_parts(stream: BinaryIO, size: int, target: IO[bytes], budget: in
         budget: the most bytes copied.
 
     Returns:
-        False when those parts are more than ``budget`` bytes (nothing useful
+        False when those parts are more than ``budget`` bytes, or the footer
+        is over :data:`MAX_FOOTER` (checked before it is parsed; nothing useful
         was copied); True when ``target`` is ready to preview.
 
     Raises:
         ValueError: the metadata points outside the file.
         Exception: pyarrow's error when the content is not Parquet.
     """
+    if _footer_length(stream, size) > min(budget, MAX_FOOTER):
+        return False  # parsing it would take the server's memory
     ranges = _needed_ranges(stream, size)
     if sum(length for _, length in ranges) > budget:
         return False
