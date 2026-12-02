@@ -62,6 +62,14 @@ def blocks(clock: Clock, tmp_path: Path) -> Iterator[FakeResolver]:
     stores._seen_roots.clear()  # pyright: ignore[reportPrivateUsage]
 
 
+@pytest.fixture(autouse=True)
+def _no_adoption_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A move submits an adoption run; there is no Prefect server to take it here."""
+    from heliopuddle.server.services import deploy_adopt
+
+    monkeypatch.setattr(deploy_adopt, "submit_adoption_run", lambda *a, **k: None)
+
+
 def _row(ctx: AppContext) -> StorageLocationRow:
     with ctx.sessionmaker() as session:
         row = models.get_storage_location(session, "demo", "offsite")
@@ -279,3 +287,34 @@ def test_index_progress_is_not_recorded_over_a_move(
             expected_url=fresh.config.display_url,
             expected_root=fresh.resolved_root,
         )
+
+
+@pytest.mark.req("STO-19", "SVC-12")
+def test_a_moved_root_submits_a_full_index_at_once(
+    ctx: AppContext,
+    blocks: FakeResolver,
+    clock: Clock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without a restart, the moved root is re-checked by an adoption run (SVC-10)."""
+    from heliopuddle.server.services import deploy_adopt
+
+    sl_id, _ = _offsite_file(ctx, tmp_path)  # the first root is recorded: no run
+    submitted: list[tuple[str, str, int, int]] = []
+
+    def submit(project: str, storage_location: str, *, project_id: int, storage_location_id: int):  # type: ignore[no-untyped-def]
+        with ctx.write_session():  # called after the reset committed
+            pass
+        submitted.append((project, storage_location, project_id, storage_location_id))
+        raise RuntimeError("a failed submission never fails the open")
+
+    monkeypatch.setattr(deploy_adopt, "submit_adoption_run", submit)
+    stores.store_for(ctx, "demo", "offsite")
+    assert submitted == []
+
+    blocks.filesystems["offsite-fs"] = (f"file://{tmp_path / 'b'}", {})
+    clock.now += creds.CACHE_TTL + 1
+    stores.store_for(ctx, "demo", "offsite")
+    stores.store_for(ctx, "demo", "offsite")
+    assert submitted == [("demo", "offsite", 1, sl_id)]

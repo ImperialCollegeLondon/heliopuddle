@@ -310,7 +310,10 @@ services are serving, hp submits an `index_full` run (tag
 `adopt-sl<sl id>-g<n>`) for each active storage location that has never been
 fully indexed: this adopts an existing folder or bucket without any client.
 An unfinished adoption run's key is reused; otherwise `n` is one more than the
-highest earlier one, so processes starting together create one run. Details in
+highest earlier one, so processes starting together create one run. A
+block-configured storage location whose resolved root moves while serving
+(STO-19) gets the same adoption run at once, submitted by the process that
+noticed the move. Details in
 [deployment](deployment.md#index-deployments-m3-svc-09).
 
 On demand: `POST /projects/{p}/runs {kind: "index", storage_location, mode}`,

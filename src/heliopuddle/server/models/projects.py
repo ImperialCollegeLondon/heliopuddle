@@ -91,9 +91,10 @@ def storage_location_moved(
     logger.warning(
         "The URL of storage location %r of project %r changed from %s to %s. hp assumes the "
         "data moved with it: %d copies are now pending re-check (hash and size kept, "
-        "observations cleared) and index progress is reset, so the next full index (the "
-        "adoption run on start) re-checks every copy against the new root: same content "
-        "becomes available, different content unknown, absent copies deleted or missing.",
+        "observations cleared) and index progress is reset, so the next full index (an "
+        "adoption run, submitted on start for a changed url and at once for a moved block "
+        "root) re-checks every copy against the new root: same content becomes available, "
+        "different content unknown, absent copies deleted or missing.",
         row.name,
         project,
         old,

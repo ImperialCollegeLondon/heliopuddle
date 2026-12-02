@@ -138,6 +138,12 @@ block's settings:
 Prefect stores a `RemoteFileSystem` block's settings as plain text, so keep
 secrets in Secret blocks and refer to them with placeholders.
 
+If you change the block's base path, heliopuddle treats it like a changed
+`url`: it assumes the data moved with it, marks the copies there for a
+re-check and starts a full index of the storage location straight away (no
+restart needed). Until that index has run, those copies cannot be
+downloaded.
+
 ### When a block is missing
 
 The server starts even if a block does not exist yet, since you need it

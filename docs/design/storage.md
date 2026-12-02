@@ -116,7 +116,11 @@ takes, so processes that see the same move reset once. The first one is
 recorded; a different one
 resets the storage location exactly as a changed `url` does
 (`models.storage_location_moved`: copies pending re-check, generations
-bumped, index progress dropped). A per-process cache skips the database while
+bumped, index progress dropped) and then, outside that transaction, submits
+an adoption `index_full` run of it at once (`deploy_adopt.submit_adoption_run`,
+with the adoption idempotency key, so processes that see the same move create
+one run), since the copies would otherwise stay pending until the next start.
+A failed submission is logged; the next start adopts it. A per-process cache skips the database while
 the root is unchanged, and nothing is recorded while the blocks cannot be
 resolved. A changed configured `url` (reset by `sync_config`) clears
 `resolved_root`, so the first open afterwards records the new root instead of
