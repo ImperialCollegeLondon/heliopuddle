@@ -465,6 +465,11 @@ skipped with a warning, falling through to the pinned download; an older
 configured `HELIOPUDDLE_RCLONE_BINARY` is unavailable, which the problem check
 reports. The pinned download is not version-checked.
 
+### A storage location that holds one folder
+
+See [Partial storage locations](#partial-storage-locations-path_prefix): an
+rclone mirror of one project folder is the typical case.
+
 ### Constraints
 
 - An rclone storage location cannot be a project's first storage location
@@ -489,6 +494,83 @@ credentials (`401`); `operations/copyfile` from a local absolute path and
 `--rc-serve` honours `Range` (`206`); `operations/movefile` replaces the
 destination; `operations/about` fails with an error on backends without it.
 
+## Partial storage locations (`path_prefix`)
+
+A storage location may hold one project folder rather than the whole
+project (STO-23). With `path_prefix: upload_mirror`, its root holds what the
+project calls `upload_mirror/`: the project path `upload_mirror/x.csv` is
+stored at `<root>/x.csv`, and no path outside `upload_mirror/` can have a copy
+there. Typical use: `storageA` (a share) holds the whole project and
+`storageB` (an rclone remote) has its root at the equivalent of
+`storageA/upload_mirror`, filled by a rule copying `upload_mirror/**`.
+
+The mapping lives only in `StorageLocation` (helpers in
+`storage/paths.py`), so it works for every backend and nothing else changes:
+
+- every path argument is a project path; `full_path` strips the prefix
+  (`strip_path_prefix`) and raises `PathOutsideStorageLocation` for a path
+  outside it. That error is both a `ValueError` and a `FileNotFoundError`:
+  nothing can exist there, so a copy left outside a changed prefix reads as
+  gone (the index marks it, a delete completes, a read tries the next copy),
+  and `exists` answers False; `covers(path)` asks without raising, and
+  `dir_path(folder)` maps a project folder (the prefix folder itself and its
+  parents map to the root; `list_files` lists from it). Both validate paths
+  the same way: only a whole `..` segment escapes the root, so names such as
+  `..x` (in a path or a prefix) are ordinary;
+- `list_files(prefix)` takes a project listing prefix and yields project
+  paths (`<prefix>/<rel>`); a listing prefix that is the folder or one of its
+  parents lists the whole root (`listing_scope`), one outside it lists
+  nothing, so the index adopts what it finds as `upload_mirror/...` and
+  `index.incremental_prefixes` keep working. A listed name that is not below
+  the root cannot be mapped to a path, so it is skipped with a warning rather
+  than guessed;
+- staging names (`<path>.<token>.hp-tmp`) are project paths too, so they land
+  next to the file inside the root.
+
+Around it:
+
+- **Rules** pass the destination's prefix to `select_candidates`
+  (`within`), so a file outside it is never selected, counted or retried.
+  The SQL filter is an index-friendly `LIKE '<prefix>/%'` plus an exact
+  `substr(path, 1, n) = '<prefix>/'`, because SQLite's `LIKE` ignores case
+  (`UPLOAD_MIRROR/x.csv` is not below `upload_mirror/`). Change triggers
+  (`rule_notify`) use the same selection.
+- **Same object:** a transfer whose source and destination paths are one
+  physical object is refused (`transfer_io._refuse_same_object`). It compares
+  `identity.same_object` keys (store and normalised path), not fsspec
+  instance equality, which differs whenever the two storage locations' options
+  differ (e.g. `auto_mkdir`); otherwise a move between nested roots would
+  delete the only copy.
+- **Uploads and registration** refuse a path outside the target storage
+  location's prefix with `422` before anything is written
+  (`api.errors.require_covered`).
+- **Clients** get `path_prefix` in the storage-location record, for
+  information. A prefixed storage location always reports `direct_access:
+  false`, because a client released before `path_prefix` would put files at
+  `<root>/<project path>`: every client transfers through the API, so the
+  client itself never maps paths.
+- **Identity:** `storage_location.path_prefix` (migration 0003) is compared
+  at config sync; a change moves every copy, so they are reset as for a
+  changed `url` (SVC-12), and the incremental watermark of every rule into
+  that storage location is dropped, so its next run is full. An index run
+  checks the URL and prefix together (`StorageLocationConfig.identity`), so
+  one started before a prefix change does not advance progress. A rule's
+  saved continuation hashes its destination's prefix with its spec.
+- The prefix is validated when the config loads: relative, `/`-separated,
+  with no empty, `.` or `..` segment, no `\` and no glob character.
+- **Overlapping roots** are refused when the config loads
+  (`ProjectConfig._refuse_overlapping_roots`): two storage locations of a
+  project whose literal root URLs have equal `identity.root_key` stores
+  (filesystem class plus `backends.endpoint`) and one path equal to or below
+  the other. The rule is deliberately the simple one, prefix or not: nested
+  roots always give some files two names (`/data` and `/data/upload_mirror`
+  name one object `upload_mirror/x.csv` and `x.csv` without a prefix, or
+  `upload_mirror/x.csv` twice with one), which confuses the index and lets a
+  move or delete through one storage location remove the other's copy.
+  Separate roots in one store (`/data/a` and `/data/ab`, two prefixes of one
+  bucket) are fine. Roots resolved from Prefect blocks or placeholders are not
+  known at load and rely on the transfer's same-object check.
+
 ## Backend-specific knowledge is isolated
 
 Everything hp knows about particular backends is in one module,
@@ -512,7 +594,8 @@ otherwise):
    is OpenSSH's atomic `posix-rename@openssh.com`); SMB does not
    (`NON_REPLACING_MOVE_PROTOCOLS`).
 5. **How to write so that a failed source never commits** (`begin_write`,
-   `finish_write`, `abort_write`; see [Writes](#writes)).
+   `finish_write`, `abort_write`, generic fsspec code in `storage/writes.py`
+   re-exported by `backends.py`; see [Writes](#writes)).
 6. **Native free space** (`free_space(fs, path) -> int | None`): local via
    `shutil.disk_usage`, SMB via a volume-size query, SFTP via the
    `statvfs@openssh.com` extension, rclone through the filesystem's own
@@ -522,6 +605,12 @@ otherwise):
    compatible connections use generic `fs.copy`; all other transfers stream.
 8. **An md5 the backend vouches for** (`verified_md5`): the filesystem's own
    `hp_verified_md5` (rclone, see [Verify](#verify)), else None.
+9. **Which storage options pick the store** a path is in (`endpoint`: host
+   and port, S3 endpoint, Azure account, rclone config). `storage/identity.py`
+   keys a path by filesystem class, those options and the normalised path, so
+   two storage locations that reach one object through differently configured
+   fsspec instances are still recognised as one object (`same_object`,
+   `root_key`).
 
 It also registers the `rclone` protocol by import path (besides the
 `fsspec.specs` entry point), so it resolves without a reinstall. hp's

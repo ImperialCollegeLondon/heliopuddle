@@ -23,13 +23,18 @@ def index_times(progress: IndexProgress | None) -> dict[str, datetime | None]:
     }
 
 
-def _direct_access(url: str, cfg: StorageLocationConfig | None) -> bool:
+def _direct_access(url: str, cfg: StorageLocationConfig | None, path_prefix: str = "") -> bool:
     """Whether clients may open the storage location themselves (not server-only, STO-05).
 
     Decided by the resolved URL, so a block resolving to a server-only backend
-    is covered; while it cannot be resolved the answer is False. Only the
-    flag is returned, never the resolved credentials.
+    is covered; while it cannot be resolved the answer is False. Never for a
+    storage location with a ``path_prefix`` (STO-23). Only the flag is
+    returned, never the resolved credentials.
     """
+    if path_prefix:
+        # A client released before path_prefix (STO-23) would put files at
+        # <root>/<project path>; only the server maps them.
+        return False
     if cfg is None or not cfg.uses_blocks:
         return not server_only(cfg.url if cfg is not None else url)
     try:
@@ -54,6 +59,8 @@ def storage_location_read(
     ``full_paths`` the problems name files without their server paths.
     """
     problems = location_problems(cfg) if cfg else []
+    # An inactive storage location has no config: report what the DB recorded.
+    path_prefix = cfg.path_prefix if cfg else row.path_prefix
     if not full_paths:
         problems = [public_problem(p) for p in problems]
     return {
@@ -63,8 +70,9 @@ def storage_location_read(
         "active": row.active,
         "create_root": cfg.create_root if cfg else "auto",
         "quota": cfg.quota if cfg else None,
+        "path_prefix": path_prefix,
         "status": "incomplete" if problems else "ok",
-        "direct_access": _direct_access(row.url, cfg),
+        "direct_access": _direct_access(row.url, cfg, path_prefix),
         "problems": problems,
         **index_times(progress),
     }

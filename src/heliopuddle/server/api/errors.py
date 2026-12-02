@@ -16,6 +16,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from heliopuddle.server import models
 from heliopuddle.server.api.problems import request_principal, shown_problems
+from heliopuddle.server.context import AppContext
 from heliopuddle.server.database.orm import utcnow
 from heliopuddle.server.schemas import (
     Busy,
@@ -32,6 +33,7 @@ from heliopuddle.server.services.runs import RunSubmitError
 from heliopuddle.settings import Settings
 from heliopuddle.storage import StorageBusyError, wait_limit, wait_per_call
 from heliopuddle.storage.credentials import StorageLocationIncomplete
+from heliopuddle.storage.paths import PathOutsideStorageLocation, strip_path_prefix
 from heliopuddle.versioning import InvalidVersionError
 
 INCOMPLETE = (
@@ -215,3 +217,28 @@ def install_rclone_busy(app: FastAPI, wait: Callable[[], float]) -> None:
     app.state.rclone_wait = wait
     app.add_middleware(RcloneWaitMiddleware, wait=wait)
     app.add_exception_handler(StorageBusyError, _storage_busy)
+
+
+def require_covered(ctx: AppContext, project: str, storage_location: str, path: str) -> None:
+    """``422`` when ``path`` is outside the storage location's ``path_prefix`` (STO-23).
+
+    Checked before any write: such a storage location holds only one project
+    folder, so a copy elsewhere cannot exist. An unknown storage location is
+    left to the caller's own ``404``.
+    """
+    cfg = ctx.storage_location_config(project, storage_location)
+    if cfg is None:
+        return
+    try:
+        strip_path_prefix(cfg.path_prefix, path)
+    except PathOutsideStorageLocation as e:
+        raise HTTPException(
+            status_code=422,
+            detail=[
+                {
+                    "loc": ["body", "path"],
+                    "msg": f"storage location {storage_location!r}: {e}",
+                    "type": "value_error",
+                }
+            ],
+        ) from None

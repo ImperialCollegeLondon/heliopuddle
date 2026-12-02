@@ -27,6 +27,8 @@ from heliopuddle.config.placeholders import (
 )
 from heliopuddle.durations import Duration
 from heliopuddle.storage.backends import FIRST_LOCATION_SERVER_ONLY, server_only
+from heliopuddle.storage.identity import ObjectKey, contains, root_key
+from heliopuddle.storage.paths import normalise_path_prefix, storage_identity
 
 
 class StorageLocationConfig(BaseModel):
@@ -65,12 +67,23 @@ class StorageLocationConfig(BaseModel):
         "on object stores, whose bucket or container must already exist",
     )
     quota: Size | None = Field(default=None, gt=0, description="Optional indexed-size quota")
+    path_prefix: str = Field(
+        default="",
+        description="The project folder this storage location's root holds, e.g. "
+        "upload_mirror: the project path upload_mirror/x.csv is stored at <root>/x.csv and "
+        "paths outside it cannot have a copy here (STO-23). Empty: the whole project",
+    )
 
     #: Where the storage location was configured, e.g. ``proj.yaml: storage_locations.0``;
     #: set by the loader, used to name the field in credential problems.
     _origin: str | None = PrivateAttr(default=None)
     #: Whether this is the project's first storage location (set by ProjectConfig).
     _first: bool = PrivateAttr(default=False)
+
+    @field_validator("path_prefix")
+    @classmethod
+    def _path_prefix(cls, v: str) -> str:
+        return normalise_path_prefix(v)
 
     @field_validator("url")
     @classmethod
@@ -103,6 +116,15 @@ class StorageLocationConfig(BaseModel):
         Safe for logs and messages; it is also the storage location's ``url`` in the DB.
         """
         return display_text(self.url) if self.url is not None else f"prefect-block:{self.block}"
+
+    @property
+    def identity(self) -> str:
+        """What must not change under a running index: the URL plus any ``path_prefix``.
+
+        Compared with :func:`heliopuddle.server.models.storage_identity` of the
+        DB row, so a prefix change (STO-23) stops an index started before it.
+        """
+        return storage_identity(self.display_url, self.path_prefix)
 
     @property
     def uses_blocks(self) -> bool:
@@ -199,6 +221,40 @@ class ReconcileConfig(BaseModel):
         return validate_cron(v)
 
 
+def _refuse_overlapping_roots(locations: list[StorageLocationConfig]) -> None:
+    """Refuse two storage locations whose roots are equal or nested in one store (STO-23).
+
+    Their files would be one physical object under two names (e.g. a root at
+    ``/data`` and one at ``/data/upload_mirror`` with ``path_prefix:
+    upload_mirror``), so a move between them would delete the file. Only
+    literal URLs are checked; a root resolved from a Prefect block or
+    placeholder is known only when used, where the transfer refuses the same
+    object.
+
+    Raises:
+        ValueError: naming the two storage locations.
+    """
+    roots: list[tuple[str, ObjectKey]] = []
+    for location in locations:
+        if (
+            location.url is None
+            or location.uses_blocks
+            or not isinstance(location.storage_options, dict)
+        ):
+            continue
+        key = root_key(location.url, location.storage_options)
+        if key is None:
+            continue
+        for name, other in roots:
+            if contains(other, key) or contains(key, other):
+                raise ValueError(
+                    f"storage locations {name!r} and {location.name!r} overlap: one root is "
+                    "the other or lies inside it, so their files would be the same objects "
+                    "under two names; give each storage location its own root (STO-23)"
+                )
+        roots.append((location.name, key))
+
+
 class ProjectConfig(BaseModel):
     """A project: a named set of files stored in one or more storage locations."""
 
@@ -226,6 +282,7 @@ class ProjectConfig(BaseModel):
             location._first = index == 0  # pyright: ignore[reportPrivateUsage]
         if v and server_only(v[0].url):
             raise ValueError(f"storage location {v[0].name!r}: {FIRST_LOCATION_SERVER_ONLY}")
+        _refuse_overlapping_roots(v)
         return v
 
     @field_validator("rules")

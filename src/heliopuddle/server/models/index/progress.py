@@ -19,6 +19,7 @@ from heliopuddle.server.database.orm import (
 )
 from heliopuddle.server.models.rules import change_key_page, change_time, through_time
 from heliopuddle.server.schemas.rules import RuleCursor
+from heliopuddle.storage.paths import storage_identity
 
 
 def get_index_progress(
@@ -39,7 +40,7 @@ def record_index_progress(
     mode: Literal["full", "incremental"],
     at: datetime,
     *,
-    expected_url: str | None = None,
+    expected_identity: str | None = None,
     expected_root: str | None = None,
 ) -> IndexProgress:
     """Upsert ``last_full_at`` or ``last_incremental_at`` for a storage location.
@@ -52,14 +53,16 @@ def record_index_progress(
         storage_location_id: the storage location.
         mode: which watermark to advance.
         at: the watermark.
-        expected_url: when given, the configured URL the run indexed; with
-            ``expected_root`` (its ``resolved_root`` when the run started),
-            progress is refused if either changed since (a moved root).
+        expected_identity: when given, the storage location's identity when
+            the run started (``StorageLocationConfig.identity``: URL plus any
+            ``path_prefix``); with ``expected_root`` (its ``resolved_root``
+            when the run started), progress is refused if either changed
+            since (a changed URL or prefix, or a moved root).
 
     Raises:
         RuntimeError: the storage location changed while indexing.
     """
-    _check_progress_storage(session, storage_location_id, expected_url, expected_root)
+    _check_progress_storage(session, storage_location_id, expected_identity, expected_root)
     progress = session.get(IndexProgress, storage_location_id, with_for_update=True)
     if progress is None:
         progress = IndexProgress(storage_location_id=storage_location_id)
@@ -82,15 +85,15 @@ def record_index_progress(
 def _check_progress_storage(
     session: Session,
     storage_location_id: int,
-    expected_url: str | None,
+    expected_identity: str | None,
     expected_root: str | None,
 ) -> None:
-    """Refuse progress when the storage location's URL or resolved root changed (SVC-12, STO-19).
+    """Refuse progress when the identity or resolved root changed (SVC-12, STO-19).
 
     A block's base path can move without the configured URL changing, so the
     resolved root is compared too.
     """
-    if expected_url is None:
+    if expected_identity is None:
         return
     storage = session.get(
         StorageLocation,
@@ -101,7 +104,7 @@ def _check_progress_storage(
     if (
         storage is None
         or not storage.active
-        or storage.url.rstrip("/") != expected_url.rstrip("/")
+        or storage_identity(storage.url, storage.path_prefix) != expected_identity
         or storage.resolved_root != expected_root
     ):
         raise RuntimeError("storage location changed while indexing; progress was not advanced")
@@ -148,16 +151,16 @@ def save_index_checkpoint(
     mode: Literal["full", "incremental"],
     checkpoint: IndexCheckpoint,
     *,
-    expected_url: str | None = None,
+    expected_identity: str | None = None,
     expected_root: str | None = None,
 ) -> None:
     """Persist only completed work, leaving completed-chain watermarks unchanged.
 
-    ``expected_url`` and ``expected_root`` guard as in :func:`record_index_progress`.
+    ``expected_identity`` and ``expected_root`` guard as in :func:`record_index_progress`.
     """
-    # URL and root resets take this same storage-row lock before deleting progress.
+    # URL, prefix and root resets take this same storage-row lock before deleting progress.
     # It also fences the first checkpoint insert, where no progress row exists.
-    _check_progress_storage(session, storage_location_id, expected_url, expected_root)
+    _check_progress_storage(session, storage_location_id, expected_identity, expected_root)
     row = session.get(IndexProgress, storage_location_id, with_for_update=True)
     if row is None:
         row = IndexProgress(storage_location_id=storage_location_id)

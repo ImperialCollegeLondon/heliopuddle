@@ -108,7 +108,7 @@ class IndexRun:
                     self.loc.storage_location_id,
                     self.mode,
                     self.checkpoint,
-                    expected_url=self.loc.config.display_url,
+                    expected_identity=self.loc.config.identity,
                     expected_root=self.loc.resolved_root,
                 )
 

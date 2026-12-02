@@ -104,10 +104,12 @@ def temp_files(store: StorageLocation, path: str) -> tuple[list[str], list[str]]
     Returns:
         ``(staged, backups)`` as relative paths.
     """
+    if not store.covers(path):
+        return [], []  # outside the storage location's path_prefix: nothing there
     directory = posixpath.dirname(path)
     basename = posixpath.basename(path)
     try:
-        names = store.fs.ls(store.full_path(directory) if directory else store.root, detail=False)
+        names = store.fs.ls(posixpath.dirname(store.full_path(path)), detail=False)
     except FileNotFoundError:
         return [], []
     staged: list[str] = []
