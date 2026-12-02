@@ -367,3 +367,19 @@ def test_a_running_index_stops_when_the_prefix_changed(ctx: AppContext) -> None:
         with pytest.raises(RuntimeError, match="changed while indexing"):
             _check_progress_storage(session, row.id, cfg.identity)
         session.rollback()
+
+
+def test_a_rule_without_a_prefix_keeps_its_spec_hash() -> None:
+    from hashlib import sha256
+
+    from heliopuddle.server.services.rule_checkpoint import rule_spec_hash
+    from heliopuddle.server.services.rule_types import _Rule
+
+    spec = RuleSpec.model_validate(
+        {"action": "copy", "source": "primary", "destination": "mirror", "match": {"paths": ["**"]}}
+    )
+    plain = _Rule("demo", 1, 1, spec, "r")
+    # The hash saved before path_prefix existed: an upgrade keeps continuations.
+    assert rule_spec_hash(plain) == sha256(spec.model_dump_json().encode()).hexdigest()
+    prefixed = _Rule("demo", 1, 1, spec, "r", within="upload_mirror")
+    assert rule_spec_hash(prefixed) != rule_spec_hash(plain)
