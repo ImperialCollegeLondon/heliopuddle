@@ -15,6 +15,8 @@ from pydantic import (
     field_validator,
 )
 
+from heliopuddle.globs import compile_glob
+
 VersionType = Literal["number", "text"]
 
 _RESERVED_DATE_GROUP = "date"
@@ -77,6 +79,8 @@ class VersionRule(BaseModel):
     def _non_empty_globs(cls, v: list[str]) -> list[str]:
         if any(not p.strip() for p in v):
             raise ValueError("globs must not be empty")
+        for pattern in v:
+            compile_glob(pattern)  # length limit
         return v
 
     @field_validator("extraction_pattern")

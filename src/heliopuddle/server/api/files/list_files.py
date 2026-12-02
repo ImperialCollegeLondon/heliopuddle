@@ -7,6 +7,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 
+from heliopuddle.globs import MAX_GLOB_LENGTH
 from heliopuddle.server import models
 from heliopuddle.server.api.deps import (
     Ctx,
@@ -32,7 +33,11 @@ def list_files(
     project: str,
     ctx: Ctx,
     path: Annotated[
-        str | None, Query(description="Path glob: '*' (one segment), '**' (any depth), '?'")
+        str | None,
+        Query(
+            max_length=MAX_GLOB_LENGTH,
+            description="Path glob: '*' (one segment), '**' (any depth), '?'",
+        ),
     ] = None,
     series_id: int | None = None,
     latest_only: bool = False,
