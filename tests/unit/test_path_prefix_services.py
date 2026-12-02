@@ -296,6 +296,46 @@ def test_a_prefix_change_restarts_rules_into_the_location(
         moved.dispose()
 
 
+def test_a_url_and_prefix_change_together_also_restarts_rules(
+    ctx: AppContext, config_dir: Path, mirror: Path, tmp_path: Path
+) -> None:
+    from datetime import UTC, datetime
+
+    from heliopuddle.server.database.orm import RuleState
+
+    _add(ctx, "mirror", "upload_mirror/x.csv", b"data")
+    with ctx.write_session() as session:
+        project = models.get_project(session, "demo")
+        assert project is not None
+        session.add(
+            RuleState(
+                project_id=project.id,
+                rule_name="to-mirror",
+                watermark_at=datetime(2026, 1, 1, tzinfo=UTC),
+                watermark_id=7,
+            )
+        )
+    moved_root = tmp_path / "mirror2"
+    moved_root.mkdir()
+    yaml = (
+        (config_dir / "demo.yaml")
+        .read_text()
+        .replace(f"file://{mirror}\n", f"file://{moved_root}\n")
+    )
+    (config_dir / "demo.yaml").write_text(yaml)
+    moved = _reconfigure(ctx, config_dir, "upload")
+    try:
+        assert _copies(moved, "mirror") == {"upload_mirror/x.csv": FileState.PENDING}
+        with moved.sessionmaker() as session:
+            row = models.get_storage_location(session, "demo", "mirror")
+            assert row is not None and row.url == f"file://{moved_root}"
+            assert row.path_prefix == "upload"
+            state = session.get(RuleState, (project.id, "to-mirror"))
+            assert state is not None and state.watermark_at is None and state.watermark_id is None
+    finally:
+        moved.dispose()
+
+
 def test_copies_left_outside_a_new_prefix_are_removed_by_the_index(
     ctx: AppContext, config_dir: Path, mirror: Path
 ) -> None:
