@@ -179,6 +179,13 @@ class Settings(BaseSettings):
         "the file reported as too large to preview (API-18)",
     )
 
+    max_request_size: Size = Field(
+        default=ByteSize(1024**2),
+        gt=0,
+        description="The largest API or UI request body, e.g. '1MiB'; bigger ones get 413. "
+        "Upload content is capped by max_upload_size instead (API-24)",
+    )
+
     max_upload_size: Size = Field(
         default=ByteSize(1 * 1024**3),
         gt=0,

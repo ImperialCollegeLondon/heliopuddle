@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from heliopuddle.server.auth.oidc import OidcProvider
+from heliopuddle.server.body_limit import BodyLimitMiddleware
 from heliopuddle.server.security_headers import SecurityHeadersMiddleware
 from heliopuddle.server.ui import auth as ui_auth
 from heliopuddle.server.ui.auth import routes as auth_routes
@@ -105,6 +106,7 @@ def create_ui(
     if root_path:
         app.add_middleware(_RootPathMiddleware, root_path=root_path)
     app.add_middleware(SecurityHeadersMiddleware, frame_ancestors=settings.frame_ancestors)
+    app.add_middleware(BodyLimitMiddleware, limit=lambda: int(settings.max_request_size))
     app.state.root_path = root_path
     app.mount("/static", StaticFiles(directory=_HERE / "static"), name="ui_static")
 

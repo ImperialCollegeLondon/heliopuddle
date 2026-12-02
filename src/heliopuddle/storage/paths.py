@@ -6,6 +6,7 @@ Split out of :mod:`heliopuddle.storage.location`, which re-exports every name.
 from __future__ import annotations
 
 import io
+import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -15,6 +16,47 @@ from typing import BinaryIO, Literal
 from heliopuddle.storage.redact import redact_text, redact_url
 
 TEMP_SUFFIX = ".hp-tmp"
+
+MAX_PATH_BYTES = 1024
+"""The longest file path, in UTF-8 bytes (API-24)."""
+
+MAX_SEGMENT_BYTES = 255
+"""The longest path segment (file or folder name), in UTF-8 bytes (API-24)."""
+
+# C0 and C1 control characters and the Unicode line and paragraph separators:
+# they forge log lines, and NUL is refused by Postgres.
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def path_problem(path: str) -> str | None:
+    """Why ``path`` is not a valid relative store path, or None (STO-01, API-24).
+
+    A path is ``/``-separated and relative, with no empty, ``.`` or ``..``
+    segment, not a temporary name (``*.hp-tmp``), valid Unicode without control
+    or line-separator characters, at most :data:`MAX_PATH_BYTES` long with no
+    segment over :data:`MAX_SEGMENT_BYTES`. A message about length does not
+    quote the path.
+    """
+    try:
+        size = len(path.encode("utf-8"))
+    except UnicodeEncodeError:
+        return "path must be valid Unicode text"
+    if size > MAX_PATH_BYTES:
+        return f"path is {size} bytes long; at most {MAX_PATH_BYTES} are allowed"
+    if _CONTROL.search(path):
+        return f"path must not contain control or line-separator characters: {path!r}"
+    if not path or path.startswith("/") or "\\" in path:
+        return f"path must be relative and '/'-separated: {path!r}"
+    segments = path.split("/")
+    if any(part in {"", ".", ".."} for part in segments):
+        return f"path must not contain empty, '.' or '..' segments: {path!r}"
+    longest = max(len(part.encode("utf-8")) for part in segments)
+    if longest > MAX_SEGMENT_BYTES:
+        return f"a path segment is {longest} bytes long; at most {MAX_SEGMENT_BYTES} are allowed"
+    if path.endswith(TEMP_SUFFIX):
+        return f"path must not end with {TEMP_SUFFIX}: {path!r}"
+    return None
+
 
 CreateRoot = bool | Literal["auto"]
 

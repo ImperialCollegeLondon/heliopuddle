@@ -294,3 +294,19 @@ reservation (`POST /projects/{p}/uploads`) or registration (`POST
 `PUT /uploads/{token}/content` already refuses more bytes than were reserved
 (`413`).
 *Verify:* unit tests of both routes, the setting and the content cap.
+
+**API-24 (M7)** **Paths, metadata and request bodies are bounded.** A file
+path (register, reserve, check, by-path, index) must be valid Unicode with no
+C0 or C1 control character or line/paragraph separator (they forge log lines;
+Postgres refuses NUL), at most 1,024 UTF-8 bytes long with no segment over 255
+(`storage/paths.path_problem`, shared by the server and the test fake);
+otherwise `422`, and the index skips such names. A message about length does
+not quote the path. File metadata (register, reserve, `PATCH
+/files/{id}/metadata` after merging) is at most 64 KiB as compact JSON, else
+`422`. Every API and UI request body is at most `HELIOPUDDLE_MAX_REQUEST_SIZE`
+(default `1MiB`), else `413`: a declared `Content-Length` is refused before
+reading, a body without one once it passes the limit. Upload content
+(`PUT /uploads/{token}/content`) is exempt; its reservation caps it (API-23).
+*Verify:* unit tests of each refused character, the length limits, the routes'
+`422`, metadata on register and patch, `413` with and without
+`Content-Length`, upload content over the request limit, and a UI form.

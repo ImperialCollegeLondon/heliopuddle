@@ -10,7 +10,7 @@ from pathlib import Path
 from heliopuddle.client import ConflictError, FileRecord, HelioPuddleError
 from heliopuddle.globs import glob_match
 from heliopuddle.server.schemas import FileState, FileStorageLocationRead, VersionOverride
-from heliopuddle.storage.location import TEMP_SUFFIX
+from heliopuddle.storage.paths import path_problem
 
 _CHUNK = 1024 * 1024
 
@@ -68,12 +68,9 @@ def label(record: FileRecord) -> str:
 
 
 def validate_path(path: str) -> None:
-    if not path or path.startswith("/") or "\\" in path:
-        raise HelioPuddleError(422, f"path must be relative and '/'-separated: {path!r}")
-    if any(part in {"", ".", ".."} for part in path.split("/")):
-        raise HelioPuddleError(422, f"path must not contain empty, '.' or '..' segments: {path!r}")
-    if path.endswith(TEMP_SUFFIX):
-        raise HelioPuddleError(422, f"path must not end with {TEMP_SUFFIX}: {path!r}")
+    problem = path_problem(path)
+    if problem is not None:
+        raise HelioPuddleError(422, problem)
 
 
 def copy_of(record: FileRecord, location: str) -> FileStorageLocationRead | None:

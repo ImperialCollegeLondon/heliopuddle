@@ -48,6 +48,7 @@ The tables below are generated from the settings models by
 | `HELIOPUDDLE_PREVIEW_MAX_BYTES` | `1GB` | The largest CDF or Parquet file copied to a temporary file to preview it from a storage location without local file paths |
 | `HELIOPUDDLE_PREVIEW_MEMORY` | `1GB` | Memory a CDF or Parquet preview may use in its own process; a file that needs more (e.g. a highly compressed one) is too large to preview |
 | `HELIOPUDDLE_PREVIEW_TIMEOUT` | `1m` | How long a CDF or Parquet preview may take before it is stopped and the file reported as too large to preview |
+| `HELIOPUDDLE_MAX_REQUEST_SIZE` | `1MiB` | The largest API or UI request body, e.g. '1MiB'; bigger ones get 413. Upload content is capped by max_upload_size instead |
 | `HELIOPUDDLE_MAX_UPLOAD_SIZE` | `1GiB` | The largest file a reservation or registration may declare, e.g. '1GiB'; bigger ones get 413 |
 | `HELIOPUDDLE_RCLONE_BINARY` |  | The rclone executable for rclone storage locations; default: rclone on PATH, else the pinned release downloaded into &lt;data dir&gt;/bin |
 | `HELIOPUDDLE_RCLONE_AUTO_DOWNLOAD` | `true` | Download the pinned rclone release when no rclone is found |

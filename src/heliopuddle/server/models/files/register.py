@@ -45,7 +45,7 @@ from heliopuddle.server.models.series import (
 )
 from heliopuddle.server.models.transitions import bump, check_free
 from heliopuddle.server.schemas import FileState
-from heliopuddle.storage.location import TEMP_SUFFIX
+from heliopuddle.storage.paths import path_problem
 from heliopuddle.versioning import VersionInfo, apply_override, derive
 
 
@@ -163,14 +163,13 @@ def validate_path(path: str) -> str:
 
     Raises:
         ValueError: if it is empty, absolute, uses ``\\``, has empty, ``.`` or
-            ``..`` segments, ends with ``/`` or is a temp file (``*.hp-tmp``).
+            ``..`` segments, ends with ``/``, is a temp file (``*.hp-tmp``), has
+            control characters or is too long (see
+            :func:`heliopuddle.storage.paths.path_problem`).
     """
-    if not path or path.startswith("/") or "\\" in path:
-        raise ValueError(f"path must be relative and '/'-separated: {path!r}")
-    if any(part in {"", ".", ".."} for part in path.split("/")):
-        raise ValueError(f"path must not contain empty, '.' or '..' segments: {path!r}")
-    if path.endswith(TEMP_SUFFIX):
-        raise ValueError(f"path must not end with {TEMP_SUFFIX}: {path!r}")
+    problem = path_problem(path)
+    if problem is not None:
+        raise ValueError(problem)
     return path
 
 

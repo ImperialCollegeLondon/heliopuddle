@@ -26,6 +26,7 @@ from heliopuddle.server.api.errors import (
     install_storage_location_incomplete,
     install_validation_scrub,
 )
+from heliopuddle.server.body_limit import BodyLimitMiddleware
 from heliopuddle.server.context import AppContext, get_context, set_context
 from heliopuddle.server.security_headers import SecurityHeadersMiddleware
 from heliopuddle.settings import get_settings
@@ -49,6 +50,9 @@ def create_api(ctx: AppContext | None = None) -> FastAPI:
     app.state.ctx = ctx
     settings = ctx.settings if ctx is not None else get_settings()
     app.add_middleware(SecurityHeadersMiddleware, frame_ancestors=settings.frame_ancestors)
+    app.add_middleware(
+        BodyLimitMiddleware, limit=lambda: int((ctx or get_context()).settings.max_request_size)
+    )
     install_auth_handlers(app)
     install_validation_scrub(app)
     install_storage_location_incomplete(app)

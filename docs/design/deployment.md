@@ -109,6 +109,11 @@ Flags: `--host`, `--port`, `--no-api`, `--no-ui`, `--no-services`,
 - Upload limit: `HELIOPUDDLE_MAX_UPLOAD_SIZE` (default `1GiB`) caps the size a
   reservation or registration may declare (`413` above it); content beyond the
   reserved size is already refused with `413` (API-23).
+- Request limit: `HELIOPUDDLE_MAX_REQUEST_SIZE` (default `1MiB`) caps every
+  other API and UI request body (`server/body_limit.py`, `413` above it), so a
+  request cannot take the server's memory; upload content is streamed to a
+  spool file and is not affected. Paths are at most 1,024 bytes with no control
+  characters, and metadata at most 64 KiB (API-24).
 - Healthcheck: `GET /api/v1/health` (Python stdlib, no curl in the image).
 - Behind a TLS-intercepting proxy, pass its CA bundle as an optional build
   secret: `docker build --secret id=ca,src=/path/to/ca-bundle.crt ...`.

@@ -41,6 +41,8 @@ def patch_metadata(
             models.update_metadata(session, file_id, body, replace=replace, updated_by=user)
     except models.NotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e)) from None
+    except ValueError as e:  # too large (API-24)
+        raise HTTPException(status_code=422, detail=str(e)) from None
     file = read_file(ctx, file_id)
     notify_file_changes(ctx, file.project, [file_id])
     return file
