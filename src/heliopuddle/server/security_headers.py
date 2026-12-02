@@ -4,11 +4,15 @@ A small ASGI middleware: it adds the headers below to every response and never
 replaces one a route already set. A route's own ``Content-Security-Policy`` is
 kept, with the ``frame-ancestors`` directive appended when it has none. Who may
 frame hp pages is a setting (``HELIOPUDDLE_FRAME_ANCESTORS``, default
-``'none'``), for a portal that embeds the UI. It imports nothing from the
-database layer, so the UI may use it.
+``'none'``), for a portal that embeds the UI. Every response without its own
+``Cache-Control`` gets ``no-store`` (pages, file content, credentials and
+errors are per user), except what ``cacheable`` allows (the UI's static
+files). It imports nothing from the database layer, so the UI may use it.
 """
 
 from __future__ import annotations
+
+from collections.abc import Callable
 
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -50,10 +54,18 @@ class SecurityHeadersMiddleware:
     Args:
         app: the app to wrap.
         frame_ancestors: who may frame the responses (CSP ``frame-ancestors`` sources).
+        cacheable: whether a request's response may be cached (default: none may);
+            others get ``Cache-Control: no-store`` unless they set their own.
     """
 
-    def __init__(self, app: ASGIApp, frame_ancestors: str = DEFAULT_FRAME_ANCESTORS) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        frame_ancestors: str = DEFAULT_FRAME_ANCESTORS,
+        cacheable: Callable[[Scope], bool] | None = None,
+    ) -> None:
         self.app = app
+        self.cacheable = cacheable
         self.directive = f"frame-ancestors {frame_ancestors}"
         self.headers = {**framing_headers(frame_ancestors), **DEFAULT_HEADERS}
 
@@ -62,9 +74,13 @@ class SecurityHeadersMiddleware:
             await self.app(scope, receive, send)
             return
 
+        cacheable = self.cacheable is not None and self.cacheable(scope)
+
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
+                if not cacheable and "Cache-Control" not in headers:
+                    headers["Cache-Control"] = "no-store"
                 for name, value in self.headers.items():
                     if name not in headers:
                         headers[name] = value

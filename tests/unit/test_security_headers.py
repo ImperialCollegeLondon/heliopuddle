@@ -178,3 +178,13 @@ def test_frame_ancestors_keywords_are_case_insensitive(value: str, kept: str) ->
     from heliopuddle.settings import Settings
 
     assert Settings(frame_ancestors=value).frame_ancestors == kept
+
+
+@pytest.mark.req("AUTH-19")
+def test_authenticated_responses_are_not_stored_but_static_files_are(api: TestClient) -> None:
+    client = ui_client(factory_with(files=[image_file(size=4)], content=b"\x89PNG"))
+    for path in ("/", "/projects/demo/files", "/projects/demo/files/1/raw", "/no/such/page"):
+        assert client.get(path).headers["cache-control"] == "no-store", path
+    assert "no-store" not in client.get("/static/hp.css").headers.get("cache-control", "")
+    for path in ("/projects", "/projects/demo/storage-locations/primary", "/auth/me"):
+        assert api.get(path).headers["cache-control"] == "no-store", path

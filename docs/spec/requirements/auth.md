@@ -279,15 +279,24 @@ or non-ASCII characters, unquoted `self`/`none`, `'none'` with other sources,
 or sources that allow any site (`*`, scheme-only such as `https:`,
 `https://*`) stop startup; quoted keywords are case-insensitive. Framing
 works only for a portal on the same site as hp, since the session cookie is
-`SameSite=Lax` (documented).
+`SameSite=Lax` (documented). Every response without its own `Cache-Control`
+gets `no-store` (pages, file content and downloads, the credentials endpoint,
+errors), except the UI's static files (amended M7).
 *Verify:* unit tests on UI pages, errors, API responses and the image route,
-with the default and with the setting; the refused values each stop startup.
+with the default and with the setting; the refused values each stop startup;
+`no-store` on pages, content, credentials and API responses but not static files.
 
 **AUTH-20 (M6A)** **Header mode needs the header.** In `header` mode a request
 without the user header (or with an empty one) gets `401`, except on the public
 routes. `server start` logs a WARNING when `header` mode binds a non-loopback
-host.
-*Verify:* unit tests of the `401`s and of the warning.
+host. In `header` mode an unsafe API request (not `GET`, `HEAD`, `OPTIONS`)
+that a browser sent from another site (`Sec-Fetch-Site: cross-site`, or an
+`Origin` or `Referer` whose host is not the request's) gets `403`, as UI form
+posts do (amended M7); requests without those headers (non-browser clients)
+pass.
+*Verify:* unit tests of the `401`s and of the warning; cross-site `Origin`,
+`Origin: null`, `Referer` and `Sec-Fetch-Site` refused, same-origin, forwarded
+host and header-less posts allowed, reads and bearer modes unchecked.
 
 **AUTH-21 (M7)** **Provider on another address.** When hp reaches the OIDC
 provider at another address than browsers do (a provider on a private network

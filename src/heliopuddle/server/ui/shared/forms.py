@@ -7,10 +7,11 @@ rejected: see :func:`check_same_origin`.
 from __future__ import annotations
 
 from typing import Literal
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode
 
 from fastapi import Depends, Request
 
+from heliopuddle.server.cross_site import cross_site_source
 from heliopuddle.server.ui.shared.errors import BadRequestError, CrossSiteError
 
 TRUE_VALUES = frozenset({"1", "on", "true", "yes"})
@@ -33,14 +34,6 @@ _RETURN_KEYS = frozenset(
         "file",
     }
 )
-
-
-def _hosts(request: Request) -> set[str]:
-    hosts = {request.headers.get("host", "").lower()}
-    forwarded = request.headers.get("x-forwarded-host", "")
-    hosts.update(h.strip().lower() for h in forwarded.split(",") if h.strip())
-    hosts.discard("")
-    return hosts
 
 
 def check_same_origin(request: Request) -> None:
@@ -67,14 +60,9 @@ def check_same_origin(request: Request) -> None:
     Raises:
         CrossSiteError: the post came from another site.
     """
-    if request.headers.get("sec-fetch-site", "").lower() == "cross-site":
-        raise CrossSiteError("cross-site request")
-    source = request.headers.get("origin") or request.headers.get("referer")
-    if source is None:
-        return
-    host = urlsplit(source).netloc.lower() if source != "null" else ""
-    if host not in _hosts(request):
-        raise CrossSiteError(f"request from {source!r}")
+    reason = cross_site_source(request)
+    if reason is not None:
+        raise CrossSiteError(reason)
 
 
 async def form_data(request: Request) -> dict[str, str]:
