@@ -98,6 +98,12 @@ def test_errors_map_to_python_exceptions(rcd: Rcd) -> None:
         (500, "file already exists", FileExistsError),
         (500, 'didn\'t find section in config file ("x")', RcloneConfigError),
         (500, "something else", RcloneError),
+        # rclone answers 404 for its own ErrorObjectNotFound/ErrorDirNotFound;
+        # other "not found" texts (a drive, a token, a tenant) are not a missing object.
+        (500, "error in ListJSON: directory not found", FileNotFoundError),
+        (500, "failed to find object: object not found", FileNotFoundError),
+        (500, "itemNotFound: drive not found", RcloneError),
+        (500, "couldn't fetch token: tenant not found", RcloneError),
     ],
 )
 def test_error_mapping(status: int, text: str, kind: type[Exception]) -> None:
@@ -111,3 +117,62 @@ def test_dead_rcd_is_an_rclone_error(rcd: Rcd) -> None:
     rcd.process.wait(5)
     with pytest.raises(RcloneError):
         rcd.client.call("core/version")
+
+
+@pytest.mark.req("STO-22")
+def test_calls_have_a_finite_read_timeout_except_transfers(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = RcClient(user="u", password="p", socket_path="/tmp/x.sock", read_timeout=42)
+    seen: dict[str, httpx.Timeout] = {}
+
+    def post(url: str, *, json: object, timeout: httpx.Timeout) -> httpx.Response:
+        seen[url] = timeout
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr(client._http, "post", post)  # pyright: ignore[reportPrivateUsage]
+    for endpoint in ("operations/stat", "operations/list", "operations/deletefile"):
+        client.call(endpoint)
+        assert seen[f"/{endpoint}"].read == 42
+    for endpoint in ("operations/copyfile", "operations/movefile", "operations/hashsum"):
+        client.call(endpoint)
+        assert seen[f"/{endpoint}"].read is None
+    client.call("operations/stat", opt={"showHash": True})  # may read the whole object
+    assert seen["/operations/stat"].read is None
+    assert all(t.connect == 10 for t in seen.values())
+    client.close()
+
+
+@pytest.mark.req("STO-22")
+def test_a_hung_rcd_does_not_block_start_forever(short_tmp: Path) -> None:
+    import socket
+    import sys
+    import threading
+
+    # An "rcd" that accepts connections on its socket but never answers.
+    hung = short_tmp / "rclone"
+    hung.write_text(
+        f"#!{sys.executable}\n"
+        "import socket, sys, time\n"
+        "addr = sys.argv[sys.argv.index('--rc-addr') + 1].removeprefix('unix://')\n"
+        "s = socket.socket(socket.AF_UNIX); s.bind(addr); s.listen(8)\n"
+        "held = []\n"
+        "while True:\n"
+        "    held.append(s.accept())\n"
+    )
+    hung.chmod(0o755)
+    directory = short_tmp / "s"
+    directory.mkdir(mode=0o700)
+    (directory / "rclone.conf").write_text("")
+    errors: list[BaseException] = []
+
+    def start() -> None:
+        try:
+            start_rcd(str(hung), directory / "rclone.conf", directory, timeout=1)
+        except BaseException as e:  # reported below
+            errors.append(e)
+
+    thread = threading.Thread(target=start, daemon=True)
+    thread.start()
+    thread.join(15)
+    assert not thread.is_alive(), "start_rcd hung on an rcd that never answers"
+    assert len(errors) == 1 and "did not answer within 1s" in str(errors[0])
+    assert socket  # imported for the stand-in's sake only

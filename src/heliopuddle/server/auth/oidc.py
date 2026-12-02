@@ -110,31 +110,17 @@ class OidcProvider:
         """
         issuer = settings.resolved_oidc_issuer
         client = http_client or httpx.Client(timeout=_DISCOVERY_TIMEOUT)
-        who = f"HELIOPUDDLE_OIDC_ISSUER ({issuer})"
         # AUTH-21: hp may reach the provider at another address than browsers do; the
-        # document's endpoints are used as they are and its issuer is still checked below
+        # document's endpoints are used as they are and its issuer is still checked
         well_known = settings.oidc_discovery_url or f"{issuer}/.well-known/openid-configuration"
-        read_from = "HELIOPUDDLE_OIDC_DISCOVERY_URL" if settings.oidc_discovery_url else who
-        config = _get_json(client, well_known, f"{read_from}: cannot read the discovery document")
-        if not isinstance(config, dict):
-            raise OidcStartupError(f"{who}: the discovery document is not a JSON object")
-        if str(config.get("issuer", "")).rstrip("/") != issuer:
-            raise OidcStartupError(
-                f"{who}: the discovery document names issuer {config.get('issuer')!r}, "
-                "which differs from the setting"
-            )
-        if not isinstance(config.get("jwks_uri"), str):
-            raise OidcStartupError(f"{who}: the discovery document has no jwks_uri")
-        if not isinstance(config.get("token_endpoint"), str):
-            raise OidcStartupError(f"{who}: the discovery document has no token_endpoint")
-        if settings.oidc_introspect != "off" and not isinstance(
-            config.get("introspection_endpoint"), str
-        ):
-            raise OidcStartupError(
-                f"HELIOPUDDLE_OIDC_INTROSPECT is {settings.oidc_introspect}, but the "
-                f"discovery document of {issuer} has no introspection_endpoint; set it to off "
-                "or use a provider that supports introspection"
-            )
+        who = (
+            f"HELIOPUDDLE_OIDC_DISCOVERY_URL ({well_known})"
+            if settings.oidc_discovery_url
+            else f"HELIOPUDDLE_OIDC_ISSUER ({issuer})"
+        )
+        config = _get_json(client, well_known, f"{who}: cannot read the discovery document")
+        _check_document(config, settings, who)
+        _warn_if_cleartext(issuer, well_known, config["jwks_uri"])
         jwks = PyJWKClient(
             config["jwks_uri"],
             lifespan=_JWKS_LIFESPAN,
@@ -286,6 +272,52 @@ def _get_json(client: httpx.Client, url: str, what: str) -> Any:
         raise OidcStartupError(f"{what} ({url}): {exc}") from None
     except ValueError:
         raise OidcStartupError(f"{what} ({url}): the reply is not valid JSON") from None
+
+
+def _check_document(config: Any, settings: Settings, who: str) -> None:
+    """Check the discovery document hp read (``who`` names where it came from).
+
+    Raises:
+        OidcStartupError: it is not an object, names another issuer, or lacks
+            an endpoint hp needs.
+    """
+    issuer = settings.resolved_oidc_issuer
+    if not isinstance(config, dict):
+        raise OidcStartupError(f"{who}: the discovery document is not a JSON object")
+    if str(config.get("issuer", "")).rstrip("/") != issuer:
+        raise OidcStartupError(
+            f"HELIOPUDDLE_OIDC_ISSUER ({issuer}) differs from the issuer "
+            f"{config.get('issuer')!r} that the discovery document from {who} names"
+        )
+    for endpoint in ("jwks_uri", "token_endpoint"):
+        if not isinstance(config.get(endpoint), str):
+            raise OidcStartupError(f"{who}: the discovery document has no {endpoint}")
+    if settings.oidc_introspect != "off" and not isinstance(
+        config.get("introspection_endpoint"), str
+    ):
+        raise OidcStartupError(
+            f"HELIOPUDDLE_OIDC_INTROSPECT is {settings.oidc_introspect}, but the "
+            f"discovery document from {who} has no introspection_endpoint; set it to off "
+            "or use a provider that supports introspection"
+        )
+
+
+def _warn_if_cleartext(issuer: str, discovery_url: str, jwks_uri: str) -> None:
+    """Log a WARNING when the keys that sign tokens travel in cleartext for an https issuer.
+
+    Whoever can change the discovery document or the JWKS on the way can make hp
+    accept tokens they signed themselves.
+    """
+    if not issuer.lower().startswith("https:"):
+        return
+    cleartext = [u for u in (discovery_url, jwks_uri) if u.lower().startswith("http:")]
+    if cleartext:
+        logger.warning(
+            "the OIDC discovery document or JWKS is fetched over plain http (%s) although the "
+            "issuer is https: use https (with an internal CA) or an encrypted network between "
+            "hp and the provider",
+            ", ".join(cleartext),
+        )
 
 
 def _claim_by_path(claims: dict[str, Any], path: str) -> Any:

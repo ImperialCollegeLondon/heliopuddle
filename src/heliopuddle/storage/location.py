@@ -7,6 +7,7 @@ per backend is in :mod:`heliopuddle.storage.backends`.
 from __future__ import annotations
 
 import contextlib
+import logging
 import posixpath
 import shutil
 from collections.abc import Callable, Iterator, Mapping
@@ -36,6 +37,8 @@ from heliopuddle.storage.paths import (
     strip_path_prefix,
 )
 
+logger = logging.getLogger(__name__)
+
 __all__ = [
     "TEMP_SUFFIX",
     "CheckedReader",
@@ -52,6 +55,22 @@ __all__ = [
     "parse_temp_path",
     "staging_path",
 ]
+
+
+def _relative(path: str) -> str:
+    """Validate and normalise a relative ``/``-separated project path (``""`` for ``.``).
+
+    Only a whole ``..`` segment escapes: a name such as ``..data`` is ordinary.
+
+    Raises:
+        ValueError: if ``path`` is empty, absolute, uses ``\\`` or escapes the root.
+    """
+    if not path or path.startswith("/") or "\\" in path:
+        raise ValueError(f"path must be relative and '/'-separated: {path!r}")
+    normalised = posixpath.normpath(path)
+    if normalised == ".." or normalised.startswith("../"):
+        raise ValueError(f"path escapes the storage location root: {path!r}")
+    return "" if normalised == "." else normalised
 
 
 class StorageLocation:
@@ -105,45 +124,30 @@ class StorageLocation:
             ValueError: if ``path`` is absolute, empty or escapes the root.
             PathOutsideStorageLocation: ``path`` is outside the ``path_prefix``.
         """
-        if not path or path.startswith("/") or "\\" in path:
-            raise ValueError(f"path must be relative and '/'-separated: {path!r}")
-        normalised = posixpath.normpath(path)
-        if normalised == "." or normalised.startswith(".."):
+        normalised = _relative(path)
+        if not normalised:
             raise ValueError(f"path escapes the storage location root: {path!r}")
-        rel = strip_path_prefix(self.path_prefix, normalised)
-        return posixpath.join(self.root, rel) if self.root != "/" else "/" + rel
+        return self._join(strip_path_prefix(self.path_prefix, normalised))
 
-    def _root_path(self, rel: str) -> str:
-        """The filesystem path of ``rel``, a validated path relative to the root itself."""
-        if not rel or rel.startswith("/") or posixpath.normpath(rel).startswith(".."):
-            raise ValueError(f"path escapes the storage location root: {rel!r}")
+    def _join(self, rel: str) -> str:
+        """The filesystem path of ``rel``, a validated path relative to the root (``""``: root)."""
+        if not rel:
+            return self.root
         return posixpath.join(self.root, rel) if self.root != "/" else "/" + rel
-
-    @staticmethod
-    def _project_dir(prefix: str) -> str:
-        """A validated, normalised project folder (``""`` for the whole project)."""
-        if not prefix or prefix.strip("/") == "":
-            return ""
-        if prefix.startswith("/") or "\\" in prefix:
-            raise ValueError(f"path must be relative and '/'-separated: {prefix!r}")
-        normalised = posixpath.normpath(prefix.rstrip("/"))
-        if normalised == ".":
-            return ""
-        if normalised.startswith(".."):
-            raise ValueError(f"path escapes the storage location root: {prefix!r}")
-        return normalised
 
     def dir_path(self, directory: str) -> str | None:
         """The filesystem path of a project folder, or None if it is outside this location.
 
         Unlike :meth:`full_path`, the ``path_prefix`` folder itself and its
         parents map to the root (a listing there sees the whole storage
-        location).
+        location), and ``""`` is the whole project.
+
+        Raises:
+            ValueError: if ``directory`` is absolute or escapes the root.
         """
-        scope = listing_scope(self.path_prefix, self._project_dir(directory))
-        if scope is None:
-            return None
-        return self.root if not scope else self._root_path(scope)
+        folder = "" if not directory.strip("/") else _relative(directory.rstrip("/"))
+        scope = listing_scope(self.path_prefix, folder)
+        return None if scope is None else self._join(scope)
 
     def covers(self, path: str) -> bool:
         """Whether the project ``path`` can have a copy here (inside the ``path_prefix``)."""
@@ -407,10 +411,9 @@ class StorageLocation:
         omits subdirectories it fails to list, so it is not used). Symbolic
         links (to files or directories) are skipped (STO-15).
         """
-        scope = listing_scope(self.path_prefix, self._project_dir(prefix))
-        if scope is None:
+        base = self.dir_path(prefix)
+        if base is None:
             return  # the prefix is outside this storage location's path_prefix
-        base = self.root if not scope else self._root_path(scope)
         root = self.root.rstrip("/") + "/" if self.root != "/" else "/"
         pending = [self._strip(base)]
         while pending:
@@ -445,7 +448,11 @@ class StorageLocation:
         if info.get("type") == "directory" or not name or name.endswith("/"):
             return None
         stripped = str(self.fs._strip_protocol(name))  # pyright: ignore[reportPrivateUsage]
-        rel = stripped[len(root) :] if stripped.startswith(root) else stripped
+        if not stripped.startswith(root):
+            # Not addressable as a path below the root: never guess one.
+            logger.warning("skipping listed object outside the root %r: %r", self.root, stripped)
+            return None
+        rel = stripped[len(root) :]
         if not rel:
             return None
         return ListEntry(

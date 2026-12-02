@@ -137,3 +137,44 @@ def test_frame_ancestors_setting_rejects_other_directives(value: str) -> None:
 
     with pytest.raises(ValidationError, match="frame_ancestors"):
         Settings(frame_ancestors=value)
+
+
+@pytest.mark.req("AUTH-19")
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://例.org",  # not Latin-1: every response would fail to encode the header
+        "https://portal.test/é",
+        "*",
+        "'self' *",
+        "https:",
+        "http:",
+        "data:",
+        "'self' blob:",
+        "https://*",
+        "http://*:*",
+        "'NONE' https://portal.test",
+    ],
+)
+def test_frame_ancestors_setting_rejects_non_ascii_and_any_site(value: str) -> None:
+    from pydantic import ValidationError
+
+    from heliopuddle.settings import Settings
+
+    with pytest.raises(ValidationError, match="frame_ancestors"):
+        Settings(frame_ancestors=value)
+
+
+@pytest.mark.req("AUTH-19")
+@pytest.mark.parametrize(
+    ("value", "kept"),
+    [
+        ("'NONE'", "'none'"),
+        ("'Self'  https://portal.test", "'self' https://portal.test"),
+        ("https://*.portal.test", "https://*.portal.test"),
+    ],
+)
+def test_frame_ancestors_keywords_are_case_insensitive(value: str, kept: str) -> None:
+    from heliopuddle.settings import Settings
+
+    assert Settings(frame_ancestors=value).frame_ancestors == kept

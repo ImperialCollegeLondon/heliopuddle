@@ -4,9 +4,10 @@ A backend package like s3fs: with ``backends.py`` it is the only code that
 knows about rclone. See docs/design/storage.md ("rclone").
 
 The server wires it up with :func:`configure` (where the binary comes from,
-the session idle time) and :func:`set_session_hooks` (the cluster-wide config
-lock and the config block store); API requests bound their wait for a config
-lock with :func:`wait_limit` and answer ``503`` on :class:`RcloneBusyError`.
+how long sessions stay open, where spools go) and :func:`set_session_hooks`
+(the cluster-wide config lock and the config block store); API requests bound
+their wait for a config lock with :func:`wait_limit` (:func:`wait_per_call`
+once a response streams) and answer ``503`` on :class:`RcloneBusyError`.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from heliopuddle.storage.rclone.session import (
     manager,
     set_session_hooks,
     wait_limit,
+    wait_per_call,
 )
 
 __all__ = [
@@ -47,6 +49,7 @@ __all__ = [
     "set_session_hooks",
     "source_from_options",
     "wait_limit",
+    "wait_per_call",
 ]
 
 _UNCHANGED: object = object()
@@ -58,7 +61,10 @@ def configure(
     download_dir: str | Path | object | None = _UNCHANGED,
     auto_download: bool | object = _UNCHANGED,
     idle: float | object = _UNCHANGED,
+    max_hold: float | object = _UNCHANGED,
+    handover: float | object = _UNCHANGED,
     tmp_dir: str | Path | object | None = _UNCHANGED,
+    spool_dir: str | Path | object | None = _UNCHANGED,
 ) -> None:
     """Set where rclone comes from and how long sessions stay open; omitted values are kept.
 
@@ -68,7 +74,13 @@ def configure(
         auto_download: download it when no rclone is found
             (``HELIOPUDDLE_RCLONE_AUTO_DOWNLOAD``).
         idle: seconds a session stays open after its last use (``HELIOPUDDLE_RCLONE_IDLE``).
-        tmp_dir: where session and spool directories are made (default: system temp).
+        max_hold: seconds after which a session drains and gives up the config
+            lock (``HELIOPUDDLE_RCLONE_MAX_HOLD``).
+        handover: seconds a session closed after ``max_hold`` leaves before this
+            process asks for the lock again (another node's turn).
+        tmp_dir: where session directories (with rcd's Unix socket) are made
+            (default: system temp; keep the path short).
+        spool_dir: where write spools are made (default: ``tmp_dir``).
     """
     changes: dict[str, object] = {}
     if binary is not _UNCHANGED:
@@ -79,7 +91,9 @@ def configure(
         changes["auto_download"] = bool(auto_download)
     if changes:
         configure_binary(**changes)
-    if idle is not _UNCHANGED:
-        manager.idle = float(idle)  # type: ignore[arg-type]
-    if tmp_dir is not _UNCHANGED:
-        manager.tmp_dir = str(tmp_dir) if tmp_dir is not None else None
+    for name, value in (("idle", idle), ("max_hold", max_hold), ("handover", handover)):
+        if value is not _UNCHANGED:
+            setattr(manager, name, float(value))  # type: ignore[arg-type]
+    for name, value in (("tmp_dir", tmp_dir), ("spool_dir", spool_dir)):
+        if value is not _UNCHANGED:
+            setattr(manager, name, str(value) if value is not None else None)

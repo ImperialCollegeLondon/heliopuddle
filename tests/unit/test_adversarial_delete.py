@@ -110,7 +110,7 @@ def test_stale_delete_after_storage_url_change_does_not_remove_an_unobserved_obj
     moved: list[StorageLocation] = []
     real = delete_mod.delete_copies
 
-    def delete_copies(ctx_: AppContext, project: str, snaps: Any) -> Any:
+    def delete_copies(ctx_: AppContext, project: str, snaps: Any, **kwargs: Any) -> Any:
         cfg.url = new_url
         ctx.sync_config()
         new = store(ctx)
@@ -119,7 +119,7 @@ def test_stale_delete_after_storage_url_change_does_not_remove_an_unobserved_obj
         old_obj = loc.fs.store[loc.fs._strip_protocol(loc.full_path(PATH))]  # type: ignore[attr-defined]
         new.fs.store[new.fs._strip_protocol(new.full_path(PATH))].created = old_obj.created  # type: ignore[attr-defined]
         moved.append(new)
-        return real(ctx_, project, snaps)
+        return real(ctx_, project, snaps, **kwargs)
 
     monkeypatch.setattr(delete_mod, "delete_copies", delete_copies)
     delete_file.fn(file["id"], "alice")

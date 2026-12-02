@@ -72,6 +72,20 @@ class Harness:
         path.write_bytes(data)
         return path
 
+    def hold(self, path: str) -> None:
+        """Make ``path`` owned by another upload for its whole lease, as another writer would.
+
+        The real API gets a reservation that is never completed (its
+        ``Retry-After`` is the lease, an hour by default); the fake gets a
+        busy path with the same wait.
+        """
+        if isinstance(self.client, FakeHelioPuddleClient):
+            self.client.inject_busy(path, times=100, retry_after=3600.0)
+            return
+        body = {"path": path, "hash": md5(b"held"), "size": 4}
+        project = self.client.project
+        self.client._request("POST", f"/projects/{project}/uploads", json=body)  # pyright: ignore[reportPrivateUsage]
+
     def needs_secondary(self) -> Path:
         """The ``secondary`` store; skips the scenario when the setup has none."""
         if self.secondary is None:

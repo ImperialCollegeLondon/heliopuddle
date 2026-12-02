@@ -103,3 +103,49 @@ def test_without_the_setting_discovery_is_under_the_issuer(
 @pytest.fixture
 def issuer() -> FakeIssuer:
     return FakeIssuer()
+
+
+@pytest.mark.req("AUTH-21")
+def test_cleartext_discovery_for_an_https_issuer_is_warned_about(
+    tmp_path: Path, split_issuer: FakeIssuer, caplog: pytest.LogCaptureFixture
+) -> None:
+    settings = make_settings(tmp_path, split_issuer, oidc_discovery_url=DISCOVERY)
+    with caplog.at_level("WARNING", logger="heliopuddle.server.auth.oidc"):
+        OidcProvider.discover(settings, split_issuer.client())
+    [warning] = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert "http" in warning.getMessage()
+    assert DISCOVERY in warning.getMessage()
+    assert f"{INTERNAL}/protocol/openid-connect/certs" in warning.getMessage()
+
+
+@pytest.mark.req("AUTH-21")
+def test_https_discovery_is_not_warned_about(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    secure = "https://idp-internal:8443/realms/hp"
+    split = FakeIssuer(
+        issuer=PUBLIC,
+        discovery={
+            "jwks_uri": f"{secure}/protocol/openid-connect/certs",
+            "token_endpoint": f"{secure}/protocol/openid-connect/token",
+            "introspection_endpoint": f"{secure}/protocol/openid-connect/token/introspect",
+        },
+    )
+    discovery = f"{secure}/.well-known/openid-configuration"
+    settings = make_settings(tmp_path, split, oidc_discovery_url=discovery)
+    with caplog.at_level("WARNING", logger="heliopuddle.server.auth.oidc"):
+        OidcProvider.discover(settings, split.client())
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+
+@pytest.mark.req("AUTH-21")
+@pytest.mark.parametrize("missing", ["jwks_uri", "token_endpoint"])
+def test_a_bad_document_from_the_discovery_url_names_that_setting(
+    tmp_path: Path, split_issuer: FakeIssuer, missing: str
+) -> None:
+    split_issuer.discovery[missing] = None
+    settings = make_settings(tmp_path, split_issuer, oidc_discovery_url=DISCOVERY)
+    with pytest.raises(OidcStartupError) as info:
+        OidcProvider.discover(settings, split_issuer.client())
+    assert str(info.value).startswith(f"HELIOPUDDLE_OIDC_DISCOVERY_URL ({DISCOVERY})")
+    assert missing in str(info.value)

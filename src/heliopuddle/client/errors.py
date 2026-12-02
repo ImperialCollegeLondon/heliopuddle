@@ -68,10 +68,13 @@ class ConflictError(HelioPuddleError):
 class BusyError(HelioPuddleError):
     """The path is owned by another operation (``409`` with ``Retry-After``).
 
-    Raised by :meth:`HelioPuddleClient.add_file` and
-    :meth:`HelioPuddleClient.register_file` when an upload, overwrite or
-    delete of the path is in progress; nothing has been written. Try again
-    later.
+    Raised by a call that starts an operation on a path (for example
+    :meth:`HelioPuddleClient.add_file`, :meth:`HelioPuddleClient.register_file`,
+    ``remove_file`` or ``accept_file``) when an upload, overwrite or delete of
+    the path is in progress; nothing has been changed. Such calls are retried
+    first as ``busy_retries`` and ``max_busy_wait`` say (CLI-17). Try again
+    later. Raised without retries during an upload whose reservation was taken
+    over (the content, complete or abort request): the upload is aborted.
 
     Attributes:
         retry_after: seconds the server asked to wait, or None if it gave no
@@ -110,7 +113,9 @@ class SyncError(Exception):
 
     Raised by :meth:`HelioPuddleClient.sync_file` when the record's hash is
     not the local file's or its copy is not ``available`` (for example, the
-    store object did not match), and by :meth:`HelioPuddleClient.sync_removed`
+    store object did not match), or when the content cannot be replaced (the
+    server refused the overwrite, or the copy is gone while the file has
+    copies in other storage locations), and by :meth:`HelioPuddleClient.sync_removed`
     when the file is still live (a store delete failed, or changed content was
     kept). Not an API error: the API answered fine.
 

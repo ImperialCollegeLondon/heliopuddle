@@ -273,9 +273,13 @@ route set is kept; a route's CSP without `frame-ancestors` gets it appended.
 sources, so a portal can embed the UI (e.g. `'self'` for one on the same
 origin); `X-Frame-Options` is then `SAMEORIGIN` for `'self'` and left out for
 values it cannot express. Values with other directives (`;`), commas, control
-characters, or unquoted `self`/`none` stop startup.
+or non-ASCII characters, unquoted `self`/`none`, `'none'` with other sources,
+or sources that allow any site (`*`, scheme-only such as `https:`,
+`https://*`) stop startup; quoted keywords are case-insensitive. Framing
+works only for a portal on the same site as hp, since the session cookie is
+`SameSite=Lax` (documented).
 *Verify:* unit tests on UI pages, errors, API responses and the image route,
-with the default and with the setting.
+with the default and with the setting; the refused values each stop startup.
 
 **AUTH-20 (M6A)** **Header mode needs the header.** In `header` mode a request
 without the user header (or with an empty one) gets `401`, except on the public
@@ -290,6 +294,13 @@ reads the discovery document. hp uses the endpoints in it as they are (the
 provider returns its server-to-server endpoints at the address it was asked on,
 and its browser endpoints at the public one) and still requires its `issuer` to
 equal `HELIOPUDDLE_OIDC_ISSUER`. A document that cannot be read stops startup
-with a message naming `HELIOPUDDLE_OIDC_DISCOVERY_URL`. Unset, the document is
+with a message naming `HELIOPUDDLE_OIDC_DISCOVERY_URL`, as does a document
+read from there that lacks an endpoint. When the issuer is https but the
+discovery URL or the document's `jwks_uri` is plain http, startup logs a
+WARNING (the keys that sign tokens would travel in cleartext); the docs
+recommend https with an internal CA or an encrypted network, and say that
+`/auth/config` then announces the private token endpoint, so password login
+works only on that network. Unset, the document is
 read from `<issuer>/.well-known/openid-configuration` as before.
-*Verify:* unit tests against the fake issuer with split endpoints.
+*Verify:* unit tests against the fake issuer with split endpoints, of the
+warning (and its absence over https) and of the error messages.

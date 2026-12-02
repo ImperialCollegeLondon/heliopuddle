@@ -16,11 +16,14 @@ import re
 import threading
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-__all__ = ["REDACTED", "redact_text", "redact_url", "register_secret"]
+__all__ = ["REDACTED", "is_secret_key", "redact_text", "redact_url", "register_secret"]
 
 REDACTED = "***"
 
-_SECRET_QUERY_KEY = re.compile(r"sig|token|secret|key|password|passwd|credential", re.IGNORECASE)
+_SECRET_KEY = re.compile(
+    r"sig|token|secret|key|password|passwd|pwd|credential|sas|conn_str|connection_str",
+    re.IGNORECASE,
+)
 _USERINFO = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*://)(?P<user>[^\s/:@]*):[^\s/@]*@")
 
 #: Shorter values are not registered: hiding them would mangle ordinary text.
@@ -43,6 +46,14 @@ def register_secret(value: str) -> None:
         _secrets[value] = None
         while len(_secrets) > _MAX_SECRETS:
             del _secrets[next(iter(_secrets))]
+
+
+def is_secret_key(name: str) -> bool:
+    """Whether an option or query key looks like it names a credential.
+
+    For example ``password``, ``sas_token``, ``account_key``, ``connection_string``.
+    """
+    return _SECRET_KEY.search(name) is not None
 
 
 def _hide_secrets(text: str) -> str:
@@ -78,9 +89,9 @@ def redact_url(url: str) -> str:
     query = parts.query
     if query:
         pairs = parse_qsl(query, keep_blank_values=True)
-        if any(_SECRET_QUERY_KEY.search(key) and value for key, value in pairs):
+        if any(is_secret_key(key) and value for key, value in pairs):
             query = urlencode(
-                [(k, REDACTED if _SECRET_QUERY_KEY.search(k) and v else v) for k, v in pairs],
+                [(k, REDACTED if is_secret_key(k) and v else v) for k, v in pairs],
                 safe="*",
             )
     if netloc == parts.netloc and query == parts.query:

@@ -99,6 +99,26 @@ def test_missing_blocks_then_saved_work_without_restart(tmp_path: Path, clock: C
 
 
 @pytest.mark.req("STO-18")
+def test_numeric_looking_secrets_stay_text(clock: Clock) -> None:
+    from prefect.blocks.system import Secret
+
+    from heliopuddle.config import StorageLocationConfig
+
+    suffix = uuid.uuid4().hex[:8]
+    password, pin = f"pw-{suffix}", f"pin-{suffix}"
+    Secret(value="1.50").save(password)
+    Secret(value="012345").save(pin)
+    cfg = StorageLocationConfig.model_validate(
+        {
+            "name": "remote",
+            "url": f"sftp://u:{{{{ prefect.blocks.secret.{password} }}}}@host/data",
+            "storage_options": {"pin": f"{{{{ prefect.blocks.secret.{pin} }}}}"},
+        }
+    )
+    assert creds.resolve(cfg) == ("sftp://u:1.50@host/data", {"pin": "012345"})
+
+
+@pytest.mark.req("STO-18")
 @pytest.mark.slow
 def test_server_starts_with_a_missing_block_and_picks_it_up(
     run_hp: list[HpProcess], tmp_path: Path

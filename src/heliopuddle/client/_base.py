@@ -32,6 +32,8 @@ class ClientBase:
     user: str | None
     user_header: str
     busy_retries: int
+    max_busy_wait: float
+    _default_location: str | None
     _owns_http: bool
     _http: httpx.Client
     _auth: AuthSession
@@ -49,18 +51,26 @@ class ClientBase:
         accept: tuple[int, ...] = (),
         stream: bool = False,
         body_factory: Callable[[], Iterator[bytes]] | None = None,
+        retry_busy: bool = True,
         **kwargs: Any,
     ) -> httpx.Response:
         """Send a request; raise for error statuses other than those in ``accept``.
 
-        A ``409 busy`` is sent again up to :attr:`busy_retries` times (CLI-17).
+        A ``409 busy`` is sent again up to :attr:`busy_retries` times (CLI-17)
+        when ``retry_busy``: the request starts an operation, so a busy path
+        changed nothing. Requests made under a reservation the client holds
+        (content, renew, complete, abort) pass False: a busy answer there means
+        the reservation was taken over, and waiting would only block renewals.
         """
-        return call_with_busy_retries(
-            lambda: self._send_once(
+
+        def send() -> httpx.Response:
+            return self._send_once(
                 method, url, accept=accept, stream=stream, body_factory=body_factory, **kwargs
-            ),
-            self.busy_retries,
-        )
+            )
+
+        if not retry_busy:
+            return send()
+        return call_with_busy_retries(send, self.busy_retries, self.max_busy_wait)
 
     def _send_once(
         self,
@@ -239,14 +249,25 @@ class ClientBase:
         """
         project = self._project()
         if name is None:
-            info = ProjectRead.model_validate(self._request("GET", f"/projects/{project}").json())
-            if not info.storage_locations:
-                raise NotFoundError(404, f"project {self.project!r} has no storage location")
-            name = info.storage_locations[0]
+            name = self._default_storage_location()
         row = self._request(
             "GET", f"/projects/{project}/storage-locations/{quote(name, safe='')}"
         ).json()
         return StorageLocationDetail.model_validate(row)
+
+    def _default_storage_location(self) -> str:
+        """The project's first (active) storage location, the API's default; cached.
+
+        Raises:
+            NotFoundError: unknown project, or it has no active storage location.
+        """
+        if self._default_location is None:
+            response = self._request("GET", f"/projects/{self._project()}")
+            info = ProjectRead.model_validate(response.json())
+            if not info.storage_locations:
+                raise NotFoundError(404, f"project {self.project!r} has no storage location")
+            self._default_location = info.storage_locations[0]
+        return self._default_location
 
     def _transfer_location(self, name: str | None = None) -> StorageLocationDetail | None:
         """The storage location for direct access, or None to transfer through the API.

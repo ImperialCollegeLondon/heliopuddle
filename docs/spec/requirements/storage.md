@@ -159,13 +159,17 @@ auto` creating the root, and key and password authentication.
 storage location's `url` and every string of its `storage_options`:
 literal values, `${VAR}`/`${VAR:-default}` (resolved at load; an unset
 variable stops startup, as before), and `{{ prefect.blocks.secret.<name> }}`
-(a Prefect Secret block). A value that is only the placeholder takes the
+(a Prefect Secret block). A `${VAR}` value is literal text, never a
+placeholder, even when it holds `{{` or `}}`; in the YAML (and a block's
+basepath and settings) `{{{{` and `}}}}` are literal `{{` and `}}`. A value
+that is only the placeholder takes the
 secret's JSON value when it holds JSON (so a whole `storage_options` mapping
 can come from one block). Blocks are resolved lazily when a storage location
 is used and cached for 60s, so a block created after startup works without a
 restart. A missing block, or Prefect being unreachable, never stops startup:
 the storage location is `incomplete`, the startup root check skips it with a
-warning, runs that use it fail with a message naming the file, field and
+warning (any other root-check failure of a storage location that uses blocks
+is a warning too, since it is fixed in the Prefect UI), runs that use it fail with a message naming the file, field and
 block, API calls that need it return `409 storage_location_incomplete`, the
 storage-locations API returns `status: incomplete` and `problems`, and the UI
 storage pages show a warning. Resolved values are redacted like the URL
@@ -177,41 +181,46 @@ without a restart.
 
 **STO-19 (M7)** **Prefect RemoteFileSystem blocks.** `block: <name>` on a storage
 location loads a Prefect `RemoteFileSystem` block: `basepath` is the `url` and
-`settings` the `storage_options`. Inline `storage_options` are merged over the
-block's settings and placeholders are then expanded. `block` with `url` is a
+`settings` the `storage_options`. Placeholders in the block's values and in
+the inline `storage_options` are expanded (each once: a secret's own value is
+never expanded), then the inline options are merged over the block's settings. `block` with `url` is a
 config error. A missing block marks the storage location `incomplete`
 (STO-18). When the root a block (or a whole-URL Secret) resolves to changes,
 even after startup, the storage location is reset as for a changed `url`
 (SVC-12): copies pending re-check, generations bumped, index progress
-dropped. The comparison uses the credential-free root stored in
+dropped, and an adoption full index is submitted at once to re-check them
+(no restart needed). The comparison uses the credential-free root stored in
 `storage_location.resolved_root`.
 *Verify:* unit tests with a fake resolver (including a moved root resetting the
 copies); integration test with a real block.
 
 **STO-20 (M7)** **One rcd per rclone config, started locally.** Every
-interaction with an rclone storage location runs inside an rclone session:
-hold one slot of the Prefect global concurrency limit `rclone:<config>`
-(limit 1; `<config>` is the config block name or `file:<first 12 hex of the sha256 of the absolute path>`, since limit names cannot contain `/`) for every
-config it uses, start `rclone rcd` on this machine with a private temp config
-assembled from those configs, use it, stop it, save changed config back and
-release. So across all processes and nodes only one rcd uses a given config
-at a time, and different configs (normally different projects) run in
-parallel. The config comes from `storage_options.config_block` (a
-prefect-managedfiletransfer `RCloneConfigFileBlock` document: `remote_name`,
-`config_file_contents`) or `storage_options.config_file`; after every session,
-including failed ones, a config whose contents changed (a refreshed token) is
-saved back to its block or file. Sessions are re-entrant within a process.
-A process can run several sessions at once, each over exactly the configs
-its caller asked for (unrelated configs are never merged); only a caller
-whose configs overlap an open session lacking some of them waits for that
-session to close. Flow tasks hold a session per batch; API requests wait at
-most `HELIOPUDDLE_RCLONE_API_WAIT` (default `30s`), one deadline for every
-wait (another session, the lock and rcd start), and then return `503` with
-`Retry-After`; a request that gives up never stops a session other callers
-use. A missing config block marks the storage location `incomplete`.
-*Verify:* unit tests (session lifecycle, write-back on failure, re-entrancy,
-config assembly, duplicate remote names, parallel sessions, one deadline);
-integration test with two processes
+interaction with an rclone storage location runs inside the rclone session of
+its config: hold one slot of the Prefect global concurrency limit
+`rclone:<config>` (limit 1; `<config>` is the config block name or `file:<first 12 hex of the sha256 of the absolute path>`, since limit names cannot contain `/`),
+start `rclone rcd` on this machine with a private temp copy of the config,
+use it, stop it, save changed config back and release. So across all
+processes and nodes only one rcd uses a given config at a time, and
+different configs (normally different projects) run in parallel. The config
+comes from `storage_options.config_block` (a prefect-managedfiletransfer
+`RCloneConfigFileBlock` document: `remote_name`, `config_file_contents`) or
+`storage_options.config_file`. A config rclone changed (a refreshed token) is
+saved back to its block or file as soon as the change appears and again
+after every session, including failed ones, merging only the keys rclone
+changed into the source as it is then (a key also edited in the source
+meanwhile keeps the source's value). Sessions are shared within a process and
+re-entrant. A session whose rcd died closes and the next call starts a new
+one. A session gives up its slot after `HELIOPUDDLE_RCLONE_MAX_HOLD` (default
+`5m`): its calls in progress finish, and later calls wait for the slot again,
+so other nodes get a turn. Flow tasks wait without limit; API requests wait
+at most `HELIOPUDDLE_RCLONE_API_WAIT` (default `30s`) in all, one deadline for
+every wait of the request (another session, the lock and rcd start) until
+its response starts, and then return `503` with `Retry-After`; a request
+that gives up never stops a session other callers use. A missing config
+block marks the storage location `incomplete`.
+*Verify:* unit tests (session lifecycle, write-back on failure, prompt and
+merged write-back, re-entrancy, parallel sessions, a dead rcd, max hold, one
+deadline per request); integration test with two processes
 on one external Prefect: rcd lifetimes on one config never overlap, on two
 configs they can.
 
@@ -236,9 +245,15 @@ files found under the root as `<folder>/...`; the API reports `path_prefix`
 and `direct_access: false` (older clients would map paths wrongly). A changed
 prefix moves every copy, like a changed `url` (SVC-12), restarts the rules into
 that storage location from a full run, and stops an index started before it;
-copies left outside the new prefix read as not found.
+copies left outside the new prefix read as not found. Two storage locations
+of a project whose roots are the same place or nested in one store (same
+filesystem, host, account or endpoint) are refused when the config loads, with
+or without a prefix: their files would be one object under two names. A root
+resolved from a Prefect block is checked when used: a transfer whose source and
+destination are one physical object is refused, whatever the two storage
+locations' other options.
 *Verify:* unit tests of the mapping, listing and validation on local and
-memory storage; a rule copying `upload_mirror/**` into a prefixed local and a
+memory storage; the overlap refusal at load and at transfer; a rule copying `upload_mirror/**` into a prefixed local and a
 prefixed rclone (stand-in) storage location; index adoption; the 422; the
 config-sync reset; integration test with the real rclone binary over WebDAV.
 

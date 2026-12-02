@@ -25,6 +25,7 @@ from heliopuddle.server.services.upload.results import (
 from heliopuddle.server.services.upload.settle_new import _settle_new, _settle_staged_new
 from heliopuddle.server.services.upload.settle_overwrite import _settle_overwrite
 from heliopuddle.storage import StorageLocation
+from heliopuddle.storage.credentials import StorageLocationIncomplete
 
 logger = run_logger("heliopuddle.server.services.upload")
 
@@ -100,7 +101,7 @@ def repair_expired(copy_id: int, *, now: datetime | None = None) -> RepairResult
     logger.info("repairing expired copy %s (%s, %s)", copy_id, snap.state.value, snap.path)
     try:
         store = store_for(ctx, snap.project, snap.storage_location)
-    except LookupError as e:
+    except (LookupError, StorageLocationIncomplete) as e:
         logger.error("repair of copy %s: %s", copy_id, e)
         _abandon(ctx, snap)
         return RepairResult.INCOMPLETE

@@ -92,3 +92,14 @@ def test_size_verification_asks_for_no_hashes(tmp_path: Path) -> None:
     assert written.kind == "size"
     (stat,) = client.calls
     assert not stat["opt"].get("showHash")
+
+
+@pytest.mark.req("STO-05", "DEP-21")
+def test_every_hash_type_asked_for_is_known_to_the_oldest_accepted_rclone() -> None:
+    # rclone fails a whole operations/stat that names a hash type it does not
+    # know (crc32c before 1.76); the fake rejects them the same way.
+    from heliopuddle.storage.rclone.binary import MIN_RCLONE_VERSION
+    from tests.unit._fake_rclone import KNOWN_HASHES
+
+    assert MIN_RCLONE_VERSION >= (1, 76, 0)  # KNOWN_HASHES is rclone 1.76's list
+    assert set(verifying.HASH_PREFERENCE) <= KNOWN_HASHES

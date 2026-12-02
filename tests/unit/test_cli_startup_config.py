@@ -159,9 +159,11 @@ def test_startup_fails_fast_on_a_root_it_may_not_create(
     env: dict[str, str], fake: FakeRuntime, config_dir: Path, tmp_path: Path
 ) -> None:
     root = tmp_path / "absent"
+    ok = tmp_path / "ok"  # a sibling: nested roots are refused (STO-23)
+    ok.mkdir()
     _write_project(
         config_dir,
-        f"  - name: ok\n    url: {tmp_path.as_uri()}\n"
+        f"  - name: ok\n    url: {ok.as_uri()}\n"
         f"  - name: strict\n    url: {root.as_uri()}\n    create_root: false\n",
     )
 

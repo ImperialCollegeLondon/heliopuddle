@@ -22,6 +22,7 @@ from heliopuddle.server.services.upload.results import (
 from heliopuddle.server.services.upload.settle_new import _settle_new, _settle_staged_new
 from heliopuddle.server.services.upload.settle_overwrite import _finish_overwrite, _settle_overwrite
 from heliopuddle.storage import StorageLocation
+from heliopuddle.storage.credentials import StorageLocationIncomplete
 from heliopuddle.storage.location import backup_path, staging_path
 
 logger = run_logger("heliopuddle.server.services.upload")
@@ -36,9 +37,28 @@ def _abandon(ctx: AppContext, snap: CopySnapshot) -> None:
         logger.exception("could not release copy %s; it expires at its deadline", snap.copy_id)
 
 
-def _store(ctx: AppContext, snap: CopySnapshot) -> StorageLocation:
+def _hand_back(ctx: AppContext, snap: CopySnapshot, token: str) -> None:
+    """Give a claimed upload back to its client so it can retry (else let repair take it)."""
+    try:
+        with ctx.write_session() as session:
+            uploads.unclaim(session, snap, token, ctx.settings.op_lease)
+    except Exception:
+        logger.info("%s: could not hand the upload back", snap.path)
+        _abandon(ctx, snap)
+
+
+def _store(ctx: AppContext, snap: CopySnapshot, token: str) -> StorageLocation:
+    """Open the claimed copy's store, releasing the claim if it cannot be opened.
+
+    An incomplete storage location (STO-18) hands the upload back to its
+    client, whose token stays current, so the same call works once the
+    block exists; a storage location missing from config is left for repair.
+    """
     try:
         return store_for(ctx, snap.project, snap.storage_location)
+    except StorageLocationIncomplete:
+        _hand_back(ctx, snap, token)
+        raise
     except LookupError:
         _abandon(ctx, snap)
         raise
@@ -63,6 +83,8 @@ def complete_upload(token: str, user: str | None = None) -> CompleteResult:
         TokenNotCurrent: the token is unknown, finished or was taken over.
         PublishFailed: the overwrite did not publish (the original is kept).
         LookupError: the storage location is not in the loaded config.
+        StorageLocationIncomplete: a Prefect block it needs is missing; the
+            upload is handed back, so complete can be retried (STO-18).
     """
     ctx = get_context()
     try:
@@ -75,17 +97,12 @@ def complete_upload(token: str, user: str | None = None) -> CompleteResult:
             raise
         # A repair adopted exactly what this client wrote: the upload succeeded.
         return CompleteResult(file_id, FileState.AVAILABLE)
-    store = _store(ctx, snap)
+    store = _store(ctx, snap, token)
     if snap.state == FileState.OVERWRITING or snap.staged:
         return publish_overwrite(ctx, store, snap, token, user)
     settled = _complete_new(ctx, store, snap)
     if settled == _Settled.UNOBSERVED:
-        try:
-            with ctx.write_session() as session:
-                uploads.unclaim(session, snap, token, ctx.settings.op_lease)
-        except Exception:
-            logger.info("completing %s: could not hand the upload back", snap.path)
-            _abandon(ctx, snap)
+        _hand_back(ctx, snap, token)
         raise ObjectUnobservable(snap.file_id, snap.path)
     if settled == _Settled.INCOMPLETE:
         _abandon(ctx, snap)
@@ -245,11 +262,13 @@ def abort_upload(token: str) -> RepairResult:
 
     Raises:
         TokenNotCurrent: the token is unknown, finished or was taken over.
+        StorageLocationIncomplete: a Prefect block it needs is missing; the
+            upload is handed back, so abort can be retried (STO-18).
     """
     ctx = get_context()
     with ctx.write_session() as session:
         snap = uploads.claim(session, token, ctx.settings.op_lease)
-    store = _store(ctx, snap)
+    store = _store(ctx, snap, token)
     if snap.state == FileState.OVERWRITING:
         _rm_quietly(store, staging_path(snap.path, token))
         outcome = _settle_overwrite(

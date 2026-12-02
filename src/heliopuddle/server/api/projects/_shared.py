@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from heliopuddle.config import ProjectConfig, StorageLocationConfig
+from heliopuddle.server.api.problems import public_problem
 from heliopuddle.server.schemas import ProjectRead
 from heliopuddle.storage.backends import server_only
 from heliopuddle.storage.credentials import StorageLocationIncomplete, location_problems, resolve
@@ -22,14 +23,15 @@ def index_times(progress: IndexProgress | None) -> dict[str, datetime | None]:
     }
 
 
-def _direct_access(url: str, cfg: StorageLocationConfig | None) -> bool:
+def _direct_access(url: str, cfg: StorageLocationConfig | None, path_prefix: str = "") -> bool:
     """Whether clients may open the storage location themselves (not server-only, STO-05).
 
     Decided by the resolved URL, so a block resolving to a server-only backend
-    is covered; while it cannot be resolved the answer is False. Only the
-    flag is returned, never the resolved credentials.
+    is covered; while it cannot be resolved the answer is False. Never for a
+    storage location with a ``path_prefix`` (STO-23). Only the flag is
+    returned, never the resolved credentials.
     """
-    if cfg is not None and cfg.path_prefix:
+    if path_prefix:
         # A client released before path_prefix (STO-23) would put files at
         # <root>/<project path>; only the server maps them.
         return False
@@ -48,13 +50,19 @@ def storage_location_read(
     cfg: StorageLocationConfig | None,
     *,
     include_url: bool = True,
+    full_paths: bool = True,
 ) -> dict[str, Any]:
     """The fields of a storage location's API record (``url`` blank unless ``include_url``).
 
     ``status`` and ``problems`` say whether its Prefect blocks resolve (STO-18);
-    an inactive storage location (no ``cfg``) is ``ok``.
+    an inactive storage location (no ``cfg``) is ``ok``. Without
+    ``full_paths`` the problems name files without their server paths.
     """
     problems = location_problems(cfg) if cfg else []
+    # An inactive storage location has no config: report what the DB recorded.
+    path_prefix = cfg.path_prefix if cfg else row.path_prefix
+    if not full_paths:
+        problems = [public_problem(p) for p in problems]
     return {
         "name": row.name,
         "url": row.url if include_url else "",
@@ -62,9 +70,9 @@ def storage_location_read(
         "active": row.active,
         "create_root": cfg.create_root if cfg else "auto",
         "quota": cfg.quota if cfg else None,
-        "path_prefix": cfg.path_prefix if cfg else "",
+        "path_prefix": path_prefix,
         "status": "incomplete" if problems else "ok",
-        "direct_access": _direct_access(row.url, cfg),
+        "direct_access": _direct_access(row.url, cfg, path_prefix),
         "problems": problems,
         **index_times(progress),
     }

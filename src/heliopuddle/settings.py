@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -19,6 +20,25 @@ MIN_PASSWORD_LENGTH = 12
 
 MIN_SECRET_KEY_LENGTH = 32
 """Minimum length of ``HELIOPUDDLE_AUTH_SECRET_KEY`` (HS256 wants at least 32 bytes; AUTH-06)."""
+
+_ANY_SITE = re.compile(r"^([a-z][a-z0-9+.-]*:(//\*(:(\*|\d+))?/?)?|\*)$", re.IGNORECASE)
+"""A frame-ancestors source that lets any site frame hp: ``*``, ``https:``, ``https://*``."""
+
+
+def _frame_source(source: str) -> str | None:
+    """A frame-ancestors source with its keyword in lower case; None if it is refused.
+
+    Refused: other directives (``;``), commas, unquoted ``self`` or ``none``,
+    and sources that match any site (AUTH-19).
+    """
+    if any(c in source for c in ";,") or source.lower() in ("none", "self"):
+        return None
+    if _ANY_SITE.match(source):
+        return None
+    if source.startswith("'"):
+        return source.lower()  # keywords such as 'self' are case-insensitive
+    return source
+
 
 USERNAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._@+-]*$"
 """Local usernames: ASCII letters, digits and ``. _ @ + -``, starting with a letter or digit.
@@ -173,6 +193,12 @@ class Settings(BaseSettings):
         description="How long an rclone session (and its rcd and config lock) stays "
         "open after its last use (STO-20)",
     )
+    rclone_max_hold: Duration = Field(
+        default=timedelta(minutes=5),
+        description="How long one rclone session may keep its config lock while calls keep "
+        "arriving; then it finishes its calls and the next ones wait for the lock again, "
+        "so other nodes get a turn (STO-20)",
+    )
 
     @field_validator("admin_password")
     @classmethod
@@ -195,17 +221,17 @@ class Settings(BaseSettings):
     @field_validator("frame_ancestors")
     @classmethod
     def _one_frame_ancestors_directive(cls, value: str) -> str:
-        sources = value.strip(" ").split(" ")
+        sources = [_frame_source(s) for s in value.strip(" ").split(" ") if s]
         if (
-            not value.strip(" ")
-            or not value.isprintable()
-            or any(c in value for c in ";,")
-            or any(s.lower() in ("none", "self") for s in sources)
-            or ("'none'" in sources and len([s for s in sources if s]) > 1)
+            not sources
+            or not (value.isascii() and value.isprintable())
+            or not all(sources)
+            or ("'none'" in sources and len(sources) > 1)
         ):
             raise ValueError(
                 "must be 'none' or one or more frame-ancestors sources separated by spaces, "
-                "such as 'self' (with the quotes) or https://portal.example.org"
+                "such as 'self' (with the quotes) or https://portal.example.org, in ASCII; "
+                "* and scheme-only sources such as https: (any site) are refused"
             )
         return " ".join(s for s in sources if s)
 

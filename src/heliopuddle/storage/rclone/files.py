@@ -8,10 +8,14 @@ computing its md5; nothing reaches the remote until the commit
 aborted write (``discard``) only deletes the spool: a failed source never
 reaches the remote, and ``close()`` after an abort cannot commit.
 
-Neither holds a session between calls: each range read and the commit run in
-their own :meth:`SessionManager.use`, so streaming a large source does not
-hold the config lock, and a copy between two rclone configs in one thread
-does not deadlock.
+Neither pins a session: each range read and the commit run in their own
+:meth:`SessionManager.use`. The session, and with it the cluster-wide config
+lock, stays open while calls keep arriving within ``idle`` seconds of each
+other, for at most ``max_hold`` seconds; so a long read keeps the lock while
+it streams, and a reader whose client pauses longer than ``idle`` (or that
+outlives ``max_hold``) starts a new session at its next read and waits for
+the lock again. A copy between two rclone configs in one thread uses one
+session per config and never waits for itself.
 """
 
 from __future__ import annotations
@@ -53,7 +57,9 @@ class RcloneWriteFile(AbstractBufferedFile):
 
     def __init__(self, fs: RcloneFileSystem, path: str, mode: str = "wb", **kwargs: Any) -> None:
         super().__init__(fs, path, mode, **kwargs)
-        self._dir = Path(tempfile.mkdtemp(prefix="hp-rclone-spool-", dir=manager.tmp_dir))
+        self._dir = Path(
+            tempfile.mkdtemp(prefix="hp-rclone-spool-", dir=manager.spool_dir or manager.tmp_dir)
+        )
         os.chmod(self._dir, 0o700)
         self.spool = self._dir / "spool"
         self._out = self.spool.open("xb")

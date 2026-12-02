@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import contextlib
 import email.utils
-import math
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 
+from heliopuddle.client._retry import clamp_retry_after
 from heliopuddle.client.errors import (
     AuthenticationError,
     BusyError,
@@ -25,17 +25,19 @@ CLOCK_SKEW_TOLERANCE = 2.0
 
 
 def retry_after(value: str) -> float | None:
-    """Parse a ``Retry-After`` header: delay seconds or an HTTP date; None if unusable."""
+    """Parse a ``Retry-After`` header: delay seconds or an HTTP date; None if unusable.
+
+    The result is clamped to 0 .. :data:`~heliopuddle.client._retry.MAX_RETRY_AFTER`.
+    """
     try:
-        delay = float(value)
-        return max(0.0, delay) if math.isfinite(delay) else None
+        return clamp_retry_after(float(value))
     except ValueError:
         pass
     try:
         when = email.utils.parsedate_to_datetime(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
-    return max(0.0, (aware(when) - datetime.now(UTC)).total_seconds())
+    return clamp_retry_after((aware(when) - datetime.now(UTC)).total_seconds())
 
 
 def api_error(response: httpx.Response) -> HelioPuddleError:

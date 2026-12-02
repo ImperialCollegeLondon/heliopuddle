@@ -186,7 +186,8 @@ is an in-memory drop-in for the client's file methods (`register_file`,
 `list_files`, `latest`, `remove_file`, `update_metadata`, `set_content_date`, `accept_file`,
 `list_storage_locations`, `health`, `close`, and from M7 `sync_file` and
 `sync_removed`, the same code as the client's, CLI-18) with the same signatures, records and errors as the real
-client and API. It needs only the core install. With a `store` directory it
+client and API (e.g. `ConflictError` for an overwrite of a copy that is not
+`available`). It needs only the core install. With a `store` directory it
 verifies registrations against it, writes uploads to it and deletes removed
 objects from it, and records each copy's last observation (size, mtime, hash)
 as the server does: registering the same hash again re-verifies a copy that
@@ -203,8 +204,10 @@ a different version for a live path); without an override a file is
 unversioned. Simplifications: one project, every path is its own series
 (latest when it has an `available` copy), verification is immediate, only the first storage
 location has a store (copies elsewhere are trusted), nothing is busy unless
-injected. From M7 it takes `busy_retries` like the client (CLI-17): an
-injected busy path is tried again, waiting its `retry_after`.
+injected. From M7 it takes `busy_retries` and `max_busy_wait` like the
+client (CLI-17): an injected busy path, or a `BusyError` queued with
+`inject_error()`, is tried again; the fake never sleeps, it appends each wait
+to `busy_waits` instead.
 *Verify:* contract scenarios run against the fake and against the real
 client with the in-process API (unit) and with real `server start` processes
 on SQLite and Postgres (integration); a test compares every shared method's
@@ -254,46 +257,91 @@ in the path, or none. An unknown or deleted file, or another project's id,
 raises `NotFoundError`.
 *Verify:* unit tests against the in-process API.
 
-**CLI-17 (M7)** **Busy retries.** `HelioPuddleClient(..., busy_retries=0)`
-sends a call again when the API answers `409` with `Retry-After` (the path is
-owned by another operation and nothing was changed, so the same request is
-safe to repeat), waiting the `Retry-After` each time (1 s when it is not
-usable), at most `busy_retries` times; then `BusyError` is raised as before
-(CLI-08). The default 0 keeps raising at once. Other errors are never retried
-this way. A negative value raises `ValueError`.
+**CLI-17 (M7)** **Busy retries.** `HelioPuddleClient(..., busy_retries=0,
+max_busy_wait=60)` sends a call again when the API answers `409` with
+`Retry-After` (the path is owned by another operation and nothing was
+changed, so the same request is safe to repeat), waiting the `Retry-After`
+each time (1 s when it is not usable), at most `busy_retries` times; then
+`BusyError` is raised as before (CLI-08). A wait longer than `max_busy_wait`
+seconds is not taken: the server's `Retry-After` runs up to the owner's
+deadline (the operation lease, 1 h by default), so `BusyError` is raised at
+once. A parsed `Retry-After` is clamped to 0 .. one week, so a huge value never
+overflows a wait. The default `busy_retries=0` keeps raising at once. Other
+errors are never retried this way. Only requests that start an operation
+are retried (reserve, register, remove, accept, metadata, content date and
+the reads); requests made under an upload reservation the client holds
+(`PUT /uploads/{token}/content`, renew, complete, abort) are not: a busy answer
+there means the reservation was taken over, so the upload fails and is
+aborted at once. A negative `busy_retries` raises
+`ValueError` and a non-integer one (also a `bool`) `TypeError`; a negative,
+infinite or NaN `max_busy_wait` raises `ValueError` and a non-number
+`TypeError`.
 *Verify:* tests against a mock transport at the client's dependency floors
 (retry then success with the waits taken from `Retry-After`, exhaustion,
-default, other errors not retried, negative value refused) and the fake with
-injected busy paths.
+default, other errors not retried, a wait over `max_busy_wait` raised at once,
+huge `Retry-After` values, invalid values refused, no retry of content,
+complete or renew under a held reservation) and the fake with injected
+busy paths and injected `BusyError`s.
 
 **CLI-18 (M7)** **Keeping a path in step with a local file.**
 `sync_file(local_path, path, storage_location=None, metadata=None, *,
 in_place=False, content_date=None, current=<look up>, dry_run=False) ->
 SyncResult` makes the live file at `path` hold `local_path`'s content. It
-hashes the local file once (md5 and size, `file_digest(path)`, also exported)
-and compares it with the live record (`current` when the caller already has it,
-e.g. from `find_all`, or None for none; otherwise looked up):
+hashes the local file once (md5 and size, `file_digest(path)`, also exported;
+an upload reuses that digest) and compares it with the live record (`current`
+when the caller already has it, e.g. from `find_all`, or None for none;
+otherwise looked up) and its copy in the storage location (`storage_location`,
+else the project's first, the API's default, matched by name):
 
 - no live file: `register_file` when `in_place` (the content is already at
   `path` in the storage location, e.g. a store the caller shares with hp),
   else `add_file`; a `ConflictError` (another writer added different content
-  meanwhile) continues as a replace;
-- a different hash: with `in_place` and a copy already `unknown` (hp found the
-  change), `accept_file`, kept if the accepted hash is the local one;
-  otherwise `add_file(..., overwrite=True)`;
-- the same hash: only the metadata and the content date change.
+  meanwhile) continues as a replace of that writer's record (`updated`), and
+  identical content another writer added meanwhile is `unchanged` (or
+  `metadata`). A `current` that is already deleted counts as no live file;
+- the same hash and an `available` copy: only the metadata and the content
+  date change;
+- the same hash but a copy that is not `available` (`unknown`, `missing`,
+  `pending`, `deleted`) or absent: the content is put there again,
+  `register_file` when `in_place` (hp re-verifies the object), else
+  `add_file` (the server reserves that copy again);
+- a different hash and an `available` copy (or one an operation owns: the
+  call is busy or repaired first): `add_file(..., overwrite=True)`;
+- a different hash and an `unknown` copy: `accept_file` (the copy as the store
+  holds it, which is how an `in_place` change hp has seen is taken), kept if
+  the accepted hash is the local one, else overwritten as above;
+- a different hash and a copy that can be neither overwritten nor accepted
+  (`missing`, `deleted`, absent, or `unknown` with its object gone, `409` on
+  accept): the file is removed and added again, unless it has a live copy in
+  another storage location, which the remove would delete too; then
+  `SyncError` (also in a dry run). An overwrite the server refuses is a
+  `SyncError` too.
 
-The record must then have the local hash and an `available` copy (in
-`storage_location`, else its first copy), or `SyncError` is raised with the
-record; `metadata`, when given, replaces the record's metadata, and
-`content_date`, when given, is set. `sync_removed(path, *, current=<look up>,
+The record must then have the local hash and an `available` copy in the
+storage location, or `SyncError` is raised with the record; `metadata`, when
+given, replaces the record's metadata, and `content_date`, when given, is set.
+`metadata` is sent and compared in the form the server keeps on a replace
+(top-level `None` values dropped, JSON types: a tuple is a list), so a second
+sync with the same metadata changes nothing.
+`sync_removed(path, *, current=<look up>,
 dry_run=False) -> SyncResult` removes a live file at `path`; nothing live is
 `unchanged`, and a file still live after the delete (failed store delete, or
-changed content kept as `unknown`) raises `SyncError`. `SyncResult` holds the
+changed content kept as `unknown`) raises `SyncError`. A stale `current`
+(already deleted, or removed by another writer meanwhile, `404`) makes it look
+the path up again, so a file another writer has since added there is removed. `SyncResult` holds the
 `action` (`SyncAction`: `added`, `updated`, `metadata`, `removed`,
 `unchanged`) and the record. A dry run makes no change and returns the action
-it would take. Both methods use only the client's public file methods, so the
-fake has the same code (CLI-14), and busy paths follow CLI-17.
+it would take. Both methods use the client's public file methods plus three
+internal hooks the fake implements too (an upload with a known digest, a
+register that tells whether it created the file, the default storage
+location's name), so the fake has the same code (CLI-14), and busy paths
+follow CLI-17.
 *Verify:* contract scenarios run against the fake and the real client with the
-in-process API (unit) and real `server start` processes (integration); a
-test of `file_digest`.
+in-process API (unit) and real `server start` processes (integration),
+including same-hash copies that are not `available`, different-hash `unknown`
+copies (object present or gone), a copy in another storage location, the
+`ConflictError` race, identical content added meanwhile, stale `current`
+records, metadata with `None` values and tuples, and a busy path; unit tests on the fake and the
+in-process API with a `missing` copy; mock-transport tests at the dependency
+floors that the local file is hashed once and the default storage location is
+matched by name; a test of `file_digest`.

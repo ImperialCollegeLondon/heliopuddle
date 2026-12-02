@@ -247,7 +247,8 @@ def _index(
                 loc.storage_location_id,
                 mode,
                 watermark,
-                expected_url=loc.config.identity,
+                expected_identity=loc.config.identity,
+                expected_root=loc.resolved_root,
             )
         if mode == "full":
             # A finished full chain may have added many rows: let SQLite plan with them.

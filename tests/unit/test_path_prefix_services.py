@@ -138,6 +138,18 @@ def test_a_one_off_rule_to_everything_only_moves_covered_files(ctx: AppContext) 
     assert set(_copies(ctx, "mirror")) == {"upload_mirror/x.csv"}
 
 
+def test_a_rule_ignores_a_folder_that_differs_only_in_case(ctx: AppContext) -> None:
+    # SQLite's LIKE ignores case: UPLOAD_MIRROR/ must still not be selected.
+    _add(ctx, "primary", "UPLOAD_MIRROR/x.csv", b"other folder")
+    _add(ctx, "primary", "upload_mirror/y.csv", b"in")
+    spec = RuleSpec.model_validate(
+        {"action": "copy", "source": "primary", "destination": "mirror", "match": {"paths": ["**"]}}
+    )
+    assert rule_service.run_rule_once.fn("demo", spec).outcomes == {"copied": 1}
+    assert _copies(ctx, "mirror") == {"upload_mirror/y.csv": FileState.AVAILABLE}
+    assert rule_service.run_rule_once.fn("demo", spec).outcomes == {"unchanged": 1}
+
+
 def test_index_adopts_files_under_the_project_folder(ctx: AppContext, mirror: Path) -> None:
     (mirror / "sub").mkdir()
     found = mirror / "sub" / "found.csv"
@@ -187,21 +199,38 @@ def test_api_reports_the_prefix(api: TestClient) -> None:
     assert rows["primary"]["path_prefix"] == ""
 
 
-def test_client_direct_access_maps_project_paths(api: TestClient, mirror: Path) -> None:
-    from heliopuddle.client._base import ClientBase
-    from heliopuddle.server.schemas import StorageLocationDetail
+def test_an_inactive_location_reports_its_stored_prefix(
+    ctx: AppContext, config_dir: Path, mirror: Path
+) -> None:
+    yaml = (config_dir / "demo.yaml").read_text()
+    yaml = yaml.split("  - name: mirror")[0] + "rules: []\n"  # mirror removed from config
+    (config_dir / "demo.yaml").write_text(yaml)
+    moved = AppContext.from_settings(ctx.settings)
+    try:
+        moved.sync_config()
+        with TestClient(create_api(moved)) as client:
+            rows = {r["name"]: r for r in client.get("/projects/demo/storage-locations").json()}
+            detail = client.get("/projects/demo/storage-locations/mirror").json()
+    finally:
+        moved.dispose()
+    for row in (rows["mirror"], detail):
+        assert row["active"] is False
+        assert row["path_prefix"] == "upload_mirror"
+        assert row["direct_access"] is False
 
-    detail = StorageLocationDetail.model_validate(
-        api.get("/projects/demo/storage-locations/mirror").json()
-    )
-    from heliopuddle.storage import StorageLocation
 
-    store = StorageLocation(
-        detail.url, detail.storage_options, detail.create_root, detail.path_prefix
-    )
-    store.write("upload_mirror/c.csv", io.BytesIO(b"client"))
-    assert (mirror / "c.csv").read_bytes() == b"client"
-    assert ClientBase  # the client passes path_prefix in _content and _uploads the same way
+def test_the_client_adds_and_reads_through_the_server(
+    api: TestClient, mirror: Path, tmp_path: Path
+) -> None:
+    from heliopuddle.client import HelioPuddleClient
+
+    local = tmp_path / "c.csv"
+    local.write_bytes(b"client")
+    with HelioPuddleClient("http://testserver", "demo", user="alice", http_client=api) as hp:
+        hp.add_file(local, "upload_mirror/c.csv", storage_location="mirror")
+        assert (mirror / "c.csv").read_bytes() == b"client"
+        with hp.open("upload_mirror/c.csv") as stream:
+            assert stream.read() == b"client"
 
 
 class TestRcloneMirror:
@@ -284,6 +313,46 @@ def test_a_prefix_change_restarts_rules_into_the_location(
         moved.dispose()
 
 
+def test_a_url_and_prefix_change_together_also_restarts_rules(
+    ctx: AppContext, config_dir: Path, mirror: Path, tmp_path: Path
+) -> None:
+    from datetime import UTC, datetime
+
+    from heliopuddle.server.database.orm import RuleState
+
+    _add(ctx, "mirror", "upload_mirror/x.csv", b"data")
+    with ctx.write_session() as session:
+        project = models.get_project(session, "demo")
+        assert project is not None
+        session.add(
+            RuleState(
+                project_id=project.id,
+                rule_name="to-mirror",
+                watermark_at=datetime(2026, 1, 1, tzinfo=UTC),
+                watermark_id=7,
+            )
+        )
+    moved_root = tmp_path / "mirror2"
+    moved_root.mkdir()
+    yaml = (
+        (config_dir / "demo.yaml")
+        .read_text()
+        .replace(f"file://{mirror}\n", f"file://{moved_root}\n")
+    )
+    (config_dir / "demo.yaml").write_text(yaml)
+    moved = _reconfigure(ctx, config_dir, "upload")
+    try:
+        assert _copies(moved, "mirror") == {"upload_mirror/x.csv": FileState.PENDING}
+        with moved.sessionmaker() as session:
+            row = models.get_storage_location(session, "demo", "mirror")
+            assert row is not None and row.url == f"file://{moved_root}"
+            assert row.path_prefix == "upload"
+            state = session.get(RuleState, (project.id, "to-mirror"))
+            assert state is not None and state.watermark_at is None and state.watermark_id is None
+    finally:
+        moved.dispose()
+
+
 def test_copies_left_outside_a_new_prefix_are_removed_by_the_index(
     ctx: AppContext, config_dir: Path, mirror: Path
 ) -> None:
@@ -309,9 +378,25 @@ def test_a_running_index_stops_when_the_prefix_changed(ctx: AppContext) -> None:
     with ctx.write_session() as session:
         row = models.get_storage_location(session, "demo", "mirror")
         assert row is not None
-        _check_progress_storage(session, row.id, cfg.identity)  # unchanged: fine
+        _check_progress_storage(session, row.id, cfg.identity, row.resolved_root)  # unchanged: fine
         row.path_prefix = "other"
         session.flush()
         with pytest.raises(RuntimeError, match="changed while indexing"):
-            _check_progress_storage(session, row.id, cfg.identity)
+            _check_progress_storage(session, row.id, cfg.identity, row.resolved_root)
         session.rollback()
+
+
+def test_a_rule_without_a_prefix_keeps_its_spec_hash() -> None:
+    from hashlib import sha256
+
+    from heliopuddle.server.services.rule_checkpoint import rule_spec_hash
+    from heliopuddle.server.services.rule_types import _Rule
+
+    spec = RuleSpec.model_validate(
+        {"action": "copy", "source": "primary", "destination": "mirror", "match": {"paths": ["**"]}}
+    )
+    plain = _Rule("demo", 1, 1, spec, "r")
+    # The hash saved before path_prefix existed: an upgrade keeps continuations.
+    assert rule_spec_hash(plain) == sha256(spec.model_dump_json().encode()).hexdigest()
+    prefixed = _Rule("demo", 1, 1, spec, "r", within="upload_mirror")
+    assert rule_spec_hash(prefixed) != rule_spec_hash(plain)
