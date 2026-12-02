@@ -79,8 +79,9 @@ A storage location's credentials can come from four places; they can be mixed.
    supplies a whole mapping.
 4. **Prefect RemoteFileSystem block.** `block: <name>` (instead of `url`)
    loads a `RemoteFileSystem` block: `basepath` becomes the `url` and
-   `settings` the `storage_options`; inline `storage_options` are merged over
-   them, then placeholders are expanded. Prefect stores `settings` as plain
+   `settings` the `storage_options`; placeholders in the block's values and
+   in the inline `storage_options` are expanded, then the inline options are
+   merged over the settings. Prefect stores `settings` as plain
    text, so keep secrets in Secret blocks and reference them from the
    settings with placeholders.
 
@@ -89,40 +90,90 @@ resolved lazily, when a storage location is used, by
 `storage/credentials.py` (`resolve` gives the URL and options;
 `open_location` builds the `StorageLocation`; `location_problems` lists the
 problems and never raises), with a 60s cache per block (missing and failed
-lookups are cached too), so a block created or changed after startup is picked
+lookups are cached too; the 60s count from the end of the lookup, which can
+take a minute while Prefect retries; threads that want the same block at the
+same time wait for one lookup; each caller gets its own copy of a cached
+value), so a block created or changed after startup is picked
 up without a restart. The Prefect lookups are a resolver the server registers
 (`set_block_resolver`; `server/services/blocks.py`, installed after Prefect is
 up and by flow-run processes); without one (unit tests, client) placeholders
 are unresolvable. Other modules add problems for a resolved storage location
 with `register_problem_check` (rclone uses it).
 
-A whole-value placeholder takes the secret's value as JSON only when it is a
-JSON object or array, so a password such as `12345` stays a string; every
-string inside such a value is registered for redaction on its own. A
+The resolver returns a Secret's value exactly as stored
+(`value.get_secret_value()`, not Prefect's `Secret.get()`, which parses a
+string as JSON and so turns a password `1.50` into the number `1.5`). A
+whole-value placeholder takes a string secret as JSON only when it is a JSON
+object or array, so a password such as `12345` stays a string; every string
+inside such a value is registered for redaction on its own, and so is a Secret
+that is a number as a whole (its text). Numbers and booleans inside a JSON
+value are settings and are not registered (hiding `false` or `30` everywhere
+would mangle messages). A
 malformed placeholder is reported by field and expected syntax only, never by
-value, because `${VAR}` has already been expanded into it. A
+value, which may hold an inline secret.
+
+Text from `${VAR}` is literal. The loader expands `${VAR}` before the
+placeholder syntax check runs, so it escapes the value
+(`placeholders.escape_literal`: `{{` becomes `{{{{`, `}}` becomes `}}}}`);
+the check and the resolver (`placeholders.substitute`, one left-to-right pass
+over escapes and placeholders) read a doubled pair as a literal pair. So a
+password `abc}}def` neither fails the check nor is resolved, and
+`sftp://${USER}:{{ prefect.blocks.secret.pw }}@host` still resolves its
+placeholder. The same escapes work in the YAML and in a RemoteFileSystem
+block's `basepath` and `settings`; other stray braces from a block are kept as
+they are. `display_url` shows escapes as the braces they stand for, so a URL
+without placeholders is stored in the DB exactly as it resolves. A
 storage location configured with `block:` shows as `prefect-block:<name>` in
 logs, messages and the DB `storage_location.url` column; a `url` with
 placeholders is stored unresolved. Inline options are merged over the block's
-settings key by key (nested mappings merge recursively).
+settings key by key (nested mappings merge recursively). Each source (the
+`url`, the inline options, the block's `basepath` and `settings`) is expanded
+exactly once, so a placeholder inside a Secret's value is literal text; a
+string naming several missing blocks reports every one of them. Secrets are
+substituted into a URL verbatim, so one holding `/`, `?`, `#`, `@` or `[` can
+break it; a URL that resolves from blocks but cannot be parsed (`urlsplit`
+and its port) makes the storage location incomplete with a message, which
+quotes neither the URL nor the error, saying to move the credential into
+`storage_options` or percent-encode it.
 
 Because that configured `url` does not change when a block's base path (or a
 whole-URL Secret) does, a moved root is detected on open instead:
-`stores.note_resolved_root` (called by `store_for` and the index's
-`resolve_location`) compares the credential-free resolved root
-(`credentials.root_identity`: scheme, host, port and path) with
-`storage_location.resolved_root`. The first one is recorded; a different one
+`stores.note_root` (called by `store_for` with the root of the store it
+opened, and by the index's `resolve_location`) compares the credential-free
+resolved root (`credentials.root_identity`: scheme, host, port and path; it
+never raises, and gives `unparseable:<scheme>` for a URL that cannot be
+parsed) with `storage_location.resolved_root`, read under the row lock the
+reset takes, so processes that see the same move reset once. The first one is
+recorded; a different one
 resets the storage location exactly as a changed `url` does
 (`models.storage_location_moved`: copies pending re-check, generations
-bumped, index progress dropped). A per-process cache skips the database while
+bumped, index progress dropped) and then, outside that transaction, submits
+an adoption `index_full` run of it at once (`deploy_adopt.submit_adoption_run`,
+with the adoption idempotency key, so processes that see the same move create
+one run), since the copies would otherwise stay pending until the next start.
+A failed submission is logged; the next start adopts it. A per-process cache skips the database while
 the root is unchanged, and nothing is recorded while the blocks cannot be
-resolved.
+resolved. A changed configured `url` (reset by `sync_config`) clears
+`resolved_root`, so the first open afterwards records the new root instead of
+resetting a second time.
 
 **A missing block never stops startup**, because the user needs the server
 running to create it. The storage location is **incomplete** instead:
 
 - the startup root check skips it with a warning naming the file, field and
   block (storage locations that use blocks are checked once Prefect is up);
+  any other failure of a storage location that uses blocks (a `ValueError`
+  for an unknown protocol, a `TypeError` for a bad setting, a missing root
+  with `create_root: false`, an unreachable host) is a warning too, since the
+  fix is in the Prefect UI, which needs the server running. A block-resolved
+  URL whose protocol no installed fsspec filesystem has
+  (`fsspec.get_filesystem_class`) is also a problem, so it shows on the
+  storage pages; the others show when the storage location is used.
+  Storage locations without blocks still fail fast. rclone storage
+  locations are checked in the same pass inside
+  `rclone.wait_limit(HELIOPUDDLE_RCLONE_API_WAIT)`, so another node holding
+  the config lock cannot block startup; a busy lock or failing remote is a
+  warning, a missing root without blocks still a startup error;
 - a run that uses it fails with the same message; other storage locations
   keep working;
 - an API call that needs it returns `409` with
@@ -133,12 +184,20 @@ running to create it. The storage location is **incomplete** instead:
   `problems: [str]`, and the UI's storage pages show a warning with the
   problems and a link to the Prefect blocks page.
 
+Problems in API answers (both of the above) name absolute server paths (the
+project file, an rclone `config_file`) by file name only, except for
+`hp-admin` (`server/api/problems.py`); the server log keeps the full text.
+Block names are shown, since the user needs them to create the block.
+
 A missing rclone config block, a Prefect server that cannot be reached and an
 rclone binary that cannot be found or downloaded make a storage location
 incomplete in the same way.
 
 Resolved values are treated like `${VAR}` values: redacted in logs and errors
-(STO-16; resolved Secret values are registered with `storage/redact.py`) and
+(STO-16; resolved Secret values are registered with `storage/redact.py`, and
+so are a RemoteFileSystem block's `basepath` password and every value under a
+setting whose key looks secret, `redact.is_secret_key`: `password`, `*key*`,
+`*token*`, `*secret*`, `sas`, `connection_string`, ...) and
 returned only to `hp-client-storage-read-write` (`GET
 /storage-locations/{name}` returns the resolved `url` and `storage_options`,
 or the configured ones while incomplete).
@@ -174,52 +233,91 @@ refresh token, whereas an OAuth refresh token "can be used ... only once".
 
 ### Sessions: one rcd per config, started locally
 
-Every rclone call runs in an **rclone session**
+Every rclone call runs in the **rclone session** of its config
 (`heliopuddle/storage/rclone/session.py`):
 
 1. take one slot of the Prefect global concurrency limit `rclone:<config>`
    (limit 1, created on first use; `<config>` is the block name or
-   `file:<first 12 hex of the sha256 of the absolute path>`, since limit names cannot contain `/`) for every config the session needs;
-2. write the configs into a private temp config (0600 in a 0700 directory;
-   duplicate remote names are a config error) and start
-   `rclone rcd --rc-serve` on a Unix socket in that directory, with a random
-   user and password;
-3. run the calls;
-4. stop rcd, save each config whose contents changed (a refreshed OAuth
-   token) back to its block or file, even after a failure, delete the temp
-   directory and release the slots.
+   `file:<first 12 hex of the sha256 of the absolute path>`, since limit names cannot contain `/`);
+2. copy the config into a private temp config (0600 in a 0700 directory) and
+   start `rclone rcd --rc-serve` on a Unix socket in that directory, with a
+   random user and password;
+3. run the calls, saving what rclone changes in the temp config (a refreshed
+   OAuth token) back to the block or file as soon as it changes;
+4. stop rcd, save rclone's changes once more, even after a failure, delete
+   the temp directory and release the slot.
 
 So across every process and node, at most one rcd uses a given config, and
-refreshed tokens are never lost or raced (a Box OAuth refresh token is single
-use). Different configs, normally different projects, run in parallel.
+refreshed tokens are never raced (a Box OAuth refresh token is single use).
+Different configs, normally different projects, run in parallel.
 
-A process can hold several sessions, each over exactly the configs its first
-caller asked for (never merged with other callers' configs, so two configs
-that both define a remote such as `archive` never collide unless one caller
-uses both). A session is shared by every caller in the process that needs a
-subset of its configs (reference counted) and closed `HELIOPUDDLE_RCLONE_IDLE`
-(default `2s`) after its last use, so a batch of calls pays for one rcd start.
-A caller whose configs overlap no session opens its own, in parallel with the
-others. Only overlapping configs wait: a caller needing a config that an
-overlapping session lacks marks that session draining (no new callers join
-it), waits for it to close and tries again. A thread already holding a
-session that lacks a config it now needs gets an error at once instead of
-waiting for itself. The slots are held by a session thread for the session's
-life; Prefect renews their lease, and a dead holder's lease expires.
+A session has exactly one config (every storage location names one; nothing
+uses several configs at once, so there is no merging of configs and no
+duplicate-remote rule). A process has at most one session per config, shared
+by every caller in the process (reference counted) and closed
+`HELIOPUDDLE_RCLONE_IDLE` (default `2s`) after its last use, so a batch of
+calls pays for one rcd start. A thread that uses two configs at once (a copy
+between them) has two sessions and never waits for itself. The slot is held
+by a session thread for the session's life; Prefect renews its lease, and a
+dead holder's lease expires.
 
-One deadline bounds every wait of a call: for an overlapping session to close,
-for the slots (a new session's thread gets the caller's remaining time) and
-for rcd to be ready. A caller out of time drops only its own reference: a
-session other callers hold or are starting keeps going (a caller with a longer
-budget whose shared session gave up on its slots tries again within its own
-budget), and one nobody holds any more releases its slots without starting
-rcd, or closes when idle.
-Services wait for slots without limit; API requests wait at most
-`HELIOPUDDLE_RCLONE_API_WAIT` (default `30s`) and then answer `503` with
-`reason: rclone_busy` and `Retry-After`. `RcloneBusyError` is a `TimeoutError`
-(an `OSError`), so the content, preview and upload services and routers
-re-raise it before their generic storage-failure handlers. Throughput on one
-config is serialised cluster-wide.
+The session thread wakes every second (`poll`) and:
+
+- **saves refreshed tokens promptly.** When the temp config's modification
+  time or size changes it saves rclone's changes at once
+  (`writeback.ConfigSync`), so a process killed later (SIGKILL, out of
+  memory) does not lose a single-use refresh token. A save reloads the block
+  or file and applies only the keys rclone changed, per remote and key; a key
+  that was also edited in the source since the session read it keeps the
+  source's value (logged as a warning), and other edits made meanwhile are
+  kept. A failure to read the temp config or to save is logged and recorded
+  in the session's `writeback_errors`; stopping rcd and saving are
+  independent, so a failed stop never skips the final save.
+- **replaces a dead rcd.** If rcd has exited, the session closes at once
+  (releasing the slot) even while callers hold it; their calls fail, and the
+  next call starts a new session. A call that could not connect to rcd
+  (`RcdUnreachable`: it never reached rcd, so repeating it is safe) closes a
+  session whose rcd has exited and is retried once in a new session.
+- **gives the lock up after `HELIOPUDDLE_RCLONE_MAX_HOLD`** (default `5m`).
+  Otherwise calls arriving within `idle` of each other would keep the slot
+  forever and starve every other node. After `max_hold` the session drains:
+  no new caller joins it (except threads already inside it, so a nested use
+  never waits for itself), the calls inside finish, it closes and releases
+  the slot, and the next caller starts a new session and waits for the slot
+  again. A session closed this way leaves a handover of 10s
+  (`rclone_hooks.HANDOVER`) before this process asks for the slot again;
+  Prefect waiters poll the limit (`Retry-After` up to 30s), so another
+  node's turn is likely, not guaranteed. A caller arriving while a session
+  drains waits for its calls to finish (a long copy included).
+
+One deadline bounds every wait of a call: for a draining or closing session,
+the handover, the slot (a new session's thread gets the caller's remaining
+time) and rcd to be ready. A caller out of time drops only its own
+reference: a session other callers hold or are starting keeps going (a caller
+with a longer budget whose shared session gave up on its slot tries again
+within its own budget), and one nobody holds any more releases its slot
+without starting rcd, or closes when idle.
+Services wait for slots without limit; an API request waits at most
+`HELIOPUDDLE_RCLONE_API_WAIT` (default `30s`) **in all**: the deadline is set
+when the request starts (`wait_limit`, in `waits.py`) and shared by every
+rclone call of the request (a delete touching several copies, a register
+followed by its verify), and then it answers `503` with
+`reason: rclone_busy` and `Retry-After`. Once a response has started
+streaming, a `503` is no longer possible, so the middleware switches the
+request to a fresh limit per call (`wait_per_call`): a download whose client
+pauses longer than `idle`, or that outlives `max_hold`, re-acquires the slot
+at its next read and may wait for it. `RcloneBusyError` is a `TimeoutError`
+(an `OSError`), so the content, preview, upload and delete services and
+routers re-raise it before their generic storage-failure handlers (a busy
+delete leaves its copies owned until the operation lease expires, as any
+interrupted delete). `RcloneBusyError` derives from the generic
+`heliopuddle.storage.StorageBusyError` (`storage/busy.py`). The server names
+only that and `heliopuddle.storage.wait_limit` / `wait_per_call` (in
+`backends.py`, wrapping the rclone package's); apart from its wiring module
+`server/services/rclone_hooks.py` it never imports the rclone package (a unit
+test checks this). The wiring's problem check parses an rclone URL and its
+options with the filesystem itself (`url_to_fs`, `RcloneFileSystem.split`).
+Throughput on one config is serialised cluster-wide.
 
 The lock and the block store are hooks the server registers
 (`set_session_hooks`); without them (unit tests) a process-local lock and the
@@ -250,20 +348,31 @@ configured remote's tokens, so:
   environment (readable only by its owner), not as `--rc-user`/`--rc-pass`
   (any local user can read a command line), and every inherited `RCLONE_*`
   variable is dropped, so none (such as `RCLONE_RC_NO_AUTH`) can loosen this;
-- only remotes defined in the session's configs can be addressed (the remote
-  name is checked; rclone's on-the-fly `:backend:` and local paths are not);
+- only remotes defined in the storage location's own config can be addressed (the remote
+  name is checked; rclone's on-the-fly `:backend:` and local paths are not),
+  and a path with an empty, `.` or `..` segment is a `ValueError`;
 - hp calls only `operations/{list,stat,about,hashsum,copyfile,movefile,deletefile,mkdir,rmdir,purge}`,
   `config/listremotes`, `core/version`, `core/quit` and `--rc-serve` GETs;
 - rcd runs in its own process group, is stopped (SIGTERM; `core/quit` where
   there are no signals) with the session and killed if hp exits (atexit, and
-  a parent-death signal on Linux);
+  a parent-death signal on Linux, set between fork and exec with a `prctl`
+  looked up in the parent, since `dlopen` after fork can deadlock); any
+  failure while waiting for it to start stops it, and a reaped rcd is never
+  signalled (its PID may have been reused);
+- every rc call has a finite read timeout (10 minutes; the start-up probe 5s,
+  within the start deadline), so a hung rcd cannot block a caller forever,
+  except calls that move or hash whole objects (`copyfile`, `movefile`,
+  `hashsum`, `purge`, and `stat` with hashes);
 - the credentials and config contents never appear in logs, errors, the API
   or run parameters.
 
 ### Reads and writes
 
 - Reads stream from `--rc-serve` (`GET /[remote:path]/file` with `Range`).
-- Writes spool to a local file in a private (0700) temp directory while
+- Writes spool to a local file in a private (0700) directory under
+  `<data dir>/rclone-spool` (not the system temp directory; the session
+  directories, which hold rcd's Unix socket, stay in the system temp
+  directory because the socket path is limited to about 100 bytes) while
   hashing it (md5); commit is `operations/copyfile` from the spool (rcd runs
   on the same machine), so the size is known and backends without streamed
   uploads (OneDrive/SharePoint) use their normal chunked upload with rclone's
@@ -272,12 +381,13 @@ configured remote's tokens, so:
   source never reaches the remote, abort deletes the spool, and `close()`
   after an abort cannot commit. If the copy or the verification fails, a
   destination the commit created is deleted.
-- Neither a reader nor a writer holds a session between calls: each range
-  read and each commit runs in its own session use (sessions stay open
-  `idle` seconds), so streaming a large source does not hold the config lock,
-  and a copy between two rclone configs in one thread cannot deadlock. A
-  thread that already uses a session and then needs a config it lacks gets an
-  error at once instead of waiting for itself.
+- Neither a reader nor a writer pins a session: each range read and each
+  commit runs in its own session use. The session, and with it the
+  cluster-wide slot, stays open while calls keep arriving within `idle` of
+  each other, for at most `max_hold`; a reader whose client pauses longer
+  than `idle`, or that outlives `max_hold`, starts a new session at its next
+  read and waits for the slot again. A copy between two rclone configs in
+  one thread uses one session per config and cannot deadlock.
 - Copies and moves pass `IgnoreTimes`: rclone otherwise treats an existing
   destination of the same size and modification time as already transferred
   (a move then just deletes the source).
@@ -286,7 +396,17 @@ configured remote's tokens, so:
 - Free space is `operations/about`'s `free` when the backend reports it,
   otherwise unknown (the `quota` setting applies).
 - Listing is `operations/list`; modification time is `ModTime`; there is no
-  md5 for Box or OneDrive, so the indexer reads content as for SFTP.
+  md5 for Box or OneDrive, so the indexer reads content as for SFTP. As
+  fsspec expects, `ls` of a file is `[info]` and of a missing path raises
+  `FileNotFoundError`; bucket-based backends list both as empty, so an
+  empty listing below the remote's root is checked with `operations/stat`.
+- A recursive `rm` (`operations/purge`) drops the verify records of
+  everything below the directory, as `rm_file` drops the file's.
+- An rcd error is a missing object (`FileNotFoundError`) only when rclone
+  answers `404` (its "object not found" and "directory not found") or says
+  "object not found", "directory not found" or "no such file or directory";
+  any other "not found" (a drive, a tenant, a token) is an `RcloneError`, so
+  it is never mistaken for an object that is already gone.
 
 ### Verify
 
@@ -331,7 +451,19 @@ the pinned release (`heliopuddle/storage/rclone/binary.py`) from
 `<data dir>/bin/rclone-v<ver>/`, checking its SHA256 against values pinned
 in that module (rclone's `SHA256SUMS` are PGP-signed; pinning them avoids
 needing gpg). `HELIOPUDDLE_RCLONE_AUTO_DOWNLOAD=false` disables it. A failure
-makes the rclone storage locations incomplete.
+makes the rclone storage locations incomplete. A failed download is
+remembered for 10 minutes (`DOWNLOAD_RETRY_AFTER`) and not retried before,
+so the problem check that runs on every storage-location listing does not
+wait for the download on a host without network.
+
+A configured or `PATH` binary must be at least `MIN_RCLONE_VERSION`
+(1.76.0), read once per binary from `rclone version`: rcd cannot listen on a
+Unix socket before 1.61, and before 1.76 `operations/stat` fails the whole
+call when `hashTypes` names `crc32c`, which verify asks for (checked against
+1.60.1 to 1.76.0). An older one on `PATH` (distribution packages are 1.60) is
+skipped with a warning, falling through to the pinned download; an older
+configured `HELIOPUDDLE_RCLONE_BINARY` is unavailable, which the problem check
+reports. The pinned download is not version-checked.
 
 ### A storage location that holds one folder
 
@@ -462,7 +594,8 @@ otherwise):
    is OpenSSH's atomic `posix-rename@openssh.com`); SMB does not
    (`NON_REPLACING_MOVE_PROTOCOLS`).
 5. **How to write so that a failed source never commits** (`begin_write`,
-   `finish_write`, `abort_write`; see [Writes](#writes)).
+   `finish_write`, `abort_write`, generic fsspec code in `storage/writes.py`
+   re-exported by `backends.py`; see [Writes](#writes)).
 6. **Native free space** (`free_space(fs, path) -> int | None`): local via
    `shutil.disk_usage`, SMB via a volume-size query, SFTP via the
    `statvfs@openssh.com` extension, rclone through the filesystem's own

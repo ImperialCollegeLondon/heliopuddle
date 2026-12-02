@@ -7,7 +7,8 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 
 from heliopuddle.server import models
-from heliopuddle.server.api.deps import Ctx, require_project, requires
+from heliopuddle.server.api.deps import Ctx, CurrentPrincipal, require_project, requires
+from heliopuddle.server.api.problems import sees_paths
 from heliopuddle.server.api.projects._shared import storage_location_read
 from heliopuddle.server.auth.roles import ROLE_CLIENT_STORAGE_READ_WRITE
 from heliopuddle.server.schemas import StorageLocationDetail
@@ -21,7 +22,9 @@ router = APIRouter()
     response_model=StorageLocationDetail,
     dependencies=[Depends(requires(ROLE_CLIENT_STORAGE_READ_WRITE))],
 )
-def get_storage_location(project: str, name: str, ctx: Ctx) -> StorageLocationDetail:
+def get_storage_location(
+    project: str, name: str, ctx: Ctx, principal: CurrentPrincipal
+) -> StorageLocationDetail:
     """Return backend credentials to callers with the project's credential role.
 
     The URL and storage options come from the loaded config (``${VAR}``
@@ -40,7 +43,7 @@ def get_storage_location(project: str, name: str, ctx: Ctx) -> StorageLocationDe
             )
         cfg = ctx.storage_location_config(project, name) if row.active else None
         progress = models.get_index_progress(session, [row.id]).get(row.id)
-        record = storage_location_read(row, progress, cfg)
+        record = storage_location_read(row, progress, cfg, full_paths=sees_paths(principal))
         options: dict[str, Any] = {}
         if cfg is not None:
             try:

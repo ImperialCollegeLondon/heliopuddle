@@ -27,8 +27,9 @@ def sync_config(session: Session, projects: Mapping[str, ProjectConfig]) -> None
     A changed ``url`` or ``path_prefix`` (or both) logs a warning and resets
     the storage location's copies for a re-check
     (:func:`heliopuddle.server.models.index.reset_observations`, SVC-12); a
-    changed ``path_prefix`` also drops the watermark of every rule into it, so
-    its next run is full (STO-23).
+    changed ``url`` also clears its ``resolved_root``, and a changed
+    ``path_prefix`` also drops the watermark of every rule into it, so its
+    next run is full (STO-23).
 
     Args:
         session: an open session; the caller commits.
@@ -100,6 +101,10 @@ def _note_moved(
     )
     old = storage_identity(row.url, row.path_prefix)
     storage_location_moved(session, row, cfg.project, old, loc_cfg.identity, what=what)
+    if url_changed:
+        # The root recorded for the old URL is forgotten, so the first open
+        # under the new one records its root instead of resetting again.
+        row.resolved_root = None
     if prefix_changed:
         _restart_rules_into(session, project_id, cfg, loc_cfg.name)
 
@@ -138,9 +143,10 @@ def storage_location_moved(
     logger.warning(
         "The %s of storage location %r of project %r changed from %s to %s. hp assumes the "
         "data moved with it: %d copies are now pending re-check (hash and size kept, "
-        "observations cleared) and index progress is reset, so the next full index (the "
-        "adoption run on start) re-checks every copy against the new root: same content "
-        "becomes available, different content unknown, absent copies deleted or missing.",
+        "observations cleared) and index progress is reset, so the next full index (an "
+        "adoption run, submitted on start for a changed url and at once for a moved block "
+        "root) re-checks every copy against the new root: same content becomes available, "
+        "different content unknown, absent copies deleted or missing.",
         what,
         row.name,
         project,

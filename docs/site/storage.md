@@ -80,6 +80,8 @@ avoid it for passwords and keys, because the YAML is plain text.
 `${VAR}` and `${VAR:-default}` are replaced from the environment in `url` and
 in every string of `storage_options` when the server starts. An unset variable
 with no default stops the server with a message naming the file and field.
+A variable's value is always used as it is: a `{{` or `}}` in it (say, in a
+password) is never read as a Prefect placeholder (below).
 
 Most backends also read their own variables and files when an option is not
 given, so `storage_options` can be left out:
@@ -104,14 +106,28 @@ in `url` or any string of `storage_options`:
       password: "{{ prefect.blocks.secret.smb-password }}"
 ```
 
-A value that is only a placeholder takes the secret's JSON value when it holds
-JSON, so one Secret block can supply a whole mapping:
+The secret is used as stored: a password such as `12345` or `1.50` stays that
+text. A value that is only a placeholder takes the secret's JSON value when it
+holds a JSON object (or array), so one Secret block can supply a whole mapping:
 
 ```yaml
   - name: azure
     url: az://archive/project
     storage_options: "{{ prefect.blocks.secret.azure-archive }}"   # {"connection_string": "..."}
 ```
+
+A secret is put into a URL as it is. If it holds a character with a meaning in
+URLs (`/`, `?`, `#`, `@`, `[`, ...), the URL breaks: the storage location is
+then incomplete, with a message saying so. Put such a password in
+`storage_options` instead (`password: "{{ prefect.blocks.secret.<name> }}"`),
+or store it percent-encoded (`/` as `%2F`) in the Secret.
+
+Placeholders and `${VAR}` can be mixed in one value, for example
+`url: "sftp://${SFTP_USER}:{{ prefect.blocks.secret.sftp-password }}@host/data"`.
+To write a literal `{{` or `}}` in the file in `url` or `storage_options` (or in
+a RemoteFileSystem block's base path or settings), double it: `{{{{` is `{{`
+and `}}}}` is `}}`. Any other `{{` in the file that is not a placeholder is a
+config error.
 
 Create Secret blocks in the Prefect UI (Blocks, Secret) or in Python:
 
@@ -138,6 +154,12 @@ block's settings:
 Prefect stores a `RemoteFileSystem` block's settings as plain text, so keep
 secrets in Secret blocks and refer to them with placeholders.
 
+If you change the block's base path, heliopuddle treats it like a changed
+`url`: it assumes the data moved with it, marks the copies there for a
+re-check and starts a full index of the storage location straight away (no
+restart needed). Until that index has run, those copies cannot be
+downloaded.
+
 ### When a block is missing
 
 The server starts even if a block does not exist yet, since you need it
@@ -145,15 +167,31 @@ running to create the block. Until the block exists, the storage location is
 **incomplete**:
 
 - its storage page and the storage list show a warning saying what is
-  missing, with a link to Prefect's blocks page;
-- runs and requests that need it fail with the same message;
+  missing, with a link to Prefect's blocks page (file paths on the server
+  are shortened to file names except for `hp-admin`; the server log has them
+  in full);
+- runs and requests that need it fail with the same message (the API answers
+  `409` with `reason: storage_location_incomplete`); nothing is left half
+  done, so the same request (a delete, an upload's complete) works once the
+  block exists. A delete still removes the file's other copies;
 - other storage locations work as normal.
+
+The same goes for a block that exists but is wrong (an unknown protocol in its
+base path, a root that does not exist): the server still starts, logs a
+warning, and you fix the block in the Prefect UI. An unknown protocol also
+shows as a problem on the storage page. Storage locations configured without
+blocks still stop the server when their root is missing and cannot be
+created. An rclone storage location's startup check waits at most
+`HELIOPUDDLE_RCLONE_API_WAIT` for its config (another server may be using
+it); a busy config or an unreachable remote is a warning, not an error.
 
 Blocks are read when a storage location is used and cached for a minute, so a
 block you create or change is picked up within a minute, without a restart.
 
-Values taken from blocks and the environment are hidden in logs and error
-messages. The API returns a storage location's URL and options only to users
+Values taken from Secret blocks and the environment are hidden in logs and
+error messages, and so are a RemoteFileSystem block's base-path password and
+settings whose names look secret (`password`, `key`, `token`, `secret`, `sas`,
+`connection_string`, ...). The API returns a storage location's URL and options only to users
 with the `hp-client-storage-read-write` role.
 
 ## A storage location that holds one folder
@@ -237,8 +275,11 @@ it is in the Prefect UI's block catalogue even on a fresh Prefect server.
 
 On a single machine you can use a file instead: `config_file: /config/rclone.conf`.
 
-When rclone refreshes an OAuth token, heliopuddle writes the new config back
-to the block (or file) after every session, including failed ones.
+When rclone refreshes an OAuth token, heliopuddle writes the new token back
+to the block (or file) within about a second, and again after every session,
+including failed ones. Only the keys rclone changed are written: edits you
+make to the block meanwhile are kept, and if you changed the same key (say,
+pasted a new token) your value wins.
 
 !!! warning "The block holds your tokens in plain text"
     `config_file_contents` is an ordinary text field. Anyone who can read
@@ -273,13 +314,18 @@ as long as it is needed:
   never refresh the same token. Storage locations with different config
   blocks, normally different projects, run in parallel. Work on one config is
   therefore serialised: plan rule schedules and batch sizes with that in mind.
+- **Taking turns.** One heliopuddle process keeps a config while work keeps
+  arriving, for at most `HELIOPUDDLE_RCLONE_MAX_HOLD` (default `5m`); then it
+  finishes what it is doing and lets go, so other machines get a turn. If
+  rclone stops unexpectedly, the next operation starts a new one.
 - **Private.** rclone listens on a Unix socket in a private temporary
   directory with a new random password each time, and is stopped (and its
   temporary config deleted) `HELIOPUDDLE_RCLONE_IDLE` (default `2s`) after the
-  work is done, or when heliopuddle exits.
+  work is done, or when heliopuddle exits. Uploads are staged in
+  `<data dir>/rclone-spool`.
 - **Requests.** A web request that needs an rclone storage location waits up
-  to `HELIOPUDDLE_RCLONE_API_WAIT` for the config to be free, then answers
-  `503` with `Retry-After`.
+  to `HELIOPUDDLE_RCLONE_API_WAIT` in all for the config to be free, then
+  answers `503` with `Retry-After`.
 
 Restrictions:
 
@@ -306,3 +352,9 @@ The Docker image includes rclone. Elsewhere heliopuddle uses
 downloads a pinned rclone release (its SHA256 checked) into the data
 directory. Set `HELIOPUDDLE_RCLONE_AUTO_DOWNLOAD=false` to turn the download
 off; a storage location then stays incomplete until rclone is installed.
+
+heliopuddle needs rclone 1.76.0 or newer. An older `rclone` on the `PATH` (Debian
+and Ubuntu packages are 1.60) is ignored in favour of the download; an older
+`HELIOPUDDLE_RCLONE_BINARY` makes the rclone storage locations incomplete,
+with the version in the problem. A failed download is retried after 10
+minutes at the earliest.

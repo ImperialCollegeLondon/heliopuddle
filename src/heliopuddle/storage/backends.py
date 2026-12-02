@@ -29,7 +29,11 @@ needs a change anywhere else (at most a line here):
 9. **An md5 the backend vouches for** (:func:`verified_md5`): hp's ``rclone``
    filesystem remembers the md5 of objects it wrote and verified with the
    provider's own hash, so reading them back can be skipped.
-10. **Which options pick the store** a path is in (:func:`endpoint`), so two
+10. **How long to wait for a busy backend** (:func:`wait_limit`): only the
+    rclone backend waits (for a config's lock); the server bounds that wait
+    per API request and answers ``503`` on
+    :class:`~heliopuddle.storage.busy.StorageBusyError`.
+11. **Which options pick the store** a path is in (:func:`endpoint`), so two
     storage locations naming one object are told apart from two stores
     (:mod:`heliopuddle.storage.identity`).
 
@@ -48,14 +52,15 @@ import base64
 import binascii
 import contextlib
 import shutil
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import IO, Any, cast
+from typing import Any, cast
 
 import fsspec
 from fsspec.registry import known_implementations
-from fsspec.spec import AbstractBufferedFile
+
+from heliopuddle.storage.writes import abort_write, begin_write, finish_write, is_deferred
 
 __all__ = [
     "DEFAULT_PROTOCOL",
@@ -77,6 +82,8 @@ __all__ = [
     "root_anchor",
     "same_filesystem",
     "verified_md5",
+    "wait_limit",
+    "wait_per_call",
 ]
 
 # hp's rclone:// filesystem. Also declared as an ``fsspec.specs`` entry point;
@@ -88,6 +95,37 @@ if "rclone" not in known_implementations:
     fsspec.register_implementation(
         "rclone", "heliopuddle.storage.rclone.fs.RcloneFileSystem", clobber=False
     )
+
+
+@contextlib.contextmanager
+def wait_limit(seconds: float | None) -> Iterator[None]:
+    """Within this block, wait at most ``seconds`` for a busy backend (None: no limit).
+
+    Only hp's rclone backend waits (for an rclone config's cluster-wide lock,
+    STO-20); past the limit it raises
+    :class:`~heliopuddle.storage.busy.StorageBusyError`. API requests use a
+    limit; services wait without one.
+
+    Args:
+        seconds: the longest wait.
+    """
+    from heliopuddle.storage.rclone import wait_limit as rclone_wait_limit
+
+    with rclone_wait_limit(seconds):
+        yield
+
+
+def wait_per_call() -> None:
+    """From now on in this request, give each later wait the full limit again.
+
+    Called once a response has started streaming: a 503 is no longer
+    possible, and a long download must be able to re-acquire a busy backend
+    between reads instead of failing on the request's spent deadline.
+    """
+    from heliopuddle.storage.rclone import wait_per_call as rclone_wait_per_call
+
+    rclone_wait_per_call()
+
 
 #: fsspec protocols of object stores (S3 and S3-compatible, GCS, Azure Blob and
 #: ADLS, Alibaba OSS, Cloudflare R2).
@@ -119,6 +157,13 @@ def is_object_store(protocols: str | tuple[str, ...] | list[str]) -> bool:
 SERVER_ONLY_PROTOCOLS: frozenset[str] = frozenset({"rclone"})
 """Backends only the server reaches (STO-05): never a project's first storage
 location, and clients transfer through the API (``direct_access: false``)."""
+
+
+FIRST_LOCATION_SERVER_ONLY = (
+    "the first storage location receives uploads and cannot be an rclone storage "
+    "location; list it after another storage location (STO-05)"
+)
+"""Why a project's first storage location cannot be :func:`server_only`."""
 
 
 def server_only(url: str | None) -> bool:
@@ -322,74 +367,6 @@ def endpoint(storage_args: tuple[Any, ...], options: Mapping[str, Any]) -> tuple
     nested = nested if isinstance(nested, Mapping) else {}
     picked = (options.get(k, cast(Mapping[str, Any], nested).get(k)) for k in _ENDPOINT_OPTIONS)
     return tuple(repr(v) for v in (*storage_args, *picked))
-
-
-def begin_write(fs: fsspec.AbstractFileSystem, full_path: str) -> IO[bytes]:
-    """Open ``full_path`` for writing so that nothing is published before :func:`finish_write`.
-
-    A buffered writer (``AbstractBufferedFile``: the object-store writers) has
-    its ``autocommit`` turned off before any byte is written, so the object
-    appears only when :func:`finish_write` commits it. Any other file object
-    (local, memory, SFTP, SMB) writes in place at ``full_path``; it is not
-    opened with ``autocommit=False`` because those backends would then write
-    to a temporary name of their own choosing, outside hp's ``.hp-tmp``
-    convention.
-
-    Args:
-        fs: the filesystem.
-        full_path: the filesystem path to write.
-
-    Returns:
-        The open binary file object.
-    """
-    fobj = fs.open(full_path, "wb")
-    if isinstance(fobj, AbstractBufferedFile):
-        fobj.autocommit = False
-    return cast(IO[bytes], fobj)
-
-
-def is_deferred(fobj: IO[bytes]) -> bool:
-    """True if ``fobj`` publishes nothing until :func:`finish_write` (see :func:`begin_write`)."""
-    return isinstance(fobj, AbstractBufferedFile) and not fobj.autocommit
-
-
-def finish_write(fobj: IO[bytes]) -> None:
-    """Close ``fobj`` and commit it if its commit was deferred by :func:`begin_write`.
-
-    Raises:
-        Exception: whatever the backend raises while flushing or committing;
-            the caller then calls :func:`abort_write`.
-    """
-    deferred = is_deferred(fobj)
-    fobj.close()
-    if deferred:
-        cast(AbstractBufferedFile, fobj).commit()
-
-
-def abort_write(fobj: IO[bytes]) -> None:
-    """Abandon a write whose source or commit failed, without publishing it. Never raises.
-
-    For a buffered writer: ``discard()`` (aborts a multipart or resumable
-    upload where the backend has one), then the file object is marked closed
-    and its buffer dropped, so neither ``close()`` nor its finaliser can
-    commit. Blocks staged by a backend without a ``discard`` are never
-    committed and expire on the service side. Any other file object is
-    closed to release its handle; the partial file it wrote in place is the
-    caller's to remove.
-
-    Args:
-        fobj: the file object returned by :func:`begin_write`.
-    """
-    if isinstance(fobj, AbstractBufferedFile):
-        buffered: Any = fobj
-        with contextlib.suppress(Exception):
-            buffered.discard()
-        # Disarm: close() and __del__ commit only a file that is not closed.
-        buffered.closed = True
-        buffered.buffer = None
-        return
-    with contextlib.suppress(Exception):
-        fobj.close()
 
 
 def root_anchor(protocols: str | tuple[str, ...] | list[str], root: str) -> str:

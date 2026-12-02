@@ -15,6 +15,7 @@ import yaml
 from pydantic import ValidationError
 
 from heliopuddle.config.models import ProjectConfig
+from heliopuddle.config.placeholders import escape_literal
 
 #: File name of the generated default config, inside the data dir.
 DEFAULT_CONFIG_NAME = "default_config.yaml"
@@ -79,7 +80,8 @@ def _expand(value: str, field: str) -> str:
         name, default = match.group(1), match.group(2)
         env = os.environ.get(name)
         if env is not None:
-            return env
+            # The environment's text is literal: never a placeholder (STO-18).
+            return escape_literal(env)
         if default is not None:
             return default
         raise _UnsetVariable(field, name)
@@ -142,6 +144,8 @@ def load_project(path: Path) -> ProjectConfig:
     ``url`` and in every string value (recursively) of its ``storage_options``.
     ``{{ prefect.blocks.secret.<name> }}`` placeholders there are only checked
     for syntax; they are resolved when the storage location is used (STO-18).
+    A variable's value is literal text: any ``{{``/``}}`` in it is escaped
+    (``{{{{``/``}}}}``), so it is never read as a placeholder.
 
     Args:
         path: the YAML file.

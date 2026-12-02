@@ -49,6 +49,7 @@ The tables below are generated from the settings models by
 | `HELIOPUDDLE_RCLONE_AUTO_DOWNLOAD` | `true` | Download the pinned rclone release when no rclone is found |
 | `HELIOPUDDLE_RCLONE_API_WAIT` | `30s` | How long an API request waits for a busy rclone config before answering 503 with Retry-After |
 | `HELIOPUDDLE_RCLONE_IDLE` | `2s` | How long an rclone session (and its rcd and config lock) stays open after its last use |
+| `HELIOPUDDLE_RCLONE_MAX_HOLD` | `5m` | How long one rclone session may keep its config lock while calls keep arriving; then it finishes its calls and the next ones wait for the lock again, so other nodes get a turn |
 
 ### Client and CLI
 

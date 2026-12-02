@@ -43,7 +43,7 @@ CHILD = textwrap.dedent(
     rclone.configure(binary=binary, auto_download=False, idle=0.1)
     rclone.set_session_hooks(prefect_lock, PrefectConfigBlockStore())
     hold, barrier, parties = float(sys.argv[5]), sys.argv[6], int(sys.argv[7])
-    with rclone.manager.use([rclone.ConfigSource("file", config)]):
+    with rclone.manager.use(rclone.ConfigSource("file", config)):
         start = time.time()
         if barrier:
             # Inside the session: wait until every child is inside its own one.
@@ -223,10 +223,11 @@ def test_refreshed_token_is_saved_to_the_block(token_endpoint: str, hooks: None)
     block_cls(remote_name="od", config_file_contents=config).save(name, _sync=True)
 
     fs = fsspec.filesystem("rclone", config_block=name, skip_instance_cache=True)
-    # The refresh succeeds (WireMock); the Graph call after it fails: there is no
-    # real drive. The new token must be saved all the same.
-    with pytest.raises(Exception):  # noqa: B017 - any failure of the backend call
+    # The refresh succeeds (the local token endpoint); the Graph call after it
+    # fails: there is no real drive. The new token must be saved all the same.
+    with pytest.raises(OSError) as failure:  # an rclone error, not a config error
         fs.ls("od/hp")
+    assert not isinstance(failure.value, rclone.RcloneUnavailable), failure.value
     rclone.manager.close(30, force=True)
 
     assert "/token" in _TokenHandler.calls

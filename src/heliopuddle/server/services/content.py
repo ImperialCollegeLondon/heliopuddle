@@ -11,9 +11,9 @@ from heliopuddle.server import models
 from heliopuddle.server.context import AppContext, get_context
 from heliopuddle.server.schemas import FileRead, FileState, FileStorageLocationRead
 from heliopuddle.server.services.stores import store_for
+from heliopuddle.storage import StorageBusyError
 from heliopuddle.storage.credentials import StorageLocationIncomplete
 from heliopuddle.storage.hashing import CHUNK_SIZE
-from heliopuddle.storage.rclone import RcloneBusyError
 
 
 def readable_copies(
@@ -81,7 +81,7 @@ def open_file_content(file_id: int) -> tuple[BinaryIO, bytes]:
             continue
         except StorageLocationIncomplete as error:
             incomplete = error  # another copy may be readable
-        except RcloneBusyError:
+        except StorageBusyError:
             raise  # answered 503 with Retry-After by the API
         except Exception as error:
             raise OSError(f"backing storage read failed ({type(error).__name__})") from None

@@ -14,10 +14,12 @@ from heliopuddle.server.api.deps import (
     file_project,
     requires,
 )
+from heliopuddle.server.api.errors import BUSY, INCOMPLETE
 from heliopuddle.server.auth.roles import ROLE_READER
+from heliopuddle.server.schemas import StorageLocationIncompleteError
 from heliopuddle.server.services.content import open_file_content
+from heliopuddle.storage import StorageBusyError
 from heliopuddle.storage.hashing import CHUNK_SIZE
-from heliopuddle.storage.rclone import RcloneBusyError
 
 router = APIRouter()
 
@@ -30,7 +32,11 @@ logger = logging.getLogger(__name__)
     response_class=StreamingResponse,
     responses={
         404: {"description": "No live, readable copy exists"},
-        503: {"description": "The backing storage could not be read"},
+        409: {
+            "model": StorageLocationIncompleteError,
+            "description": f"The file cannot be read now: {INCOMPLETE}",
+        },
+        503: {"description": f"The backing storage could not be read, or {BUSY}"},
     },
 )
 def file_content(file_id: int, ctx: Ctx) -> StreamingResponse:
@@ -39,7 +45,7 @@ def file_content(file_id: int, ctx: Ctx) -> StreamingResponse:
         stream, first = open_file_content.fn(file_id)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="file content not found") from None
-    except RcloneBusyError:
+    except StorageBusyError:
         raise  # the global handler answers 503 with Retry-After
     except OSError as error:
         logger.error("API file content read failed (%s)", type(error).__name__)

@@ -108,7 +108,11 @@ when the upload is abandoned.
    be read (a transient store error), nothing is recorded: the claim is handed
    back, so the reservation stays owned by the client's token with its
    generation unchanged, and the answer is `503` (`Retry-After`); the client
-   can retry complete, otherwise repair settles it after the deadline. An
+   can retry complete, otherwise repair settles it after the deadline. A
+   storage location that became incomplete (a Prefect block is missing,
+   STO-18) hands the claim back the same way and answers `409
+   storage_location_incomplete`, so the same complete (or abort) works once
+   the block exists. An
    object that does not exist is observed (`unknown`), not an error.
    A complete whose token is no longer current gets `409`, except when a
    repair published exactly this reservation's content (the copy is now
@@ -240,8 +244,12 @@ is unchanged.
 
 Every expected outcome is `200` with the record: deleted; a store error
 leaves the copy `deleting` (retried by the index or the next operation on
-the path); a mismatch leaves it `unknown` with the file live. Unexpected
-errors return `500`. The `delete_files` flow runs the same task over many
+the path); a mismatch leaves it `unknown` with the file live. A copy whose
+storage location is incomplete (a Prefect block is missing, STO-18) is
+treated like an unreachable store: the other copies are deleted, it stays
+`deleting` without a token, and the answer is `409
+storage_location_incomplete`; the same `DELETE` finishes once the block
+exists. Unexpected errors return `500`. The `delete_files` flow runs the same task over many
 files (deployment `delete_files/delete-files`) and fails for any file not
 `deleted`.
 
@@ -352,7 +360,8 @@ Helpers for the index: `models.uploads.find_expired(session,
 storage_location_id, now) -> list[int]` lists the copies to repair, and
 `services.upload.repair_expired(copy_id, *, now=None) -> RepairResult`
 (`not_owned_or_live`, `repaired`, `dropped`, `incomplete`) repairs one. It
-never raises on a store or config error: it returns `incomplete` and expires
+never raises on a store or config error (an incomplete storage location
+included): it returns `incomplete` and expires
 the repair's own token, so the next run retries at once. A backup left behind
 after a successful publish (its removal failed), and a staged file a client
 wrote after its reservation was repaired, have no owner: the full index sweeps

@@ -21,11 +21,12 @@ from heliopuddle.config.models.versioning import DEFAULT_VERSION_RULES, VersionR
 from heliopuddle.config.placeholders import (
     BLOCK_NAME_PATTERN,
     check_placeholders,
+    display_text,
     has_placeholders,
     is_whole_placeholder,
 )
 from heliopuddle.durations import Duration
-from heliopuddle.storage.backends import server_only
+from heliopuddle.storage.backends import FIRST_LOCATION_SERVER_ONLY, server_only
 from heliopuddle.storage.identity import ObjectKey, contains, root_key
 from heliopuddle.storage.paths import normalise_path_prefix, storage_identity
 
@@ -111,9 +112,10 @@ class StorageLocationConfig(BaseModel):
     def display_url(self) -> str:
         """The configured URL (placeholders unresolved), or ``prefect-block:<name>``.
 
+        Escaped braces (``{{{{``, ``}}}}``) are shown as the braces they stand for.
         Safe for logs and messages; it is also the storage location's ``url`` in the DB.
         """
-        return self.url if self.url is not None else f"prefect-block:{self.block}"
+        return display_text(self.url) if self.url is not None else f"prefect-block:{self.block}"
 
     @property
     def identity(self) -> str:
@@ -279,10 +281,7 @@ class ProjectConfig(BaseModel):
         for index, location in enumerate(v):
             location._first = index == 0  # pyright: ignore[reportPrivateUsage]
         if v and server_only(v[0].url):
-            raise ValueError(
-                f"the first storage location ({v[0].name!r}) receives uploads and cannot be an "
-                "rclone storage location; list it after another storage location (STO-05)"
-            )
+            raise ValueError(f"storage location {v[0].name!r}: {FIRST_LOCATION_SERVER_ONLY}")
         _refuse_overlapping_roots(v)
         return v
 

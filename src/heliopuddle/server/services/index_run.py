@@ -109,6 +109,7 @@ class IndexRun:
                     self.mode,
                     self.checkpoint,
                     expected_identity=self.loc.config.identity,
+                    expected_root=self.loc.resolved_root,
                 )
 
     def batch_size(self) -> int:
