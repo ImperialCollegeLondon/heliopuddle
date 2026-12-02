@@ -90,7 +90,7 @@ resolved lazily, when a storage location is used, by
 `storage/credentials.py` (`resolve` gives the URL and options;
 `open_location` builds the `StorageLocation`; `location_problems` lists the
 problems and never raises), with a 60s cache per block (missing and failed
-lookups are cached too), so a block created or changed after startup is picked
+lookups are cached too; each caller gets its own copy of a cached value), so a block created or changed after startup is picked
 up without a restart. The Prefect lookups are a resolver the server registers
 (`set_block_resolver`; `server/services/blocks.py`, installed after Prefect is
 up and by flow-run processes); without one (unit tests, client) placeholders

@@ -21,6 +21,7 @@ error messages and logs. See docs/design/storage.md ("Credentials").
 
 from __future__ import annotations
 
+import copy
 import json
 import threading
 import time
@@ -171,7 +172,7 @@ def _lookup(kind: str, name: str, what: str, where: str) -> Any:
     if error is not None:
         detail = redact_text(f"{type(error).__name__}: {error}")
         raise _MissingBlock(f"{where}: cannot load Prefect {what} block {name!r}: {detail}")
-    return value
+    return copy.deepcopy(value)  # a caller may change it; the cached value must not change
 
 
 def _register_secrets(value: Any) -> None:

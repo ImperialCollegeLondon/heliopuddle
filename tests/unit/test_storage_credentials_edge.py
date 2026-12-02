@@ -190,3 +190,18 @@ def test_every_missing_secret_in_one_value_is_reported(blocks: FakeResolver) -> 
         "storage location 'remote'.url: Prefect Secret block 'user' not found",
         "storage location 'remote'.url: Prefect Secret block 'pw' not found",
     ]
+
+
+@pytest.mark.req("STO-18", "STO-19")
+def test_changing_a_resolved_value_does_not_change_the_cache(blocks: FakeResolver) -> None:
+    blocks.secrets["opts"] = {"client": {"timeout": 30}, "hosts": ["a"]}
+    blocks.filesystems["fs"] = ("memory://fs", {"client": {"retries": 2}})
+    for cfg in (
+        _cfg(url="memory://x", storage_options="{{ prefect.blocks.secret.opts }}"),
+        _cfg(block="fs"),
+    ):
+        _, first = resolve(cfg)
+        expected = {k: (dict(v) if isinstance(v, dict) else list(v)) for k, v in first.items()}
+        first["client"]["timeout"] = 1
+        first.get("hosts", []).append("b")
+        assert resolve(cfg)[1] == expected
