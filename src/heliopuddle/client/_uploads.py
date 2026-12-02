@@ -174,6 +174,7 @@ class UploadsMixin(ClientBase):
                             f"/uploads/{token}/content",
                             headers={"Content-Type": "application/octet-stream"},
                             body_factory=content,
+                            retry_busy=False,
                         )
                 else:
                     store = StorageLocation(
@@ -187,7 +188,7 @@ class UploadsMixin(ClientBase):
                 return self._complete_upload(token, renewer)
         except BaseException:
             with contextlib.suppress(Exception):
-                self._request("DELETE", f"/uploads/{token}")
+                self._request("DELETE", f"/uploads/{token}", retry_busy=False)
             raise
 
     def register_file(
@@ -264,7 +265,9 @@ class UploadsMixin(ClientBase):
             # Complete claims the token server-side. Do not race that claim
             # with a renew, which would otherwise look like a lost lease.
             with renewer.completing():
-                done = self._request("POST", f"/uploads/{token}/complete", accept=(503,))
+                done = self._request(
+                    "POST", f"/uploads/{token}/complete", accept=(503,), retry_busy=False
+                )
                 if done.status_code != 503:
                     renewer.stop()
                     return FileRead.model_validate(done.json())

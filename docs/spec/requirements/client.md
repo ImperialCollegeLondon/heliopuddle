@@ -266,14 +266,20 @@ seconds is not taken: the server's `Retry-After` runs up to the owner's
 deadline (the operation lease, 1 h by default), so `BusyError` is raised at
 once. A parsed `Retry-After` is clamped to 0 .. one week, so a huge value never
 overflows a wait. The default `busy_retries=0` keeps raising at once. Other
-errors are never retried this way. A negative `busy_retries` raises
+errors are never retried this way. Only requests that start an operation
+are retried (reserve, register, remove, accept, metadata, content date and
+the reads); requests made under an upload reservation the client holds
+(`PUT /uploads/{token}/content`, renew, complete, abort) are not: a busy answer
+there means the reservation was taken over, so the upload fails and is
+aborted at once. A negative `busy_retries` raises
 `ValueError` and a non-integer one (also a `bool`) `TypeError`; a negative,
 infinite or NaN `max_busy_wait` raises `ValueError` and a non-number
 `TypeError`.
 *Verify:* tests against a mock transport at the client's dependency floors
 (retry then success with the waits taken from `Retry-After`, exhaustion,
 default, other errors not retried, a wait over `max_busy_wait` raised at once,
-huge `Retry-After` values, invalid values refused) and the fake with injected
+huge `Retry-After` values, invalid values refused, no retry of content,
+complete or renew under a held reservation) and the fake with injected
 busy paths and injected `BusyError`s.
 
 **CLI-18 (M7)** **Keeping a path in step with a local file.**

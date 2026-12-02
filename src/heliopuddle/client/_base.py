@@ -50,19 +50,26 @@ class ClientBase:
         accept: tuple[int, ...] = (),
         stream: bool = False,
         body_factory: Callable[[], Iterator[bytes]] | None = None,
+        retry_busy: bool = True,
         **kwargs: Any,
     ) -> httpx.Response:
         """Send a request; raise for error statuses other than those in ``accept``.
 
-        A ``409 busy`` is sent again up to :attr:`busy_retries` times (CLI-17).
+        A ``409 busy`` is sent again up to :attr:`busy_retries` times (CLI-17)
+        when ``retry_busy``: the request starts an operation, so a busy path
+        changed nothing. Requests made under a reservation the client holds
+        (content, renew, complete, abort) pass False: a busy answer there means
+        the reservation was taken over, and waiting would only block renewals.
         """
-        return call_with_busy_retries(
-            lambda: self._send_once(
+
+        def send() -> httpx.Response:
+            return self._send_once(
                 method, url, accept=accept, stream=stream, body_factory=body_factory, **kwargs
-            ),
-            self.busy_retries,
-            self.max_busy_wait,
-        )
+            )
+
+        if not retry_busy:
+            return send()
+        return call_with_busy_retries(send, self.busy_retries, self.max_busy_wait)
 
     def _send_once(
         self,

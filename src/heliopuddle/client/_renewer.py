@@ -109,7 +109,7 @@ class Renewer:
     def _renew(self) -> None:
         try:
             response = self._client._request(  # pyright: ignore[reportPrivateUsage]
-                "POST", f"/uploads/{self._token}/renew"
+                "POST", f"/uploads/{self._token}/renew", retry_busy=False
             )
         except HelioPuddleError as e:
             if e.status_code in (404, 409) or self._expired():

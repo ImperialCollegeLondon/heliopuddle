@@ -6,6 +6,7 @@ Imports only what the core install provides (see test_client_floor.py).
 from __future__ import annotations
 
 import hashlib
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -224,3 +225,64 @@ def test_max_busy_wait_must_be_a_finite_number(value: Any, error: type[Exception
     with pytest.raises(error, match="max_busy_wait"):
         FakeHelioPuddleClient(max_busy_wait=value)
     assert HelioPuddleClient("http://hp/api/v1", "demo", max_busy_wait=0).max_busy_wait == 0.0
+
+
+def _routed(routes: dict[str, list[httpx.Response]]) -> tuple[HelioPuddleClient, list[str]]:
+    """A client whose answers are queued per ``METHOD path``; ``sent`` lists every request."""
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        key = f"{request.method} {request.url.path.removeprefix('/api/v1')}"
+        sent.append(key)
+        return routes[key].pop(0)
+
+    http = httpx.Client(base_url="http://hp/api/v1", transport=httpx.MockTransport(handler))
+    client = HelioPuddleClient(
+        "http://hp/api/v1", "demo", user="alice", http_client=http, busy_retries=3
+    )
+    return client, sent
+
+
+@pytest.mark.req("CLI-17")
+@pytest.mark.parametrize("step", ["PUT /uploads/tok/content", "POST /uploads/tok/complete"])
+def test_calls_under_a_held_reservation_are_not_retried(
+    waits: list[float], tmp_path: Path, step: str
+) -> None:
+    source = tmp_path / "x.txt"
+    source.write_bytes(b"abc")
+    forbidden = {"detail": "no", "required_roles": ["hp-client-storage-read-write"]}
+    routes = {
+        "GET /projects/demo": [
+            httpx.Response(200, json={"name": "demo", "storage_locations": ["primary"]})
+        ],
+        "GET /projects/demo/storage-locations/primary": [httpx.Response(403, json=forbidden)],
+        "POST /projects/demo/uploads": [
+            httpx.Response(200, json={"mode": "new", "token": "tok", "write_path": "a/x.txt"})
+        ],
+        "PUT /uploads/tok/content": [httpx.Response(204)],
+        "POST /uploads/tok/complete": [],
+        "DELETE /uploads/tok": [httpx.Response(204)],
+    }
+    routes[step] = [_busy("0"), httpx.Response(200, json=RECORD)]
+    client, sent = _routed(routes)
+
+    with pytest.raises(BusyError):
+        client.add_file(source, "a/x.txt")
+
+    assert sent.count(step) == 1
+    assert sent[-1] == "DELETE /uploads/tok"
+    assert waits == []
+
+
+@pytest.mark.req("CLI-17")
+def test_a_renew_answered_busy_is_not_retried(waits: list[float]) -> None:
+    from heliopuddle.client._renewer import Renewer
+
+    client, sent = _routed({"POST /uploads/tok/renew": [_busy("0"), _busy("0")]})
+    renewer = Renewer(client, "tok", None, datetime.now(UTC))
+
+    renewer._renew()  # pyright: ignore[reportPrivateUsage]
+
+    assert sent == ["POST /uploads/tok/renew"]
+    assert isinstance(renewer.error, BusyError)
+    assert waits == []

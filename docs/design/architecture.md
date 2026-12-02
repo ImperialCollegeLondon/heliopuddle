@@ -66,8 +66,10 @@ src/heliopuddle/
   calls `sync_file()` / `sync_removed()` (`client/_sync.py`, CLI-18): the
   decide-and-apply logic (register or upload, accept or overwrite, metadata,
   delete) built only on the public file methods, so the fake inherits it too.
-  `busy_retries` (`client/_retry.py`, CLI-17) resends a request answered
-  `409 busy`, in the client and the fake alike.
+  `busy_retries` (`client/_retry.py`, CLI-17) resends a request that starts
+  an operation and was answered `409 busy` (never one made under a held upload
+  reservation), waiting at most `max_busy_wait`, in the client and the fake
+  alike.
 - **testing** (`heliopuddle.testing`) is the harness for applications that call
   hp: `FakeHelioPuddleClient`, an in-memory stand-in for the client's file
   methods, and a pytest plugin (`heliopuddle_fake`, `heliopuddle_store`
