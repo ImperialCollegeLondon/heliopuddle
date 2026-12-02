@@ -168,7 +168,8 @@ can come from one block). Blocks are resolved lazily when a storage location
 is used and cached for 60s, so a block created after startup works without a
 restart. A missing block, or Prefect being unreachable, never stops startup:
 the storage location is `incomplete`, the startup root check skips it with a
-warning, runs that use it fail with a message naming the file, field and
+warning (any other root-check failure of a storage location that uses blocks
+is a warning too, since it is fixed in the Prefect UI), runs that use it fail with a message naming the file, field and
 block, API calls that need it return `409 storage_location_incomplete`, the
 storage-locations API returns `status: incomplete` and `problems`, and the UI
 storage pages show a warning. Resolved values are redacted like the URL

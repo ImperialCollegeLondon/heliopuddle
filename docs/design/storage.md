@@ -151,6 +151,18 @@ running to create it. The storage location is **incomplete** instead:
 
 - the startup root check skips it with a warning naming the file, field and
   block (storage locations that use blocks are checked once Prefect is up);
+  any other failure of a storage location that uses blocks (a `ValueError`
+  for an unknown protocol, a `TypeError` for a bad setting, a missing root
+  with `create_root: false`, an unreachable host) is a warning too, since the
+  fix is in the Prefect UI, which needs the server running. A block-resolved
+  URL whose protocol no installed fsspec filesystem has
+  (`fsspec.get_filesystem_class`) is also a problem, so it shows on the
+  storage pages; the others show when the storage location is used.
+  Storage locations without blocks still fail fast. rclone storage
+  locations are checked in the same pass inside
+  `rclone.wait_limit(HELIOPUDDLE_RCLONE_API_WAIT)`, so another node holding
+  the config lock cannot block startup; a busy lock or failing remote is a
+  warning, a missing root without blocks still a startup error;
 - a run that uses it fails with the same message; other storage locations
   keep working;
 - an API call that needs it returns `409` with

@@ -30,6 +30,8 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 from urllib.parse import urlsplit, urlunsplit
 
+import fsspec
+
 from heliopuddle.config.placeholders import PLACEHOLDER, is_whole_placeholder, substitute
 from heliopuddle.storage.backends import FIRST_LOCATION_SERVER_ONLY, server_only
 from heliopuddle.storage.location import StorageLocation
@@ -379,7 +381,8 @@ def _parse(url: str) -> tuple[str, str, str]:
 
 
 def _url_problems(url: Any, field: str) -> list[str]:
-    """A URL resolved from blocks that cannot be parsed (a credential broke it)."""
+    """Why a URL resolved from blocks cannot be used: it cannot be parsed (a
+    credential broke it) or no installed fsspec filesystem has its protocol."""
     if not isinstance(url, str):
         return [f"{field}: resolves to a {type(url).__name__}, not a URL"]
     try:
@@ -391,6 +394,15 @@ def _url_problems(url: Any, field: str) -> list[str]:
             "in it holds a reserved character such as '/', '?', '#', '@' or '['; put the "
             "credential in storage_options instead, or percent-encode it in the Secret"
         ]
+    chained_or_plain = "::" in url or "://" not in url
+    protocol = None if chained_or_plain else _SCHEME.match(url)
+    if protocol is not None:
+        try:
+            fsspec.get_filesystem_class(protocol.group(0).lower())
+        except (ValueError, ImportError) as e:
+            detail = redact_text(f"{type(e).__name__}: {e}")
+            name = protocol.group(0)
+            return [f"{field}: unknown or unavailable storage protocol {name!r}: {detail}"]
     return []
 
 

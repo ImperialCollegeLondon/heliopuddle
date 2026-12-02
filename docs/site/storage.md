@@ -165,6 +165,15 @@ running to create the block. Until the block exists, the storage location is
 - runs and requests that need it fail with the same message;
 - other storage locations work as normal.
 
+The same goes for a block that exists but is wrong (an unknown protocol in its
+base path, a root that does not exist): the server still starts, logs a
+warning, and you fix the block in the Prefect UI. An unknown protocol also
+shows as a problem on the storage page. Storage locations configured without
+blocks still stop the server when their root is missing and cannot be
+created. An rclone storage location's startup check waits at most
+`HELIOPUDDLE_RCLONE_API_WAIT` for its config (another server may be using
+it); a busy config or an unreachable remote is a warning, not an error.
+
 Blocks are read when a storage location is used and cached for a minute, so a
 block you create or change is picked up within a minute, without a restart.
 
