@@ -74,8 +74,9 @@ storage_locations:
   - name: primary
     url: file:///data
 """
-    with pytest.raises(ConfigError, match=r"first storage location .* cannot be an rclone"):
+    with pytest.raises(ConfigError, match=r"first storage location .* cannot be an rclone") as e:
         load_project(_write(tmp_path, body))
+    assert f"storage location 'remote': {backends.FIRST_LOCATION_SERVER_ONLY}" in str(e.value)
 
 
 @pytest.mark.req("STO-05", "STO-20")

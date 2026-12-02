@@ -26,7 +26,7 @@ from heliopuddle.config.placeholders import (
     is_whole_placeholder,
 )
 from heliopuddle.durations import Duration
-from heliopuddle.storage.backends import server_only
+from heliopuddle.storage.backends import FIRST_LOCATION_SERVER_ONLY, server_only
 
 
 class StorageLocationConfig(BaseModel):
@@ -225,10 +225,7 @@ class ProjectConfig(BaseModel):
         for index, location in enumerate(v):
             location._first = index == 0  # pyright: ignore[reportPrivateUsage]
         if v and server_only(v[0].url):
-            raise ValueError(
-                f"the first storage location ({v[0].name!r}) receives uploads and cannot be an "
-                "rclone storage location; list it after another storage location (STO-05)"
-            )
+            raise ValueError(f"storage location {v[0].name!r}: {FIRST_LOCATION_SERVER_ONLY}")
         return v
 
     @field_validator("rules")

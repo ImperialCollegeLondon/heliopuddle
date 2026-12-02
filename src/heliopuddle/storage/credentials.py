@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 from urllib.parse import urlsplit, urlunsplit
 
 from heliopuddle.config.placeholders import PLACEHOLDER, is_whole_placeholder, substitute
-from heliopuddle.storage.backends import server_only
+from heliopuddle.storage.backends import FIRST_LOCATION_SERVER_ONLY, server_only
 from heliopuddle.storage.location import StorageLocation
 from heliopuddle.storage.redact import is_secret_key, redact_text, register_secret
 
@@ -360,10 +360,7 @@ def resolve(cfg: StorageLocationConfig) -> tuple[str, dict[str, Any]]:
     if not problems and cfg.is_first and server_only(url):
         # The literal URL is checked when the config loads; a block can only
         # be checked once it resolves (STO-05).
-        problems.append(
-            f"{cfg.origin}: the first storage location receives uploads and cannot be "
-            "an rclone storage location; list it after another storage location"
-        )
+        problems.append(f"{cfg.origin}: {FIRST_LOCATION_SERVER_ONLY}")
     if problems:
         raise StorageLocationIncomplete(problems)
     return url, options

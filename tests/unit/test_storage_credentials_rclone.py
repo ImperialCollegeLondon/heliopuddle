@@ -18,6 +18,7 @@ from heliopuddle.server.api.projects._shared import (
     _direct_access,  # pyright: ignore[reportPrivateUsage]
 )
 from heliopuddle.storage import credentials as creds
+from heliopuddle.storage.backends import FIRST_LOCATION_SERVER_ONLY
 from heliopuddle.storage.credentials import StorageLocationIncomplete, location_problems, resolve
 from heliopuddle.storage.redact import redact_text
 from tests.unit.test_storage_credentials import Clock, FakeResolver
@@ -57,8 +58,9 @@ def test_first_location_from_a_block_cannot_resolve_to_rclone(
     blocks.filesystems["primary-fs"] = ("rclone://archive/p", {"config_file": "/x.conf"})
     with pytest.raises(StorageLocationIncomplete) as error:
         resolve(first)
-    assert "first storage location receives uploads" in error.value.problems[0]
-    assert "storage_locations.0" in error.value.problems[0]
+    assert error.value.problems == [
+        f"{tmp_path / 'p.yaml'}: storage_locations.0: {FIRST_LOCATION_SERVER_ONLY}"
+    ]
 
 
 @pytest.mark.req("STO-05", "STO-18")
