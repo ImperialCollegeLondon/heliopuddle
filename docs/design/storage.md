@@ -105,7 +105,10 @@ The resolver returns a Secret's value exactly as stored
 string as JSON and so turns a password `1.50` into the number `1.5`). A
 whole-value placeholder takes a string secret as JSON only when it is a JSON
 object or array, so a password such as `12345` stays a string; every string
-(and number) inside such a value is registered for redaction on its own. A
+inside such a value is registered for redaction on its own, and so is a Secret
+that is a number as a whole (its text). Numbers and booleans inside a JSON
+value are settings and are not registered (hiding `false` or `30` everywhere
+would mangle messages). A
 malformed placeholder is reported by field and expected syntax only, never by
 value, which may hold an inline secret.
 

@@ -202,11 +202,9 @@ def _lookup(kind: str, name: str, what: str, where: str) -> Any:
 
 
 def _register_secrets(value: Any) -> None:
-    """Register every leaf of a secret value for redaction, as it appears in text."""
+    """Register every string in a secret value for redaction."""
     if isinstance(value, str):
         register_secret(value)
-    elif isinstance(value, int | float):  # bool too: substituted as JSON text
-        register_secret(_as_text(value))
     elif isinstance(value, dict):
         for item in value.values():
             _register_secrets(item)
@@ -237,6 +235,11 @@ def _register_block_secrets(basepath: Any, settings: Any) -> None:
 
 def _secret(name: str, where: str) -> Any:
     value = _lookup("secret", name, "Secret", where)
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        # A Secret that is a number (a PIN, say) is substituted as its text.
+        # Not numbers or booleans inside a JSON value: those are settings, and
+        # hiding text such as "false" or "30" everywhere would mangle messages.
+        register_secret(_as_text(value))
     _register_secrets(value)
     return value
 

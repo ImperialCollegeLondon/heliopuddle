@@ -87,6 +87,15 @@ def test_non_text_secret_values_are_redacted(blocks: FakeResolver) -> None:
     assert redact_text("pin 98765, ratio 31.415") == "pin ***, ratio ***"
 
 
+@pytest.mark.req("STO-18")
+def test_numbers_and_booleans_inside_a_json_secret_are_not_redacted(
+    blocks: FakeResolver,
+) -> None:
+    blocks.secrets["opts"] = {"password": "json-pw-1", "timeout": 3600, "anon": False}
+    resolve(_cfg(url="memory://x", storage_options="{{ prefect.blocks.secret.opts }}"))
+    assert redact_text("json-pw-1 3600 false") == "*** 3600 false"
+
+
 # --- text from environment variables is literal ---------------------------------
 
 
