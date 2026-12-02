@@ -107,7 +107,7 @@ def register_file(
 
     if result.needs_verify:
         try:
-            verify_file.fn(result.copy_id)
+            verify_file.fn(result.copy_id, reuse_unknown=True)  # no re-read on a repeat (M8)
         except Exception:
             logger.exception("verify_file(%s) failed; the copy stays pending", result.copy_id)
 

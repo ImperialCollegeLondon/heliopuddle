@@ -79,7 +79,9 @@ the matching rule.
 **API-07 (M2)** `POST /projects/{p}/files/check {path, hash}` returns `{exists,
 hash_matches, file}`. `GET /projects/{p}/files/by-path?path=` returns the live
 file or `404`. A register with the same hash at a live path returns `200` with
-the existing record (re-verifying only if the copy is not `available`). A
+the existing record (re-verifying only if the copy is not `available`; an
+`unknown` copy keeps its last observation, so an unchanged object is not read
+again, SVC-02). A
 different hash returns `409` with the existing record in the body. An
 overwrite updates the same row (new hash and size, `updated_by` set,
 `created_by` kept); from M3 it goes through the upload protocol

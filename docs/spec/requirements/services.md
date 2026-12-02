@@ -11,13 +11,18 @@ a clear message.
 **SVC-02 (M1)** The Prefect task `verify_file(file_storage_location_id)` re-hashes
 the copy in the store. On a match with the registered hash it sets `available`
 and records size, mtime, hash and `last_seen_at`; on a mismatch or a missing
-file it sets `unknown`. The API calls it inline during register. The flow
+file it sets `unknown`. An object whose stat size differs from the registered
+size is `unknown` without being read (it cannot match), and a register (which a
+client may repeat at will) of an `unknown` copy whose size and mtime are those
+recorded at its last mismatch keeps that result without reading the object
+again (amended M7). The API calls it inline during register. The flow
 `verify_files(file_storage_location_ids)` runs the same task for many files
 and is a served deployment. Given the same copy, both paths give the same
 result.
 *Verify:* unit tests for the task (match, mismatch, missing) under
 `prefect_test_harness`; the flow over several files; integration test
-submitting the deployment.
+submitting the deployment; unit tests counting content reads for a wrong
+declared size, a repeated failed register and a changed object.
 
 **SVC-07 (M2)** The Prefect task `delete_file(file_id)` marks every copy
 `deleting`, deletes each from its storage location (an already-missing object

@@ -204,7 +204,8 @@ def test_same_hash_reregister_reverifies_only_when_not_available(ctx: AppContext
     with ctx.sessionmaker() as session:
         f = models.get_file(session, first.file_id)
         assert f is not None
-        assert [c.state for c in f.copies] == [FileState.PENDING, FileState.PENDING]
+        # The unknown copy keeps its state and observation until its verify (M8).
+        assert [c.state for c in f.copies] == [FileState.UNKNOWN, FileState.PENDING]
         assert f.updated_by is None
         assert f.file_metadata is None
 

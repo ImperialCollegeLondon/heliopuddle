@@ -263,7 +263,15 @@ expected hash are unchanged: hash **and** size (the file's registered size)
 match → `available`; otherwise `unknown` (size and mtime recorded when the
 object exists). An owned copy, or one that is `overwriting`, `deleting` or
 `deleted`, is left alone, as is a call whose `generation` is not the current
-one. Verify always reads the content, never a backend-reported md5. A
+one. Verify reads the content, never a backend-reported md5, with two
+exceptions that cannot change the result and keep a client from making the
+server read an object again and again (each read of a large remote object
+costs egress and a thread): an object whose stat size is not the registered
+size is `unknown` without being read, and with `reuse_unknown` (the register
+route) an `unknown` copy whose size and mtime are those recorded at its last
+mismatch keeps that result unread. A register of an `unknown` copy therefore
+keeps the copy's observation (it bumps the generation but does not reset the
+copy to `pending`). Bulk and background verifies read anyway. A
 re-verification that finds the same state, hash, size and mtime writes
 nothing (not even `last_seen_at`, which would bump `updated_at`) and does not
 recompute latest, so a repeated verify moves no change key: a re-verify that

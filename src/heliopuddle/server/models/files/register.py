@@ -139,8 +139,8 @@ class RegisterResult:
         file_id: the file.
         copy_id: its copy in the storage location registered to.
         outcome: what happened.
-        needs_verify: True when the copy was (re)set to ``pending`` and should
-            be verified.
+        needs_verify: True when the copy should be verified: it was (re)set to
+            ``pending``, or it is ``unknown`` and keeps its last observation.
         generation: the copy's generation after the register (a verify
             applies only while it is unchanged).
     """
@@ -381,7 +381,10 @@ def register_file(
         needs_verify = False
     else:
         bump(copy)
-    if needs_verify:
+    # An unknown copy keeps its last observation, so the verify can tell an
+    # unchanged object from a changed one without reading it again (M8).
+    keep = outcome == RegisterOutcome.UNCHANGED and copy.state == FileState.UNKNOWN
+    if needs_verify and not keep:
         copy.state = FileState.PENDING
         copy.size = None
         copy.mtime = None
