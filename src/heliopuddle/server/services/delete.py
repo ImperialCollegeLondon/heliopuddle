@@ -21,6 +21,7 @@ from heliopuddle.server.schemas import FileState
 from heliopuddle.server.services.run_logging import run_logger
 from heliopuddle.server.services.stores import ObservationChanged, observe, store_for
 from heliopuddle.storage import StorageLocation
+from heliopuddle.storage.credentials import StorageLocationIncomplete
 
 logger = run_logger(__name__)
 
@@ -199,20 +200,35 @@ def delete_copies(
     copies: list[CopySnapshot],
     *,
     verify_hash: bool = False,
+    incomplete: list[StorageLocationIncomplete] | None = None,
 ) -> dict[int, FileState]:
     """Run :func:`delete_object` for each owned copy; never raises on store errors.
 
-    A copy whose storage location is not in the loaded config stays
-    ``deleting``. Repairs set ``verify_hash`` to retain the source-content
-    guard of an interrupted move even when size and mtime were preserved.
+    A copy whose storage location is not in the loaded config, or is
+    incomplete (a Prefect block is missing, STO-18), stays ``deleting``: the
+    other copies are still deleted and the finish releases it for a retry.
+    Repairs set ``verify_hash`` to retain the source-content guard of an
+    interrupted move even when size and mtime were preserved.
+
+    Args:
+        ctx: the app context.
+        project: the copies' project.
+        copies: the copies the delete owns.
+        verify_hash: re-hash each object against its verified hash before removal.
+        incomplete: when given, collects the error of each incomplete storage location.
+
+    Returns:
+        The outcome of each copy, keyed by copy id.
     """
     outcomes: dict[int, FileState] = {}
     for snap in copies:
         try:
             store = store_for(ctx, project, snap.storage_location)
-        except LookupError as e:
+        except (LookupError, StorageLocationIncomplete) as e:
             logger.error("delete: %s; the copy stays deleting", e)
             outcomes[snap.copy_id] = FileState.DELETING
+            if isinstance(e, StorageLocationIncomplete) and incomplete is not None:
+                incomplete.append(e)
             continue
         outcomes[snap.copy_id] = (
             delete_object(store, snap, expected_hash=snap.hash)
@@ -265,14 +281,20 @@ def delete_file(file_id: int, user: str | None = None) -> FileState:
     Raises:
         NotFoundError: if the file does not exist or is already deleted.
         CopyBusy: another operation owns one of its copies.
+        StorageLocationIncomplete: a copy's storage location is incomplete
+            (STO-18); raised after the finish, so its copy is left ``deleting``
+            without a token and the other copies are deleted.
     """
     ctx = get_context()
     project, copies = _begin(ctx, file_id, user)
-    outcomes = delete_copies(ctx, project, copies)
+    incomplete: list[StorageLocationIncomplete] = []
+    outcomes = delete_copies(ctx, project, copies, incomplete=incomplete)
     with ctx.write_session() as session:
         file = models.finish_delete(session, file_id, copies, outcomes, updated_by=user)
         deleted = file.deleted_at is not None
         path = file.path
+    if incomplete:
+        raise StorageLocationIncomplete([p for error in incomplete for p in error.problems])
     if deleted:
         logger.info(
             "delete_file: file %s (%s/%s) deleted from %d storage location(s)",

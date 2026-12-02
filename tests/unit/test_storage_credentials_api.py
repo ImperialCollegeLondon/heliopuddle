@@ -168,3 +168,72 @@ def test_storage_location_page_warns_without_javascript() -> None:
     assert "/blocks" not in banner  # no Prefect UI URL known: no link
     ok = ui_client(_incomplete_factory()).get("/projects/demo/storage/ingest").text
     assert "sl-incomplete" not in ok
+
+
+@pytest.mark.req("STO-18", "STO-20")
+def test_openapi_documents_incomplete_and_busy_storage(ctx: AppContext) -> None:
+    paths = create_api(ctx).openapi()["paths"]
+    for path, method in [
+        ("/files/{file_id}", "delete"),
+        ("/files/{file_id}/content", "get"),
+        ("/files/{file_id}/preview", "get"),
+        ("/uploads/{token}/complete", "post"),
+        ("/uploads/{token}/content", "put"),
+    ]:
+        responses = paths[path][method]["responses"]
+        assert "storage_location_incomplete" in responses["409"]["description"], path
+        assert "rclone_busy" in responses["503"]["description"], path
+
+
+@pytest.mark.req("STO-18", "AUTH-07")
+def test_readers_see_config_file_names_not_server_paths(
+    tmp_path: Path,
+    config_dir: Path,
+    migrated_db: Path,
+    blocks: FakeResolver,
+    clock: Clock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from tests.local_auth import add_user, bearer, issue_token, local_context
+
+    ctx = local_context(tmp_path, config_dir, migrated_db)
+    add_user(ctx, "reader", ["hp-reader:demo"])
+    add_user(ctx, "admin", ["hp-admin"])
+    vault = tmp_path / "vault"
+    blocks.secrets["vault-root"] = str(vault)
+    body = _put(vault, "a.dat", b"vault data") | {"storage_location": "vault"}
+    path = str(config_dir / "demo.yaml")
+    with TestClient(create_api(ctx)) as client:
+        admin, reader = (bearer(issue_token(ctx, n)) for n in ("admin", "reader"))
+        file_id = client.post("/projects/demo/files", json=body, headers=admin).json()["id"]
+        del blocks.secrets["vault-root"]
+        clock.now += creds.CACHE_TTL + 1
+
+        listed = client.get("/projects/demo/storage-locations", headers=reader).json()
+        vault_row = next(r for r in listed if r["name"] == "vault")
+        assert vault_row["problems"] == [
+            "demo.yaml: storage_locations.1.url: Prefect Secret block 'vault-root' not found"
+        ]
+        refused = client.get(f"/files/{file_id}/content", headers=reader).json()
+        assert refused["problems"] == vault_row["problems"]
+        assert path not in refused["detail"]
+
+        listed = client.get("/projects/demo/storage-locations", headers=admin).json()
+        assert next(r for r in listed if r["name"] == "vault")["problems"][0].startswith(path)
+    assert path in caplog.text  # the server log keeps the full path
+    ctx.dispose()
+
+
+@pytest.mark.req("STO-18")
+def test_public_problem_shortens_only_absolute_paths() -> None:
+    from heliopuddle.server.api.problems import public_problem
+
+    assert public_problem(
+        "/srv/hp/config/demo.yaml: storage_locations.2: rclone remote 'x' is not defined "
+        "in config file '/etc/rclone/rclone.conf'"
+    ) == (
+        "demo.yaml: storage_locations.2: rclone remote 'x' is not defined "
+        "in config file 'rclone.conf'"
+    )
+    unchanged = "demo.yaml: storage_locations.1.url: resolves to file:///data/x"
+    assert public_problem(unchanged) == unchanged

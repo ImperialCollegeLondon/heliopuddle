@@ -154,6 +154,12 @@ block's settings:
 Prefect stores a `RemoteFileSystem` block's settings as plain text, so keep
 secrets in Secret blocks and refer to them with placeholders.
 
+If you change the block's base path, heliopuddle treats it like a changed
+`url`: it assumes the data moved with it, marks the copies there for a
+re-check and starts a full index of the storage location straight away (no
+restart needed). Until that index has run, those copies cannot be
+downloaded.
+
 ### When a block is missing
 
 The server starts even if a block does not exist yet, since you need it
@@ -161,8 +167,13 @@ running to create the block. Until the block exists, the storage location is
 **incomplete**:
 
 - its storage page and the storage list show a warning saying what is
-  missing, with a link to Prefect's blocks page;
-- runs and requests that need it fail with the same message;
+  missing, with a link to Prefect's blocks page (file paths on the server
+  are shortened to file names except for `hp-admin`; the server log has them
+  in full);
+- runs and requests that need it fail with the same message (the API answers
+  `409` with `reason: storage_location_incomplete`); nothing is left half
+  done, so the same request (a delete, an upload's complete) works once the
+  block exists. A delete still removes the file's other copies;
 - other storage locations work as normal.
 
 The same goes for a block that exists but is wrong (an unknown protocol in its

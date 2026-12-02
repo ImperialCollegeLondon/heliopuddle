@@ -12,12 +12,13 @@ from heliopuddle.server.api.deps import (
     file_project,
     requires,
 )
-from heliopuddle.server.api.errors import busy
+from heliopuddle.server.api.errors import INCOMPLETE, busy
 from heliopuddle.server.api.files._shared import read_file
 from heliopuddle.server.auth.roles import ROLE_WRITER
 from heliopuddle.server.schemas import (
     AcceptRequest,
     FileRead,
+    StorageLocationIncompleteError,
 )
 from heliopuddle.server.services.accept import (
     AmbiguousCopyError,
@@ -35,7 +36,11 @@ router = APIRouter()
     response_model=FileRead,
     responses={
         404: {"description": "Unknown or deleted file, or unknown storage location"},
-        409: {"description": "The copy is not unknown, or its object is not in the store"},
+        409: {
+            "model": StorageLocationIncompleteError,
+            "description": "The copy is not unknown, or its object is not in the store; "
+            f"or {INCOMPLETE}",
+        },
         422: {"description": "No storage location given and not exactly one unknown copy"},
     },
 )

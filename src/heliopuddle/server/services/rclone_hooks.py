@@ -25,6 +25,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
+from fsspec.core import url_to_fs
+
 from heliopuddle.server.services.concurrency import ensure_concurrency_limit, hp_concurrency
 from heliopuddle.settings import Settings
 from heliopuddle.storage import backends, rclone
@@ -190,13 +192,15 @@ def rclone_problems(url: str, options: dict[str, Any]) -> list[str]:
     except rclone.RcloneUnavailable as e:
         return [str(e)]
     try:
-        source = rclone.source_from_options(options)
+        # The filesystem parses its own URL and options (config source, verify mode).
+        fs, root = url_to_fs(url, **options)
+        source: rclone.ConfigSource = fs.source
+        remote = fs.split(root)[0].removesuffix(":")
     except rclone.RcloneConfigError as e:
         return [str(e)]
     remotes = _cache.remotes(source)
     if isinstance(remotes, str):
         return [remotes]
-    remote = url.split("://", 1)[1].split("/", 1)[0]
     if remote not in remotes:
         return [f"rclone remote {remote!r} is not defined in {source.describe()}"]
     return []

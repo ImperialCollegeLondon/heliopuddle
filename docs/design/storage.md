@@ -138,16 +138,24 @@ quotes neither the URL nor the error, saying to move the credential into
 
 Because that configured `url` does not change when a block's base path (or a
 whole-URL Secret) does, a moved root is detected on open instead:
-`stores.note_resolved_root` (called by `store_for` and the index's
-`resolve_location`) compares the credential-free resolved root
-(`credentials.root_identity`: scheme, host, port and path; it never raises,
-and gives `unparseable:<scheme>` for a URL that cannot be parsed) with
-`storage_location.resolved_root`. The first one is recorded; a different one
+`stores.note_root` (called by `store_for` with the root of the store it
+opened, and by the index's `resolve_location`) compares the credential-free
+resolved root (`credentials.root_identity`: scheme, host, port and path; it
+never raises, and gives `unparseable:<scheme>` for a URL that cannot be
+parsed) with `storage_location.resolved_root`, read under the row lock the
+reset takes, so processes that see the same move reset once. The first one is
+recorded; a different one
 resets the storage location exactly as a changed `url` does
 (`models.storage_location_moved`: copies pending re-check, generations
-bumped, index progress dropped). A per-process cache skips the database while
+bumped, index progress dropped) and then, outside that transaction, submits
+an adoption `index_full` run of it at once (`deploy_adopt.submit_adoption_run`,
+with the adoption idempotency key, so processes that see the same move create
+one run), since the copies would otherwise stay pending until the next start.
+A failed submission is logged; the next start adopts it. A per-process cache skips the database while
 the root is unchanged, and nothing is recorded while the blocks cannot be
-resolved.
+resolved. A changed configured `url` (reset by `sync_config`) clears
+`resolved_root`, so the first open afterwards records the new root instead of
+resetting a second time.
 
 **A missing block never stops startup**, because the user needs the server
 running to create it. The storage location is **incomplete** instead:
@@ -175,6 +183,11 @@ running to create it. The storage location is **incomplete** instead:
 - the storage-locations API returns `status: ok | incomplete` and
   `problems: [str]`, and the UI's storage pages show a warning with the
   problems and a link to the Prefect blocks page.
+
+Problems in API answers (both of the above) name absolute server paths (the
+project file, an rclone `config_file`) by file name only, except for
+`hp-admin` (`server/api/problems.py`); the server log keeps the full text.
+Block names are shown, since the user needs them to create the block.
 
 A missing rclone config block, a Prefect server that cannot be reached and an
 rclone binary that cannot be found or downloaded make a storage location
@@ -262,9 +275,16 @@ budget), and one nobody holds any more releases its slots without starting
 rcd, or closes when idle.
 Services wait for slots without limit; API requests wait at most
 `HELIOPUDDLE_RCLONE_API_WAIT` (default `30s`) and then answer `503` with
-`reason: rclone_busy` and `Retry-After`. `RcloneBusyError` is a `TimeoutError`
-(an `OSError`), so the content, preview and upload services and routers
-re-raise it before their generic storage-failure handlers. Throughput on one
+`reason: rclone_busy` and `Retry-After`. `RcloneBusyError` derives from the
+generic `heliopuddle.storage.StorageBusyError` (`storage/busy.py`), a
+`TimeoutError` (an `OSError`), so the content, preview, upload and delete
+services and routers re-raise it before their generic storage-failure
+handlers. The server names only the generic `StorageBusyError` and
+`heliopuddle.storage.wait_limit` (in `backends.py`, wrapping the rclone
+package's); apart from its wiring module `server/services/rclone_hooks.py`
+it never imports the rclone package (a unit test checks this). The
+wiring's problem check parses an rclone URL and its options with the
+filesystem itself (`url_to_fs`, `RcloneFileSystem.split`). Throughput on one
 config is serialised cluster-wide.
 
 The lock and the block store are hooks the server registers

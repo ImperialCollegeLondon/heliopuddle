@@ -40,13 +40,26 @@ def record_index_progress(
     at: datetime,
     *,
     expected_url: str | None = None,
+    expected_root: str | None = None,
 ) -> IndexProgress:
     """Upsert ``last_full_at`` or ``last_incremental_at`` for a storage location.
 
     The index flows call this only on success, holding the storage location's
     concurrency limit, so two writers never race on the insert.
+
+    Args:
+        session: a session in a write transaction; the caller commits.
+        storage_location_id: the storage location.
+        mode: which watermark to advance.
+        at: the watermark.
+        expected_url: when given, the configured URL the run indexed; with
+            ``expected_root`` (its ``resolved_root`` when the run started),
+            progress is refused if either changed since (a moved root).
+
+    Raises:
+        RuntimeError: the storage location changed while indexing.
     """
-    _check_progress_storage(session, storage_location_id, expected_url)
+    _check_progress_storage(session, storage_location_id, expected_url, expected_root)
     progress = session.get(IndexProgress, storage_location_id, with_for_update=True)
     if progress is None:
         progress = IndexProgress(storage_location_id=storage_location_id)
@@ -67,12 +80,30 @@ def record_index_progress(
 
 
 def _check_progress_storage(
-    session: Session, storage_location_id: int, expected_url: str | None
+    session: Session,
+    storage_location_id: int,
+    expected_url: str | None,
+    expected_root: str | None,
 ) -> None:
+    """Refuse progress when the storage location's URL or resolved root changed (SVC-12, STO-19).
+
+    A block's base path can move without the configured URL changing, so the
+    resolved root is compared too.
+    """
     if expected_url is None:
         return
-    storage = session.get(StorageLocation, storage_location_id, with_for_update={"key_share": True})
-    if storage is None or not storage.active or storage.url.rstrip("/") != expected_url.rstrip("/"):
+    storage = session.get(
+        StorageLocation,
+        storage_location_id,
+        with_for_update={"key_share": True},
+        populate_existing=True,
+    )
+    if (
+        storage is None
+        or not storage.active
+        or storage.url.rstrip("/") != expected_url.rstrip("/")
+        or storage.resolved_root != expected_root
+    ):
         raise RuntimeError("storage location changed while indexing; progress was not advanced")
 
 
@@ -118,11 +149,15 @@ def save_index_checkpoint(
     checkpoint: IndexCheckpoint,
     *,
     expected_url: str | None = None,
+    expected_root: str | None = None,
 ) -> None:
-    """Persist only completed work, leaving completed-chain watermarks unchanged."""
-    # Config URL resets take this same storage-row lock before deleting progress.
+    """Persist only completed work, leaving completed-chain watermarks unchanged.
+
+    ``expected_url`` and ``expected_root`` guard as in :func:`record_index_progress`.
+    """
+    # URL and root resets take this same storage-row lock before deleting progress.
     # It also fences the first checkpoint insert, where no progress row exists.
-    _check_progress_storage(session, storage_location_id, expected_url)
+    _check_progress_storage(session, storage_location_id, expected_url, expected_root)
     row = session.get(IndexProgress, storage_location_id, with_for_update=True)
     if row is None:
         row = IndexProgress(storage_location_id=storage_location_id)

@@ -22,6 +22,7 @@ from heliopuddle.server.services.deploy import (
     storage_locations_to_adopt,
     submit_adoption_runs,
 )
+from heliopuddle.server.services.deploy_adopt import submit_adoption_run
 from tests.unit._index_deploy_helpers import (  # noqa: F401
     _no_reconcile_deployments,
     index_full,
@@ -118,6 +119,43 @@ SECONDARY = "index_full/index-full-p1-sl2-demo-secondary"
 def test_choose_adoption_key(runs: list[Any], expected: tuple[str, bool]) -> None:
     assert choose_adoption_key(_FakeClient(runs), PRIMARY, 1) == expected  # type: ignore[arg-type]
     assert adoption_key(1, 2) == "adopt-sl1-g2"
+
+
+@pytest.mark.req("SVC-12", "SVC-18", "STO-19")
+def test_submit_one_adoption_run(caplog: pytest.LogCaptureFixture) -> None:
+    """A storage location whose root moved while serving is re-checked at once."""
+    submitted: list[tuple[str, dict[str, Any]]] = []
+
+    def run(name: str, **kwargs: Any) -> Any:
+        submitted.append((name, kwargs))
+        return types.SimpleNamespace(id="run-1")
+
+    ids = {"project_id": 1, "storage_location_id": 1}
+    assert submit_adoption_run("demo", "primary", **ids, client=_FakeClient(), run=run) == "run-1"  # type: ignore[arg-type]
+    assert submitted == [
+        (
+            PRIMARY,
+            {
+                "parameters": {"project": "demo", "storage_location": "primary"},
+                "idempotency_key": "adopt-sl1-g1",
+                "timeout": 0,
+                "tags": [ADOPTION_TAG],
+                "as_subflow": False,
+            },
+        )
+    ]
+    # racing processes: an unfinished adoption run is reused, nothing new is created
+    unfinished = _FakeClient([(PRIMARY, "adopt-sl1-g1", "SCHEDULED")])
+    submitted.clear()
+    assert submit_adoption_run("demo", "primary", **ids, client=unfinished, run=run) is None  # type: ignore[arg-type]
+    assert [k["idempotency_key"] for _, k in submitted] == ["adopt-sl1-g1"]
+
+    def down(name: str, **kwargs: Any) -> Any:
+        raise RuntimeError("no Prefect")
+
+    with caplog.at_level(logging.ERROR):
+        assert submit_adoption_run("demo", "primary", **ids, client=_FakeClient(), run=down) is None  # type: ignore[arg-type]
+    assert "Submitting the adoption run of demo/primary failed" in caplog.text
 
 
 @pytest.mark.req("SVC-13", "SVC-18")

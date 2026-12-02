@@ -22,9 +22,9 @@ def sync_config(session: Session, projects: Mapping[str, ProjectConfig]) -> None
     ``accept_external_changes`` follow the config. Projects missing from config
     are left as they are.
 
-    A changed ``url`` logs a warning and resets the storage location's copies
+    A changed ``url`` logs a warning, resets the storage location's copies
     for a re-check (:func:`heliopuddle.server.models.index.reset_observations`,
-    SVC-12).
+    SVC-12) and clears its ``resolved_root``.
 
     Args:
         session: an open session; the caller commits.
@@ -56,8 +56,13 @@ def sync_config(session: Session, projects: Mapping[str, ProjectConfig]) -> None
 
 
 def _url_changed(session: Session, row: StorageLocation, project: str, new_url: str) -> None:
-    """Treat a storage location's new URL as "the disk moved, with its data" (SVC-12)."""
+    """Treat a storage location's new URL as "the disk moved, with its data" (SVC-12).
+
+    The resolved root recorded for the old URL is forgotten, so the first
+    open under the new one records its root instead of resetting again.
+    """
     storage_location_moved(session, row, project, row.url, new_url)
+    row.resolved_root = None
 
 
 def storage_location_moved(
@@ -86,9 +91,10 @@ def storage_location_moved(
     logger.warning(
         "The URL of storage location %r of project %r changed from %s to %s. hp assumes the "
         "data moved with it: %d copies are now pending re-check (hash and size kept, "
-        "observations cleared) and index progress is reset, so the next full index (the "
-        "adoption run on start) re-checks every copy against the new root: same content "
-        "becomes available, different content unknown, absent copies deleted or missing.",
+        "observations cleared) and index progress is reset, so the next full index (an "
+        "adoption run, submitted on start for a changed url and at once for a moved block "
+        "root) re-checks every copy against the new root: same content becomes available, "
+        "different content unknown, absent copies deleted or missing.",
         row.name,
         project,
         old,

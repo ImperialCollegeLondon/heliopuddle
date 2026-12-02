@@ -188,7 +188,8 @@ config error. A missing block marks the storage location `incomplete`
 (STO-18). When the root a block (or a whole-URL Secret) resolves to changes,
 even after startup, the storage location is reset as for a changed `url`
 (SVC-12): copies pending re-check, generations bumped, index progress
-dropped. The comparison uses the credential-free root stored in
+dropped, and an adoption full index is submitted at once to re-check them
+(no restart needed). The comparison uses the credential-free root stored in
 `storage_location.resolved_root`.
 *Verify:* unit tests with a fake resolver (including a moved root resetting the
 copies); integration test with a real block.

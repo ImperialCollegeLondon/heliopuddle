@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Request
 
 from heliopuddle.server import models
 from heliopuddle.server.api.deps import Ctx, CurrentPrincipal, require_project, requires
+from heliopuddle.server.api.problems import sees_paths
 from heliopuddle.server.api.projects._shared import storage_location_read
 from heliopuddle.server.auth.roles import ROLE_CLIENT_STORAGE_READ_WRITE, ROLE_READER
 from heliopuddle.server.schemas import StorageLocationRead
@@ -36,6 +37,7 @@ def list_storage_locations(
                     progress.get(row.id),
                     ctx.storage_location_config(project, row.name) if row.active else None,
                     include_url=include_url,
+                    full_paths=sees_paths(principal),
                 )
             )
             for row in rows

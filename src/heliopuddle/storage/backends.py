@@ -29,6 +29,10 @@ needs a change anywhere else (at most a line here):
 9. **An md5 the backend vouches for** (:func:`verified_md5`): hp's ``rclone``
    filesystem remembers the md5 of objects it wrote and verified with the
    provider's own hash, so reading them back can be skipped.
+10. **How long to wait for a busy backend** (:func:`wait_limit`): only the
+    rclone backend waits (for a config's lock); the server bounds that wait
+    per API request and answers ``503`` on
+    :class:`~heliopuddle.storage.busy.StorageBusyError`.
 
 hp's own ``rclone`` filesystem (``heliopuddle/storage/rclone/``) is a backend
 package like the others; it answers the free-space and verified-md5 questions
@@ -45,7 +49,7 @@ import base64
 import binascii
 import contextlib
 import shutil
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, Any, cast
@@ -83,6 +87,25 @@ if "rclone" not in known_implementations:
     fsspec.register_implementation(
         "rclone", "heliopuddle.storage.rclone.fs.RcloneFileSystem", clobber=False
     )
+
+
+@contextlib.contextmanager
+def wait_limit(seconds: float | None) -> Iterator[None]:
+    """Within this block, wait at most ``seconds`` for a busy backend (None: no limit).
+
+    Only hp's rclone backend waits (for an rclone config's cluster-wide lock,
+    STO-20); past the limit it raises
+    :class:`~heliopuddle.storage.busy.StorageBusyError`. API requests use a
+    limit; services wait without one.
+
+    Args:
+        seconds: the longest wait.
+    """
+    from heliopuddle.storage.rclone import wait_limit as rclone_wait_limit
+
+    with rclone_wait_limit(seconds):
+        yield
+
 
 #: fsspec protocols of object stores (S3 and S3-compatible, GCS, Azure Blob and
 #: ADLS, Alibaba OSS, Cloudflare R2).

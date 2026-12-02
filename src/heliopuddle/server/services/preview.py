@@ -20,9 +20,8 @@ from heliopuddle.server.context import get_context
 from heliopuddle.server.schemas import FilePreview
 from heliopuddle.server.services.content import readable_copies
 from heliopuddle.server.services.stores import store_for
-from heliopuddle.storage import backends
+from heliopuddle.storage import StorageBusyError, backends
 from heliopuddle.storage.credentials import StorageLocationIncomplete
-from heliopuddle.storage.rclone import RcloneBusyError
 
 CACHE_SIZE = 64
 """Previews kept in memory per server process."""
@@ -108,7 +107,7 @@ def preview_file(file_id: int) -> FilePreview:
         except StorageLocationIncomplete as error:
             incomplete = error  # another copy may be readable
             continue
-        except RcloneBusyError:
+        except StorageBusyError:
             raise  # answered 503 with Retry-After by the API
         except StorageReadError as error:
             raise OSError(str(error)) from None
