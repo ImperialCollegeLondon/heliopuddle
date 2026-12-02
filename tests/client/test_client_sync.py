@@ -1,0 +1,97 @@
+"""CLI-18 details of ``sync_file`` against a mock transport, at the client's dependency floors.
+
+Imports only what the core install provides (see test_client_floor.py).
+"""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from heliopuddle.client import HelioPuddleClient, SyncAction
+from heliopuddle.client import _sync as sync_module
+from heliopuddle.client import _uploads as uploads_module
+
+NOW = "2026-01-02T03:04:05Z"
+DATA = b"local content"
+DIGEST = hashlib.md5(DATA).hexdigest()
+PROJECT = {"name": "demo", "storage_locations": ["primary", "secondary"]}
+FORBIDDEN = {"detail": "no", "required_roles": ["hp-client-storage-read-write"]}
+
+
+def _copy(location: str, state: str) -> dict[str, Any]:
+    return {"storage_location": location, "state": state, "updated_at": NOW}
+
+
+def _record(*copies: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": 7,
+        "project": "demo",
+        "path": "a/x.txt",
+        "name": "x.txt",
+        "series_id": 3,
+        "size": len(DATA),
+        "hash": DIGEST,
+        "hash_algo": "md5",
+        "metadata": None,
+        "is_latest": True,
+        "created_at": NOW,
+        "updated_at": NOW,
+        "storage_locations": list(copies),
+    }
+
+
+def _routed(routes: dict[str, list[httpx.Response]]) -> tuple[HelioPuddleClient, list[str]]:
+    """A client whose answers are queued per ``METHOD path``; ``sent`` lists every request."""
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        key = f"{request.method} {request.url.path.removeprefix('/api/v1')}"
+        sent.append(key)
+        return routes[key].pop(0)
+
+    http = httpx.Client(base_url="http://hp/api/v1", transport=httpx.MockTransport(handler))
+    return HelioPuddleClient("http://hp/api/v1", "demo", user="alice", http_client=http), sent
+
+
+@pytest.fixture
+def local(tmp_path: Path) -> Path:
+    path = tmp_path / "x.txt"
+    path.write_bytes(DATA)
+    return path
+
+
+@pytest.mark.req("CLI-18")
+def test_sync_file_hashes_the_local_file_once(monkeypatch: pytest.MonkeyPatch, local: Path) -> None:
+    hashed: list[Path] = []
+    real = sync_module.file_digest
+
+    def counting(path: Path, *args: Any, **kwargs: Any) -> tuple[str, int]:
+        hashed.append(Path(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(sync_module, "file_digest", counting)
+    monkeypatch.setattr(uploads_module, "file_digest", counting)
+    available = _record(_copy("primary", "available"))
+    client, sent = _routed(
+        {
+            "GET /projects/demo/files/by-path": [httpx.Response(404, json={"detail": "none"})],
+            "GET /projects/demo": [httpx.Response(200, json=PROJECT)] * 2,
+            "GET /projects/demo/storage-locations/primary": [httpx.Response(403, json=FORBIDDEN)],
+            "POST /projects/demo/uploads": [
+                httpx.Response(200, json={"mode": "new", "token": "tok", "write_path": "a/x.txt"})
+            ],
+            "PUT /uploads/tok/content": [httpx.Response(204)],
+            "POST /uploads/tok/complete": [httpx.Response(200, json=available)],
+        }
+    )
+
+    result = client.sync_file(local, "a/x.txt")
+
+    assert result.action == SyncAction.ADDED
+    assert hashed == [local]
+    assert "POST /uploads/tok/complete" in sent

@@ -123,6 +123,7 @@ class HelioPuddleClient(SyncMixin, UsersMixin, RulesMixin, UploadsMixin, Content
         self.project = project
         self.user = user
         self.user_header = user_header
+        self._default_location = None
         self._owns_http = http_client is None
         self._http = (
             http_client

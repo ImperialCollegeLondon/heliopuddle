@@ -214,6 +214,10 @@ class FakeHelioPuddleClient(SyncMixin, ChangesMixin, FindAllMixin):
         """The method name of every recorded call, in order."""
         return [c.method for c in self.calls]
 
+    def _default_storage_location(self) -> str:
+        """The first storage location, the default (the client's hook for ``sync_file``)."""
+        return self.storage_locations[0]
+
     # -- client API: reads -------------------------------------------------------
 
     def health(self) -> HealthResponse:

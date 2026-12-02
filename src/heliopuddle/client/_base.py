@@ -33,6 +33,7 @@ class ClientBase:
     user_header: str
     busy_retries: int
     max_busy_wait: float
+    _default_location: str | None
     _owns_http: bool
     _http: httpx.Client
     _auth: AuthSession
@@ -248,14 +249,25 @@ class ClientBase:
         """
         project = self._project()
         if name is None:
-            info = ProjectRead.model_validate(self._request("GET", f"/projects/{project}").json())
-            if not info.storage_locations:
-                raise NotFoundError(404, f"project {self.project!r} has no storage location")
-            name = info.storage_locations[0]
+            name = self._default_storage_location()
         row = self._request(
             "GET", f"/projects/{project}/storage-locations/{quote(name, safe='')}"
         ).json()
         return StorageLocationDetail.model_validate(row)
+
+    def _default_storage_location(self) -> str:
+        """The project's first (active) storage location, the API's default; cached.
+
+        Raises:
+            NotFoundError: unknown project, or it has no active storage location.
+        """
+        if self._default_location is None:
+            response = self._request("GET", f"/projects/{self._project()}")
+            info = ProjectRead.model_validate(response.json())
+            if not info.storage_locations:
+                raise NotFoundError(404, f"project {self.project!r} has no storage location")
+            self._default_location = info.storage_locations[0]
+        return self._default_location
 
     def _transfer_location(self, name: str | None = None) -> StorageLocationDetail | None:
         """The storage location for direct access, or None to transfer through the API.

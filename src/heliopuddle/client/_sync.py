@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from heliopuddle.client.errors import ConflictError, NotFoundError, SyncError
-from heliopuddle.server.schemas import FileRead, FileState
+from heliopuddle.server.schemas import FileCreate, FileRead, FileState
 from heliopuddle.storage.hashing import file_digest
 
 
@@ -59,12 +59,16 @@ class SyncMixin:
     """``sync_file`` and ``sync_removed`` of the client and the fake (CLI-18)."""
 
     get_file_by_path: Callable[..., FileRead]
-    register_file: Callable[..., FileRead]
-    add_file: Callable[..., FileRead]
     accept_file: Callable[..., FileRead]
     update_metadata: Callable[..., FileRead]
     set_content_date: Callable[..., FileRead]
     remove_file: Callable[..., FileRead]
+    # Internal hooks of the client and the fake: ``add_file`` with a known
+    # digest and ``register_file``, each also telling whether it wrote or
+    # created anything, and the name of the default storage location.
+    _upload: Callable[..., tuple[FileRead, bool]]
+    _register: Callable[[FileCreate], tuple[FileRead, bool]]
+    _default_storage_location: Callable[[], str]
 
     def sync_file(
         self,
@@ -139,7 +143,8 @@ class SyncMixin:
             action = SyncAction.ADDED if current is None else SyncAction.UPDATED
             return SyncResult(action, current)
 
-        put = _Put(source, path, digest, size, storage_location, metadata, content_date, in_place)
+        location = storage_location or self._default_storage_location()
+        put = _Put(source, path, digest, size, location, metadata, content_date, in_place)
         record: FileRead | None = None
         action = SyncAction.UPDATED
         if current is None:
@@ -205,21 +210,28 @@ class SyncMixin:
 
     def _sync_new(self, put: _Put) -> FileRead:
         if put.in_place:
-            return self.register_file(
-                put.path,
-                put.digest,
-                put.size,
-                put.storage_location,
-                put.metadata,
+            body = FileCreate(
+                path=put.path,
+                hash=put.digest,
+                size=put.size,
+                storage_location=put.storage_location,
+                metadata=put.metadata,
                 content_date=put.content_date,
             )
-        return self.add_file(
+            return self._register(body)[0]
+        return self._add(put, overwrite=False)
+
+    def _add(self, put: _Put, *, overwrite: bool) -> FileRead:
+        """``add_file`` of the local file, without hashing it again."""
+        return self._upload(
             put.source,
             put.path,
             put.storage_location,
             put.metadata,
+            overwrite=overwrite,
             content_date=put.content_date,
-        )
+            digest=(put.digest, put.size),
+        )[0]
 
     def _sync_replace(self, put: _Put, current: FileRead) -> FileRead:
         if put.in_place and copy_state(current, put.storage_location) == FileState.UNKNOWN:
@@ -227,14 +239,7 @@ class SyncMixin:
             accepted = self.accept_file(current.id, storage_location=put.storage_location)
             if accepted.hash == put.digest:
                 return accepted
-        return self.add_file(
-            put.source,
-            put.path,
-            put.storage_location,
-            put.metadata,
-            overwrite=True,
-            content_date=put.content_date,
-        )
+        return self._add(put, overwrite=True)
 
     def _apply_record_changes(
         self, record: FileRead, metadata: dict[str, Any] | None, content_date: datetime | None
@@ -254,16 +259,16 @@ class _Put:
     path: str
     digest: str
     size: int
-    storage_location: str | None
+    storage_location: str
     metadata: dict[str, Any] | None
     content_date: datetime | None
     in_place: bool
 
 
-def copy_state(record: FileRead, storage_location: str | None) -> FileState | None:
-    """The state of the record's copy in ``storage_location`` (None: its first copy)."""
+def copy_state(record: FileRead, storage_location: str) -> FileState | None:
+    """The state of the record's copy in ``storage_location``; None if it has none there."""
     for copy in record.storage_locations:
-        if storage_location is None or copy.storage_location == storage_location:
+        if copy.storage_location == storage_location:
             return copy.state
     return None
 

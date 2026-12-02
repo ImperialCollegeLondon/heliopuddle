@@ -122,16 +122,49 @@ class UploadsMixin(ClientBase):
                 from complete if the reservation was taken over).
         """
         check_version_override(version_number, version_text)
-        source = Path(local_path)
+        record, _ = self._upload(
+            Path(local_path),
+            path,
+            storage_location,
+            metadata,
+            overwrite=overwrite,
+            content_date=content_date,
+            version_number=version_number,
+            version_text=version_text,
+        )
+        return record
+
+    def _upload(
+        self,
+        source: Path,
+        path: str,
+        storage_location: str | None,
+        metadata: dict[str, Any] | None,
+        *,
+        overwrite: bool = False,
+        content_date: datetime | None = None,
+        version_number: int | None = None,
+        version_text: str | None = None,
+        digest: tuple[str, int] | None = None,
+    ) -> tuple[FileRead, bool]:
+        """:meth:`add_file`, also telling whether anything was written.
+
+        Args:
+            digest: the source's md5 and size when the caller already has them
+                (:meth:`sync_file`), so it is not read twice; None hashes it.
+
+        Returns:
+            The record, and False when the server answered ``unchanged``.
+        """
         if not source.is_file():
             raise FileNotFoundError(f"not a file: {source}")
         project = self._project()
         location = self._transfer_location(storage_location)
-        digest, size = file_digest(source)
+        md5_hex, size = digest if digest is not None else file_digest(source)
 
         body = UploadRequest(
             path=path,
-            hash=digest,
+            hash=md5_hex,
             size=size,
             storage_location=location.name if location is not None else storage_location,
             overwrite=overwrite,
@@ -149,7 +182,7 @@ class UploadsMixin(ClientBase):
         if reservation.mode == "unchanged":
             if reservation.file is None:
                 raise HelioPuddleError(response.status_code, "unchanged upload without a record")
-            return reservation.file
+            return reservation.file, False
         if reservation.token is None or reservation.write_path is None:
             raise HelioPuddleError(response.status_code, "reservation without token or write_path")
 
@@ -185,7 +218,7 @@ class UploadsMixin(ClientBase):
                     )
                     store.write(reservation.write_path, GuardedReader(raw, renewer))  # type: ignore[arg-type]
                 renewer.raise_if_lost()
-                return self._complete_upload(token, renewer)
+                return self._complete_upload(token, renewer), True
         except BaseException:
             with contextlib.suppress(Exception):
                 self._request("DELETE", f"/uploads/{token}", retry_busy=False)
@@ -253,12 +286,16 @@ class UploadsMixin(ClientBase):
             version_number=version_number,
             version_text=version_text,
         )
+        return self._register(body)[0]
+
+    def _register(self, body: FileCreate) -> tuple[FileRead, bool]:
+        """:meth:`register_file`; also True when it created a new file (``201``)."""
         response = self._request(
             "POST",
             f"/projects/{self._project()}/files",
             json=body.model_dump(mode="json", exclude_none=True),
         )
-        return FileRead.model_validate(response.json())
+        return FileRead.model_validate(response.json()), response.status_code == 201
 
     def _complete_upload(self, token: str, renewer: Renewer) -> FileRead:
         for attempt in range(COMPLETE_MAX_ATTEMPTS):
