@@ -116,6 +116,7 @@ export HELIOPUDDLE_DEMO_DATA=/tmp/hp-keycloak-demo     # the stores of both proj
 mkdir -p "$HELIOPUDDLE_DEMO_DATA/demo" "$HELIOPUDDLE_DEMO_DATA/other"
 
 HELIOPUDDLE_CONFIG_DIR=examples/keycloak/projects \
+HELIOPUDDLE_ALLOWED_LOCAL_ROOTS="$HELIOPUDDLE_DEMO_DATA" \
 HELIOPUDDLE_AUTH_MODE=oidc \
 HELIOPUDDLE_OIDC_ISSUER=http://localhost:8180/realms/heliopuddle \
 HELIOPUDDLE_OIDC_CLIENT_ID=heliopuddle \

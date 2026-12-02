@@ -53,7 +53,9 @@ def test_reregister_same_hash_is_200_and_verifies_only_when_needed(
 
     calls: list[int] = []
     real = register_api.verify_file.fn
-    monkeypatch.setattr(register_api.verify_file, "fn", lambda i: calls.append(i) or real(i))
+    monkeypatch.setattr(
+        register_api.verify_file, "fn", lambda i, **kw: calls.append(i) or real(i, **kw)
+    )
     again = client.post("/projects/demo/files", json=body | {"hash": body["hash"].upper()})
     assert again.status_code == 200
     assert again.json()["id"] == first.json()["id"]

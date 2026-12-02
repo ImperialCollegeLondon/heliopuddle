@@ -89,6 +89,18 @@ def _use_rclone(rclone_binary: str) -> Iterator[None]:
     configure(binary=None, idle=2.0)
 
 
+@pytest.fixture(autouse=True)
+def dav_on_this_machine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The WebDAV container is published on this machine, which hp refuses (STO-25).
+
+    These tests are about the rclone backend, not that rule, so they let an rclone
+    remote reach this machine.
+    """
+    from heliopuddle.storage.rclone import config
+
+    monkeypatch.setattr(config, "is_this_machine", lambda host: False)
+
+
 @pytest.fixture
 def dav_config(rclone_binary: str, webdav: str, tmp_path: Path) -> Path:
     """An rclone.conf with a ``webdav`` remote ``dav`` (password obscured, as rclone stores it)."""

@@ -17,7 +17,7 @@ Roles:
 | `hp-reader` | read access (except backend connection details), and `POST files/check` |
 | `hp-writer` | register, uploads, metadata and rules-ignore changes, accept; plus read |
 | `hp-deleter` | `DELETE /files/{id}`; plus read |
-| `hp-operator` | `POST runs`, rule enable, disable and trigger; plus read |
+| `hp-operator` | `POST runs`, rule enable, disable and trigger; plus read. A one-off run (`rule_once`) that can remove or replace copies (`delete`, `move`, or `overwrite: true`) also needs `hp-deleter` on the project |
 | `hp-client-storage-read-write` | backing-storage credentials and direct read/write access; plus API read |
 | `hp-admin` | everything, and user management |
 
@@ -257,13 +257,15 @@ bearer call, a project-scoped role, introspection on delete. No automated e2e.
 **AUTH-18 (M6A)** **Login throttling.** `POST /auth/token` and the UI's
 `POST /login` share an in-process limiter. More than
 `HELIOPUDDLE_LOGIN_MAX_FAILURES` (default 10) consecutive failures for one
-username (case-insensitive), or `HELIOPUDDLE_LOGIN_MAX_FAILURES_PER_IP`
-(default 100) from one client address, within `HELIOPUDDLE_LOGIN_WINDOW`
-(default `15m`) get `429` with `Retry-After` (API) or a friendly message (UI)
-until the window ends, even with the right password. A success resets the
-username's count. The counters are per process.
-*Verify:* unit tests with an injectable clock: per-username, per-address,
-reset on success, expiry, and the UI message.
+username (case-insensitive, whether or not it exists) within
+`HELIOPUDDLE_LOGIN_WINDOW` (default `15m`) get `429` with `Retry-After` (API)
+or a friendly message (UI) until the window ends, even with the right
+password. A success resets the username's count. Failures are not counted per
+client address, so users behind one proxy or NAT never lock each other out.
+At most 100,000 usernames are counted at once; the oldest windows are
+forgotten first. The counters are per process.
+*Verify:* unit tests with an injectable clock: per-username, no per-address
+block, reset on success, expiry, the bounded table, and the UI message.
 
 **AUTH-19 (M6A, amended M7)** **Security headers.** Every API and UI response carries
 `Content-Security-Policy: frame-ancestors 'none'`, `X-Frame-Options: DENY`,
@@ -277,15 +279,24 @@ or non-ASCII characters, unquoted `self`/`none`, `'none'` with other sources,
 or sources that allow any site (`*`, scheme-only such as `https:`,
 `https://*`) stop startup; quoted keywords are case-insensitive. Framing
 works only for a portal on the same site as hp, since the session cookie is
-`SameSite=Lax` (documented).
+`SameSite=Lax` (documented). Every response without its own `Cache-Control`
+gets `no-store` (pages, file content and downloads, the credentials endpoint,
+errors), except the UI's static files (amended M7).
 *Verify:* unit tests on UI pages, errors, API responses and the image route,
-with the default and with the setting; the refused values each stop startup.
+with the default and with the setting; the refused values each stop startup;
+`no-store` on pages, content, credentials and API responses but not static files.
 
 **AUTH-20 (M6A)** **Header mode needs the header.** In `header` mode a request
 without the user header (or with an empty one) gets `401`, except on the public
 routes. `server start` logs a WARNING when `header` mode binds a non-loopback
-host.
-*Verify:* unit tests of the `401`s and of the warning.
+host. In `header` mode an unsafe API request (not `GET`, `HEAD`, `OPTIONS`)
+that a browser sent from another site (`Sec-Fetch-Site: cross-site`, or an
+`Origin` or `Referer` whose host is not the request's) gets `403`, as UI form
+posts do (amended M7); requests without those headers (non-browser clients)
+pass.
+*Verify:* unit tests of the `401`s and of the warning; cross-site `Origin`,
+`Origin: null`, `Referer` and `Sec-Fetch-Site` refused, same-origin, forwarded
+host and header-less posts allowed, reads and bearer modes unchecked.
 
 **AUTH-21 (M7)** **Provider on another address.** When hp reaches the OIDC
 provider at another address than browsers do (a provider on a private network

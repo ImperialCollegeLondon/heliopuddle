@@ -9,6 +9,7 @@ from heliopuddle.server.models.files import (
     ConflictError,
     InactiveError,
     NotFoundError,
+    PathAliasError,
     RegisterOutcome,
     RegisterResult,
     VersionImmutable,
@@ -21,6 +22,7 @@ from heliopuddle.server.models.files import (
     list_files,
     list_versions,
     lock_path,
+    refuse_case_alias,
     register_file,
     set_content_date,
     set_copy_state,
@@ -28,6 +30,7 @@ from heliopuddle.server.models.files import (
     set_rules_ignored,
     to_file_read,
     update_metadata,
+    validate_new_path,
     validate_path,
 )
 from heliopuddle.server.models.index import (
@@ -70,6 +73,7 @@ __all__ = [
     "NeedsRepair",
     "NotFoundError",
     "NotUnknownError",
+    "PathAliasError",
     "RegisterOutcome",
     "RegisterResult",
     "SearchPage",
@@ -95,6 +99,7 @@ __all__ = [
     "lock_series_of_file",
     "project_summary",
     "recompute_latest",
+    "refuse_case_alias",
     "register_file",
     "search_files",
     "search_words",
@@ -107,6 +112,7 @@ __all__ = [
     "sync_config",
     "to_file_read",
     "update_metadata",
+    "validate_new_path",
     "validate_path",
     "version_key",
 ]

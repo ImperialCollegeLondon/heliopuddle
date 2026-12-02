@@ -6,6 +6,8 @@ Split out of :mod:`heliopuddle.storage.location`, which re-exports every name.
 from __future__ import annotations
 
 import io
+import re
+import unicodedata
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -15,6 +17,74 @@ from typing import BinaryIO, Literal
 from heliopuddle.storage.redact import redact_text, redact_url
 
 TEMP_SUFFIX = ".hp-tmp"
+
+MAX_PATH_BYTES = 1024
+"""The longest file path, in UTF-8 bytes (API-24)."""
+
+MAX_SEGMENT_BYTES = 255
+"""The longest path segment (file or folder name), in UTF-8 bytes (API-24)."""
+
+# C0 and C1 control characters and the Unicode line and paragraph separators:
+# they forge log lines, and NUL is refused by Postgres.
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def path_problem(path: str) -> str | None:
+    """Why ``path`` is not a valid relative store path, or None (STO-01, API-24).
+
+    A path is ``/``-separated and relative, with no empty, ``.`` or ``..``
+    segment, not a temporary name (``*.hp-tmp``), valid Unicode without control
+    or line-separator characters, at most :data:`MAX_PATH_BYTES` long with no
+    segment over :data:`MAX_SEGMENT_BYTES`. A message about length does not
+    quote the path.
+    """
+    try:
+        size = len(path.encode("utf-8"))
+    except UnicodeEncodeError:
+        return "path must be valid Unicode text"
+    if size > MAX_PATH_BYTES:
+        return f"path is {size} bytes long; at most {MAX_PATH_BYTES} are allowed"
+    if _CONTROL.search(path):
+        return f"path must not contain control or line-separator characters: {path!r}"
+    if not path or path.startswith("/") or "\\" in path:
+        return f"path must be relative and '/'-separated: {path!r}"
+    segments = path.split("/")
+    if any(part in {"", ".", ".."} for part in segments):
+        return f"path must not contain empty, '.' or '..' segments: {path!r}"
+    longest = max(len(part.encode("utf-8")) for part in segments)
+    if longest > MAX_SEGMENT_BYTES:
+        return f"a path segment is {longest} bytes long; at most {MAX_SEGMENT_BYTES} are allowed"
+    if path.endswith(TEMP_SUFFIX):
+        return f"path must not end with {TEMP_SUFFIX}: {path!r}"
+    return None
+
+
+_RESERVED = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"{device}{n}" for device in ("COM", "LPT") for n in "0123456789¹²³"}
+)
+"""Windows device names: ``con.txt`` names the console there, not a file."""
+
+
+def alias_problem(path: str) -> str | None:
+    """Why a new ``path`` could be another name for an existing object, or None (API-24).
+
+    On case-insensitive or normalising storage (SMB, Windows, macOS) a name
+    with a trailing dot or space, a Windows device name, or another Unicode
+    normalisation of a name reaches an object of another name. New paths
+    written through the API must therefore be in NFC with no segment ending in
+    a dot or space and no device name (``CON``, ``NUL``, ``COM1``, ...). Objects
+    already in a store keep their names: indexing does not apply this.
+    """
+    if unicodedata.normalize("NFC", path) != path:
+        return f"path must be in Unicode normal form C (NFC): {path!r}"
+    for segment in path.split("/"):
+        if segment.endswith((".", " ")):
+            return f"a path segment must not end with a dot or a space: {segment!r}"
+        if segment.split(".", 1)[0].rstrip(" ").upper() in _RESERVED:
+            return f"a path segment must not be a Windows device name: {segment!r}"
+    return None
+
 
 CreateRoot = bool | Literal["auto"]
 
@@ -89,7 +159,11 @@ def parse_temp_path(path: str) -> TempName | None:
 
 
 class SymlinkError(ValueError):
-    """A path goes through a symbolic link, which a storage location never follows (STO-15)."""
+    """A path goes through a symbolic link, or is not a regular file (STO-15).
+
+    A storage location never follows links, and never reads FIFOs, sockets or
+    devices (a FIFO would block a reader forever).
+    """
 
 
 class StorageRootMissingError(FileNotFoundError):

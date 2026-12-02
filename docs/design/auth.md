@@ -23,7 +23,15 @@ directly, and the UI and CLI clients forward the header they were given (the UI
 forwards the proxy's header from the browser request). Anyone who can reach the
 port can send the header themselves, so in this mode the server must listen on
 loopback or a private network only reachable by the proxy; `server start` logs a
-WARNING when `header` mode binds a non-loopback host.
+WARNING when `header` mode binds a non-loopback host. The proxy may attach the
+identity to any request a browser sends (Basic or Negotiate auth, mTLS, a
+`SameSite=None` cookie), so in `header` mode the API refuses (`403`) every
+unsafe request (not `GET`, `HEAD` or `OPTIONS`) that a browser sent from
+another site: the UI's form check (`server/cross_site.py`: `Sec-Fetch-Site:
+cross-site`, or an `Origin`/`Referer` whose host is not the request's `Host` or
+`X-Forwarded-Host`). Clients that are not browsers send neither header and
+pass. `local` and `oidc` modes need no such check: a browser never attaches a
+bearer token by itself.
 
 **Upgrade note.** The default changed from "trust the header" to `local`. A
 deployment behind an authenticating proxy must set
@@ -56,7 +64,7 @@ import the DB layer (import-linter).
 | `hp-reader` | `GET` routes except backend connection details, and `POST files/check` |
 | `hp-writer` | register, uploads, metadata, content-date and rules-ignore `PATCH`, accept; plus read |
 | `hp-deleter` | `DELETE /files/{id}`; plus read |
-| `hp-operator` | `POST runs`, rule enable, disable and trigger; plus read |
+| `hp-operator` | `POST runs`, rule enable, disable and trigger; plus read. A one-off run that can remove or replace copies (`delete`, `move`, `overwrite: true`) also needs `hp-deleter` (`api.deps.require_also`, introspected as sensitive); configured rules are set by whoever edits the project YAML, so enabling or triggering them needs operator only |
 | `hp-client-storage-read-write` | reusable backing-storage credentials and direct fsspec access; plus read, not API write or user management |
 | `hp-admin` | everything; user management |
 
@@ -438,21 +446,33 @@ hidden.
 - **Login throttling (AUTH-18).** `POST /auth/token` and the UI's `POST /login`
   share one in-process counter (`server/auth/throttle.py`). After
   `HELIOPUDDLE_LOGIN_MAX_FAILURES` (default 10) failures for a username (case
-  insensitive), or `HELIOPUDDLE_LOGIN_MAX_FAILURES_PER_IP` (default 100) from a
-  client address, within `HELIOPUDDLE_LOGIN_WINDOW` (default `15m`), further
-  attempts get `429` with `Retry-After` (the UI shows a friendly message) until
-  the window since the first failure ends, even with the right password. A
-  successful login clears the username's count. The address limit is higher
-  because the UI calls the API from one address; the UI also counts the real
-  browser address itself. The counters are **per process**: with several server
-  processes each keeps its own, and a restart clears them. A rate-limiting
-  proxy remains a good idea for an exposed server. Tests drive an injectable
-  clock.
+  insensitive, known or not, so a block does not reveal which users exist)
+  within `HELIOPUDDLE_LOGIN_WINDOW` (default `15m`), further attempts get `429`
+  with `Retry-After` (the UI shows a friendly message) until the window since
+  the first failure ends, even with the right password. A successful login
+  clears the username's count. The API does the counting; the UI only checks
+  the shared counter first so a blocked username does not reach the API. This
+  is the same per-user lockout an identity provider such as Keycloak applies.
+  There is deliberately **no per-address limit**: the UI calls the API from one
+  address, and users behind one proxy or NAT share one, so an address limit
+  would let one person lock everyone out. The trade-offs: anyone can keep a
+  known username blocked (for one window at a time), and trying one password
+  against many usernames is slowed only by the password hash. The counter
+  holds at most 100,000 usernames, dropping the oldest windows first, so made-up
+  usernames cannot grow memory without limit. The counters are **per
+  process**: with several server processes each keeps its own, and a restart
+  clears them. A rate-limiting proxy that sees real client addresses can add a
+  per-address limit for an exposed server. In OIDC mode password logins are
+  off, and the identity provider's brute-force protection applies instead.
+  Tests drive an injectable clock.
 - **Security headers (AUTH-19).** Every API and UI response carries
   `Content-Security-Policy: frame-ancestors 'none'`, `X-Frame-Options: DENY`,
   `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`
   (`server/security_headers.py`). A header a route set itself is kept; a CSP
   without `frame-ancestors` gets it appended (the image route's sandbox CSP).
+  A response without its own `Cache-Control` gets `no-store`, since pages, file
+  content and the credentials endpoint are per user; only the UI's `/static/`
+  files may be cached.
   The UI never frames itself. A portal that shows the UI in a frame sets
   `HELIOPUDDLE_FRAME_ANCESTORS` (e.g. `'self'` when it is on the same origin):
   the CSP then names those sources, `X-Frame-Options` is `SAMEORIGIN` for

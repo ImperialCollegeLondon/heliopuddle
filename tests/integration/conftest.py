@@ -77,8 +77,10 @@ def base_env(**extra: str) -> dict[str, str]:
     """Our environment without ``HELIOPUDDLE_*``/``PREFECT_API_URL``, plus ``extra``.
 
     These suites test the storage, indexing and rules behaviour, not auth, so
-    servers run in ``header`` auth mode (the product default is ``local``);
-    pass ``HELIOPUDDLE_AUTH_MODE`` in ``extra`` to override.
+    servers run in ``header`` auth mode (the product default is ``local``)
+    and may serve any local storage root (the product default allows none,
+    STO-24); pass ``HELIOPUDDLE_AUTH_MODE`` or ``HELIOPUDDLE_ALLOWED_LOCAL_ROOTS``
+    in ``extra`` to override.
     """
     env = {
         k: v
@@ -87,6 +89,7 @@ def base_env(**extra: str) -> dict[str, str]:
         and k not in {"PREFECT_API_URL", "PREFECT_SERVER_API_PORT", "PREFECT_HOME"}
     }
     env["HELIOPUDDLE_AUTH_MODE"] = "header"
+    env["HELIOPUDDLE_ALLOWED_LOCAL_ROOTS"] = "/"
     env.update(extra)
     return env
 

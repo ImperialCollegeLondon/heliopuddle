@@ -75,7 +75,7 @@ def register_file(
     cfg = require_project(ctx, project)
     check_upload_size(ctx.settings, body.size)
     location = body.storage_location or cfg.storage_locations[0].name
-    validate_path(body.path)
+    validate_path(body.path, new=True)
     require_covered(ctx, project, location, body.path)
 
     def conflict_detail(e: models.ConflictError) -> str:
@@ -86,6 +86,7 @@ def register_file(
 
     def attempt() -> models.RegisterResult:
         with ctx.write_session() as session:
+            models.refuse_case_alias(session, project, body.path)
             return models.register_file(
                 session,
                 project=project,
@@ -107,7 +108,7 @@ def register_file(
 
     if result.needs_verify:
         try:
-            verify_file.fn(result.copy_id)
+            verify_file.fn(result.copy_id, reuse_unknown=True)  # no re-read on a repeat (SVC-02)
         except Exception:
             logger.exception("verify_file(%s) failed; the copy stays pending", result.copy_id)
 

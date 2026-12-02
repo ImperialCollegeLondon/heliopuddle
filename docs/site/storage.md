@@ -31,6 +31,64 @@ indexing files that are already there, or both.
 `heliopuddle[all]` installs every backend, as the Docker image does. Any other
 fsspec backend works once its package is installed.
 
+## Local directories
+
+heliopuddle serves every file below a storage location's root to the users
+who may read the project, so local directories are opt-in: list the ones it
+may use in `HELIOPUDDLE_ALLOWED_LOCAL_ROOTS`, as absolute paths separated by
+commas. A local root (`file://...` or a plain path) must be one of them or
+inside one; otherwise heliopuddle does not start and names the root.
+
+```bash
+export HELIOPUDDLE_ALLOWED_LOCAL_ROOTS=/data,/mnt/archive
+```
+
+- Symbolic links are followed first: a root that links out of an allowed
+  directory is refused.
+- The default project's storage (`primary-storage` and `archive-storage` in
+  the data directory) needs no entry, and the Docker image already allows
+  `/data`. Mount local data there, or add the path you mount it at.
+- A root may never be, or contain, heliopuddle's data or config directory,
+  even inside an allowed directory.
+- A root that comes from a Prefect block is checked when the block is read:
+  a disallowed one makes the storage location unusable until it is fixed.
+- Other backends (SMB, SFTP, object stores, rclone) are not affected, except
+  that SSH may not point back at the server (below).
+
+### File services on this machine are refused
+
+An SFTP, FTP or SMB storage location, or an rclone `sftp`, `ftp`, `smb`,
+`webdav`, `http` or `hdfs` remote, whose host is the server itself
+(`localhost`, `127.0.0.1` or any other loopback address, the server's own name
+or addresses) or that names no host, is refused, because it would serve the
+server's files without the allow-list above. Use a local root listed in
+`HELIOPUDDLE_ALLOWED_LOCAL_ROOTS` instead. For the same reason rclone `local`
+remotes are refused, and an rclone remote that points at a local folder
+(`type = alias` with `remote = /srv/data`) is accepted only when that absolute
+folder is one a `file://` storage location could use. rclone remotes that set `ssh` (a command rclone
+would run) are refused too, as is any rclone remote that wraps a refused one
+(alias, crypt, union, combine and so on).
+
+Storage URLs that chain or wrap another filesystem (`simplecache::...`,
+`dir://`, `zip://` and the like) are refused: use the wrapped filesystem's own
+URL.
+
+### Symbolic links and special files
+
+heliopuddle never follows a symbolic link inside a storage location, and never
+indexes or reads anything that is not a plain file (a FIFO, socket or device),
+on local disk or over SFTP: such entries are skipped when indexing, and a read
+or delete through one fails. An rclone `sftp` remote must set
+`skip_links = true`, so that rclone skips them too, and an rclone `local`
+remote must not set `copy_links`:
+
+```ini
+[drop]
+type = sftp
+host = data.example.org
+skip_links = true
+```
+
 ### Examples
 
 ```yaml

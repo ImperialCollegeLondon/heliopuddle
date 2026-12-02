@@ -15,7 +15,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from heliopuddle.storage.rclone.binary import RCLONE_VERSION, configure_binary, find_rclone
-from heliopuddle.storage.rclone.config import BlockStore, ConfigSource, source_from_options
+from heliopuddle.storage.rclone.config import (
+    BlockStore,
+    ConfigSource,
+    set_local_path_check,
+    source_from_options,
+)
 from heliopuddle.storage.rclone.errors import (
     RcloneBusyError,
     RcloneConfigError,
@@ -46,6 +51,7 @@ __all__ = [
     "configure",
     "find_rclone",
     "manager",
+    "set_local_path_check",
     "set_session_hooks",
     "source_from_options",
     "wait_limit",

@@ -7,11 +7,11 @@ other than the schema modules: the client imports it.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from heliopuddle.server.schemas.files import FileRead, VersionOverride
+from heliopuddle.server.schemas.files import FileRead, Metadata, VersionOverride
 
 UploadMode = Literal["new", "overwrite", "unchanged"]
 
@@ -29,7 +29,7 @@ class UploadRequest(VersionOverride):
     size: int = Field(ge=0)
     storage_location: str | None = None
     overwrite: bool = False
-    metadata: dict[str, Any] | None = None
+    metadata: Metadata = None
     content_date: datetime | None = None
 
 

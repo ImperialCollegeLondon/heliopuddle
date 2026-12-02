@@ -16,7 +16,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from heliopuddle.config.models import DEFAULT_VERSION_RULES, VersionRule
@@ -33,6 +33,7 @@ from heliopuddle.server.models.files.errors import (
     ConflictError,
     InactiveError,
     NotFoundError,
+    PathAliasError,
     VersionImmutable,
     describe_version,
 )
@@ -45,7 +46,7 @@ from heliopuddle.server.models.series import (
 )
 from heliopuddle.server.models.transitions import bump, check_free
 from heliopuddle.server.schemas import FileState
-from heliopuddle.storage.location import TEMP_SUFFIX
+from heliopuddle.storage.paths import alias_problem, path_problem
 from heliopuddle.versioning import VersionInfo, apply_override, derive
 
 
@@ -139,8 +140,8 @@ class RegisterResult:
         file_id: the file.
         copy_id: its copy in the storage location registered to.
         outcome: what happened.
-        needs_verify: True when the copy was (re)set to ``pending`` and should
-            be verified.
+        needs_verify: True when the copy should be verified: it was (re)set to
+            ``pending``, or it is ``unknown`` and keeps its last observation.
         generation: the copy's generation after the register (a verify
             applies only while it is unchanged).
     """
@@ -163,15 +164,52 @@ def validate_path(path: str) -> str:
 
     Raises:
         ValueError: if it is empty, absolute, uses ``\\``, has empty, ``.`` or
-            ``..`` segments, ends with ``/`` or is a temp file (``*.hp-tmp``).
+            ``..`` segments, ends with ``/``, is a temp file (``*.hp-tmp``), has
+            control characters or is too long (see
+            :func:`heliopuddle.storage.paths.path_problem`).
     """
-    if not path or path.startswith("/") or "\\" in path:
-        raise ValueError(f"path must be relative and '/'-separated: {path!r}")
-    if any(part in {"", ".", ".."} for part in path.split("/")):
-        raise ValueError(f"path must not contain empty, '.' or '..' segments: {path!r}")
-    if path.endswith(TEMP_SUFFIX):
-        raise ValueError(f"path must not end with {TEMP_SUFFIX}: {path!r}")
+    problem = path_problem(path)
+    if problem is not None:
+        raise ValueError(problem)
     return path
+
+
+def validate_new_path(path: str) -> str:
+    """:func:`validate_path`, plus the rules for a path new to the store (API-24).
+
+    Raises:
+        ValueError: ``path`` is invalid, or could name another object on
+            case-insensitive or normalising storage (see
+            :func:`heliopuddle.storage.paths.alias_problem`).
+    """
+    validate_path(path)
+    problem = alias_problem(path)
+    if problem is not None:
+        raise ValueError(problem)
+    return path
+
+
+def refuse_case_alias(session: Session, project: str, path: str) -> None:
+    """Refuse a write of ``path`` when a live file's path differs from it only in case (API-24).
+
+    On case-insensitive storage both would name one object, so a delete or
+    rule acting on one would change the other. A live file at ``path`` itself
+    is not an alias.
+
+    Raises:
+        PathAliasError: such a file exists.
+    """
+    rows = session.execute(
+        select(File.id, File.path)
+        .join(Project, Project.id == File.project_id)
+        .where(
+            Project.name == project,
+            File.deleted_at.is_(None),
+            File.path_lower == func.lower(path),
+        )
+    ).all()
+    if rows and all(row.path != path for row in rows):
+        raise PathAliasError(rows[0].id, path, rows[0].path)
 
 
 def resolve_target(
@@ -381,7 +419,10 @@ def register_file(
         needs_verify = False
     else:
         bump(copy)
-    if needs_verify:
+    # An unknown copy keeps its last observation, so the verify can tell an
+    # unchanged object from a changed one without reading it again (SVC-02).
+    keep = outcome == RegisterOutcome.UNCHANGED and copy.state == FileState.UNKNOWN
+    if needs_verify and not keep:
         copy.state = FileState.PENDING
         copy.size = None
         copy.mtime = None

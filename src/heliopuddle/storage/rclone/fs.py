@@ -122,6 +122,8 @@ class RcloneFileSystem(AbstractFileSystem):
                     raise RcloneConfigError(
                         f"rclone remote {fs[:-1]!r} is not defined in {self.source.describe()}"
                     )
+                if fs[:-1] in session.refused:
+                    raise RcloneConfigError(session.refused[fs[:-1]])
             yield session
 
     def _run(self, fss: tuple[str, ...], work: Callable[[Session], _T]) -> _T:

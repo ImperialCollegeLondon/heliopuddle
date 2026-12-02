@@ -301,7 +301,7 @@ def test_mutation_routes_notify_once_only_after_their_changes_commit(
                 assert not file.ignored_from_all_rules
                 notifications.append(file_id)
 
-    def verify(copy_id: int) -> None:
+    def verify(copy_id: int, **_: Any) -> None:
         with configured.write_session() as session:
             models.set_copy_state(session, copy_id, FileState.AVAILABLE)
 

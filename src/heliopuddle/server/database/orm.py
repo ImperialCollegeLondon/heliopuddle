@@ -165,6 +165,8 @@ Index(
     postgresql_where=File.deleted_at.is_(None),
 )
 Index("ix_file_updated_at_id", File.updated_at, File.id)
+# Case-only path aliases are refused on write (API-24; migration 0004).
+Index("ix_file_project_path_lower", File.project_id, File.path_lower)
 # Latest and version-history lookups within a series (migration 0008).
 Index("ix_file_series_version_number", File.series_id, File.version_number.desc())
 Index("ix_file_series_version_text", File.series_id, File.version_text.desc())

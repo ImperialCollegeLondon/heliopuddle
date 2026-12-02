@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from heliopuddle.storage import StorageLocation, StorageRootMissingError, backends
+from heliopuddle.storage import StorageLocation, StorageRootMissingError, backends, nofollow
 
 pytestmark = pytest.mark.req("STO-01")
 
@@ -46,7 +46,8 @@ def test_root_vanishing_during_a_write_is_reported(
         shutil.rmtree(root)
         raise PermissionError("backend-specific failure")
 
-    monkeypatch.setattr(loc.fs, "makedirs", gone)
+    # A local write creates its directories and opens the file without following links.
+    monkeypatch.setattr(nofollow, "open_below", gone)
     with pytest.raises(StorageRootMissingError) as excinfo:
         loc.write("x/y.txt", io.BytesIO(b"y"))
     assert isinstance(excinfo.value.__cause__, PermissionError)
@@ -69,7 +70,7 @@ def test_write_error_kept_when_the_root_cannot_be_probed(
             return True  # the check before the write
         raise ConnectionError("cannot reach the backend")
 
-    monkeypatch.setattr(loc.fs, "open", fail)
+    monkeypatch.setattr(nofollow, "open_below", fail)
     monkeypatch.setattr(loc.fs, "exists", probe_fails)
     with pytest.raises(PermissionError, match="denied"):
         loc.write("z.txt", io.BytesIO(b"z"))

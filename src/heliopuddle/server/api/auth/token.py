@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Form, Request, Response
+from fastapi import APIRouter, Form, Response
 from fastapi.responses import JSONResponse
 
 from heliopuddle.server.api.auth._shared import NO_STORE, oauth_error, require_local
@@ -29,7 +29,6 @@ router = APIRouter()
     },
 )
 def issue_token(
-    request: Request,
     ctx: Ctx,
     grant_type: Annotated[str | None, Form()] = None,
     username: Annotated[str | None, Form()] = None,
@@ -40,8 +39,8 @@ def issue_token(
     Unknown users and wrong passwords return the same ``400 invalid_grant`` and
     cost the same time (a dummy hash is verified for an unknown user). A
     disabled user is also ``invalid_grant``. After too many failures for a username
-    or from a client address within the window the answer is ``429`` with
-    ``Retry-After`` (AUTH-18). Local auth mode only.
+    within the window the answer is ``429`` with ``Retry-After`` (AUTH-18). Local
+    auth mode only.
     """
     require_local(ctx)
     if grant_type is None:
@@ -51,8 +50,7 @@ def issue_token(
     if not username or password is None:
         return oauth_error("invalid_request", "username and password are required")
     throttle = get_throttle(ctx.settings)
-    ip = request.client.host if request.client else None
-    wait = throttle.retry_after(username, ip)
+    wait = throttle.retry_after(username)
     if wait is not None:
         return JSONResponse(
             status_code=429,
@@ -73,7 +71,7 @@ def issue_token(
     if snapshot is None:
         verify_dummy(password)
     if snapshot is None or not password_ok or not snapshot[2]:
-        throttle.record_failure(username, ip)
+        throttle.record_failure(username)
         return oauth_error("invalid_grant", "incorrect username or password")
     user_id, version, _ = snapshot
     # The password was checked against the row read above. Issue the token only if that
@@ -83,7 +81,7 @@ def issue_token(
     with ctx.write_session() as session:
         row = users_db.get_user_by_id(session, user_id, for_update=True)
         if row is None or not row.is_active or users_db.credentials_version(row) != version:
-            throttle.record_failure(username, ip)
+            throttle.record_failure(username)
             return oauth_error("invalid_grant", "incorrect username or password")
         users_db.touch_last_login(session, row)
         roles = list(row.roles)

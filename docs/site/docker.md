@@ -43,6 +43,12 @@ docker run -p 8080:8080 -p 127.0.0.1:4200:4200 \
 | `/data` | files, for the image's example project |
 | `/config` | project YAML files; the image ships an example project |
 
+The image allows local storage roots under `/data` only
+(`HELIOPUDDLE_ALLOWED_LOCAL_ROOTS=/data`). If your projects use a local
+directory mounted anywhere else, list it too, for example
+`-e HELIOPUDDLE_ALLOWED_LOCAL_ROOTS=/data,/srv/archive`; see
+[Storage locations](storage.md#local-directories).
+
 The container runs as uid 10001, so a host directory mounted for `/data` must be
 writable by that user. Pass settings with `-e HELIOPUDDLE_...` or `--env-file`.
 The first admin's password is logged once at first start.

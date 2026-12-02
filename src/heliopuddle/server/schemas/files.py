@@ -6,11 +6,12 @@ other than the schema modules: the client imports it.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from enum import StrEnum
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, computed_field, model_validator
 
 MAX_VERSION_NUMBER = 2**63 - 1
 """The largest ``version_number`` (a signed 64-bit integer)."""
@@ -18,6 +19,31 @@ MAX_VERSION_TEXT = 255
 """The longest ``version_text``."""
 
 VersionType = Literal["number", "text"]
+
+
+MAX_METADATA_BYTES = 64 * 1024
+"""The largest metadata object, as compact JSON in UTF-8 bytes (API-24)."""
+
+
+def metadata_problem(value: dict[str, Any] | None) -> str | None:
+    """Why ``value`` is too large to be a file's metadata, or None."""
+    if value is None:
+        return None
+    size = len(json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode())
+    if size > MAX_METADATA_BYTES:
+        return f"metadata is {size} bytes as JSON; at most {MAX_METADATA_BYTES} are allowed"
+    return None
+
+
+def _small_metadata(value: dict[str, Any] | None) -> dict[str, Any] | None:
+    problem = metadata_problem(value)
+    if problem is not None:
+        raise ValueError(problem)
+    return value
+
+
+Metadata = Annotated[dict[str, Any] | None, AfterValidator(_small_metadata)]
+"""File metadata in a request: a JSON object of at most :data:`MAX_METADATA_BYTES`."""
 
 
 class VersionOverride(BaseModel):
@@ -66,7 +92,7 @@ class FileCreate(VersionOverride):
     )
     hash: str = Field(min_length=1, description="Hex digest of the content")
     size: int = Field(ge=0)
-    metadata: dict[str, Any] | None = None
+    metadata: Metadata = None
     content_date: datetime | None = Field(
         default=None, description="Overrides a date taken from the version rule's 'date' group"
     )

@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from heliopuddle.server.auth.oidc import OidcProvider
+from heliopuddle.server.body_limit import BodyLimitMiddleware
 from heliopuddle.server.security_headers import SecurityHeadersMiddleware
 from heliopuddle.server.ui import auth as ui_auth
 from heliopuddle.server.ui.auth import routes as auth_routes
@@ -54,6 +55,15 @@ class _RootPathMiddleware:
         if scope["type"] in ("http", "websocket"):
             scope = {**scope, "root_path": self.root_path}
         await self.app(scope, receive, send)
+
+
+def _static(scope: Scope, root_path: str) -> bool:
+    """Whether a request is for the UI's static files (the only cacheable responses, AUTH-19)."""
+    path = str(scope.get("path", ""))
+    for prefix in (str(scope.get("root_path") or ""), root_path):
+        if prefix and path.startswith(prefix + "/"):
+            path = path[len(prefix) :]
+    return path.startswith("/static/")
 
 
 def create_ui(
@@ -104,7 +114,12 @@ def create_ui(
         ui_auth.install_session(app, settings, root_path)  # fails fast without a key
     if root_path:
         app.add_middleware(_RootPathMiddleware, root_path=root_path)
-    app.add_middleware(SecurityHeadersMiddleware, frame_ancestors=settings.frame_ancestors)
+    app.add_middleware(
+        SecurityHeadersMiddleware,
+        frame_ancestors=settings.frame_ancestors,
+        cacheable=lambda scope: _static(scope, root_path),
+    )
+    app.add_middleware(BodyLimitMiddleware, limit=lambda: int(settings.max_request_size))
     app.state.root_path = root_path
     app.mount("/static", StaticFiles(directory=_HERE / "static"), name="ui_static")
 

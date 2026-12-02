@@ -15,12 +15,15 @@ import configparser
 import contextlib
 import hashlib
 import os
+import re
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
+from urllib.parse import urlsplit
 
+from heliopuddle.storage.hosts import is_this_machine
 from heliopuddle.storage.rclone.errors import RcloneConfigError, RcloneUnavailable
 
 __all__ = [
@@ -32,8 +35,10 @@ __all__ = [
     "changed_keys",
     "load_config",
     "parse_sections",
+    "refused_remotes",
     "render_sections",
     "save_config",
+    "set_local_path_check",
     "source_from_options",
 ]
 
@@ -172,6 +177,146 @@ def parse_sections(text: str, where: str = "config") -> Sections:
             f"rclone {where} is not a valid config ({type(e).__name__})"
         ) from None
     return {name: dict(parser[name]) for name in parser.sections()}
+
+
+def _true(value: str | None) -> bool:
+    return (value or "").strip().lower() in ("1", "t", "true")  # rclone's booleans
+
+
+#: Remote types that reach a server by host, and the key that names it: on this
+#: machine they would serve its files outside the local-root allow-list (STO-25).
+_HOST_KEYS = {"sftp": "host", "ftp": "host", "smb": "host", "hdfs": "namenode"}
+_URL_TYPES = frozenset({"webdav", "http"})
+
+
+def _host_reason(kind: str, values: Mapping[str, str]) -> str | None:
+    """Why a remote that connects to a host is refused: none, or this machine."""
+    if kind in _HOST_KEYS:
+        host = values.get(_HOST_KEYS[kind], "").strip().rsplit(":", 1)[0]
+    else:
+        host = urlsplit(values.get("url", "").strip()).hostname or ""
+    if not host:
+        return f"has no {_HOST_KEYS.get(kind, 'url')} set, so rclone would connect to this machine"
+    if is_this_machine(host):
+        return f"connects to this machine ({host})"
+    return None
+
+
+_UNION_MODE = re.compile(r":(?:ro|nc|writeback)$")
+
+_local_check: Callable[[str], str | None] | None = None
+
+
+def set_local_path_check(check: Callable[[str], str | None] | None) -> None:
+    """Install the check of an absolute local path a remote wraps (STO-24, STO-08).
+
+    The server installs the local-root rules (``HELIOPUDDLE_ALLOWED_LOCAL_ROOTS``
+    and its own state); with none installed, absolute paths are not refused.
+    """
+    global _local_check
+    _local_check = check
+
+
+def _local_reason(path: str) -> str:
+    """Why the local path ``path`` a remote wraps is refused, or ``""``."""
+    if not path.startswith("/"):
+        return (
+            f"uses the local path {path!r}, which is relative to wherever rclone runs; "
+            "use an absolute path"
+        )
+    problem = _local_check(path) if _local_check is not None else None
+    return f"uses the local path {path!r}: {problem}" if problem else ""
+
+
+def _own_reason(values: Mapping[str, str]) -> str | None:
+    """Why one remote's own settings are refused (STO-15, STO-24, STO-25), or None."""
+    kind = values.get("type", "").strip().lower()
+    if kind == "local" and "path" in values:  # a local path a wrapper uses
+        return _local_reason(values["path"]) or None
+    if kind == "local":
+        return (
+            "is a local remote, whose paths depend on where rclone runs; wrap an absolute "
+            "path in an alias remote, or use a file:// storage location"
+        )
+    if kind == "sftp" and values.get("ssh", "").strip():
+        return "sets ssh, an external SSH command, which heliopuddle does not run"
+    if kind in _HOST_KEYS or kind in _URL_TYPES:
+        reason = _host_reason(kind, values)
+        if reason:
+            return reason
+    if kind == "sftp" and not _true(values.get("skip_links")):
+        return (
+            "does not set skip_links = true, so it would follow symbolic links and read "
+            "FIFOs and devices; add skip_links = true to it"
+        )
+    return None
+
+
+def _wrapped(values: Mapping[str, str]) -> Iterator[tuple[str | None, dict[str, str]]]:
+    """The remotes a wrapper (alias, crypt, union, ...) uses: ``(name, overrides)``.
+
+    An inline remote (``:sftp,host=x:path``) has no name; its settings are the
+    overrides, with its type.
+    """
+    specs = [values.get("remote", "").strip(), *values.get("upstreams", "").split()]
+    for spec in specs:
+        spec = spec.strip("'\"")
+        head = spec.split(":", 1)[0]
+        if not spec.startswith(":") and "=" in head.split(",", 1)[0]:
+            spec = spec.split("=", 1)[1]  # combine: dir=remote:path (not remote,key=value:)
+        if not spec:
+            continue
+        head = spec.split(":", 1)[0]
+        if ":" not in spec or any(c in head for c in "/\\~") or head.startswith("."):
+            # A path on this machine, not a remote (a union's :ro/:nc/:writeback dropped).
+            yield None, {"type": "local", "path": _UNION_MODE.sub("", spec)}
+            continue
+        inline = spec.startswith(":")
+        name, *params = spec[1 if inline else 0 :].split(":", 1)[0].split(",")
+        overrides = dict(p.split("=", 1) for p in params if "=" in p)
+        overrides = {k.strip(): v.strip().strip("'\"") for k, v in overrides.items()}
+        if inline:
+            path = _UNION_MODE.sub("", spec[1:].split(":", 1)[1]) if spec.count(":") > 1 else ""
+            yield None, {"type": name, "path": path, **overrides}
+        else:
+            yield name, overrides
+
+
+def refused_remotes(sections: Sections) -> dict[str, str]:
+    """Remotes heliopuddle refuses to use, with the reason (STO-15, STO-24, STO-25).
+
+    A local remote, or a wrapper of a local path; an SFTP, FTP, SMB, HDFS,
+    WebDAV or HTTP remote with no host or whose host is this machine; an SFTP
+    remote that runs an external ``ssh`` command or that does not set
+    ``skip_links = true``; and any remote that wraps one, directly or inline.
+    """
+    refused: dict[str, str] = {}
+
+    def reason(name: str) -> str | None:
+        own = _own_reason(sections[name])
+        if own:
+            return own
+        for target, overrides in _wrapped(sections[name]):
+            if target is None:
+                inline = _own_reason(overrides)
+                if inline:
+                    return f"uses an inline remote that {inline}"
+            elif target in refused:
+                return f"uses remote {target!r}, which is refused: {refused[target]}"
+            elif target in sections:
+                merged = _own_reason({**sections[target], **overrides})
+                if merged:
+                    return f"uses remote {target!r} with settings that {merged}"
+        return None
+
+    changed = True
+    while changed:
+        changed = False
+        for name in sections:
+            if name not in refused and (why := reason(name)):
+                refused[name] = f"rclone remote {name!r} {why}"
+                changed = True
+    return refused
 
 
 def render_sections(sections: Sections) -> str:

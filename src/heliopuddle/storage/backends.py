@@ -1,65 +1,37 @@
-"""Everything hp knows about particular fsspec backends. See docs/design/storage.md.
+"""Everything hp knows about particular fsspec backends.
 
-hp stores files through the generic fsspec filesystem API (``open``, ``info``,
-``find``, ``exists``, ``rm``, ``mv``, ``makedirs``), so any fsspec backend can
-be a storage location. A few facts cannot be had from that API and differ per
-backend; this module holds all of them, so supporting a new backend never
-needs a change anywhere else (at most a line here):
-
-1. **Which protocols are object stores** (:data:`OBJECT_STORE_PROTOCOLS`). On
-   object stores directories are implicit, so only the bucket or container
-   (the first path segment of the root) has to exist (:func:`root_anchor`),
-   and a missing one is not created by default.
-2. **How to read a backend-reported md5** from ``info`` metadata
-   (:func:`native_md5`), used only as an indexing shortcut.
-3. **Which ``info`` keys hold a modification time** (:func:`info_mtime`).
-4. **Whether ``mv`` replaces an existing destination** (:func:`move_replaces`),
-   used by the overwrite publish step.
-5. **How to write so that a failed source never commits** (:func:`begin_write`,
-   :func:`finish_write`, :func:`abort_write`). Buffered object-store writers
-   (``fsspec.spec.AbstractBufferedFile``) only publish an object when they are
-   closed, so their commit is deferred and a failed write is discarded instead
-   of closed. Other file objects write in place, so the caller removes a
-   partial new file.
-6. **Native free space** (:func:`free_space`), including remote volume queries.
-7. **Safe same-filesystem copies** (:func:`same_filesystem`), based on the
-   connection identity and an implemented generic copy operation.
-8. **Whether a path is a local file path** (:func:`local_path`), for readers
-   that need a real file (file previews of CDF files).
-9. **An md5 the backend vouches for** (:func:`verified_md5`): hp's ``rclone``
-   filesystem remembers the md5 of objects it wrote and verified with the
-   provider's own hash, so reading them back can be skipped.
-10. **How long to wait for a busy backend** (:func:`wait_limit`): only the
-    rclone backend waits (for a config's lock); the server bounds that wait
-    per API request and answers ``503`` on
-    :class:`~heliopuddle.storage.busy.StorageBusyError`.
-11. **Which options pick the store** a path is in (:func:`endpoint`), so two
-    storage locations naming one object are told apart from two stores
-    (:mod:`heliopuddle.storage.identity`).
-
-hp's own ``rclone`` filesystem (``heliopuddle/storage/rclone/``) is a backend
-package like the others; it answers the free-space and verified-md5 questions
-itself through the ``hp_free_space`` and ``hp_verified_md5`` methods.
+hp stores files through the generic fsspec filesystem API, so any fsspec
+backend can be a storage location. The few facts that differ per backend and
+cannot be had from that API live here, and only here (object stores, native
+md5s and mtimes, replacing moves, deferred writes, free space, same-filesystem
+copies, local paths, verified md5s, busy waits, endpoints, links and special
+files, and which roots reach local files or this machine); see
+docs/design/storage.md ("Backend-specific knowledge is isolated"). hp's own
+``rclone`` filesystem is a backend package like the others.
 
 No other module in ``heliopuddle`` may name a protocol, a backend package or a
-backend's metadata key; ``tests/unit/test_backends.py`` scans the source tree
-to enforce this.
+backend's metadata key; ``tests/unit/test_backends.py`` enforces this.
 """
 
 from __future__ import annotations
 
 import base64
 import binascii
-import contextlib
+import os
 import shutil
-from collections.abc import Iterator, Mapping
+import stat
+from collections.abc import Mapping
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 import fsspec
+from fsspec.core import split_protocol
+from fsspec.implementations.local import LocalFileSystem
 from fsspec.registry import known_implementations
 
+from heliopuddle.storage.busy import wait_limit, wait_per_call
 from heliopuddle.storage.writes import abort_write, begin_write, finish_write, is_deferred
 
 __all__ = [
@@ -73,17 +45,21 @@ __all__ = [
     "free_space",
     "info_mtime",
     "is_deferred",
-    "is_link",
     "is_object_store",
+    "is_special_entry",
+    "list_dir",
     "local_path",
+    "local_root",
     "move_replaces",
     "native_md5",
-    "path_has_symlink",
     "root_anchor",
     "same_filesystem",
+    "service_host",
+    "unsafe_path",
     "verified_md5",
     "wait_limit",
     "wait_per_call",
+    "wraps_another",
 ]
 
 # hp's rclone:// filesystem. Also declared as an ``fsspec.specs`` entry point;
@@ -95,36 +71,6 @@ if "rclone" not in known_implementations:
     fsspec.register_implementation(
         "rclone", "heliopuddle.storage.rclone.fs.RcloneFileSystem", clobber=False
     )
-
-
-@contextlib.contextmanager
-def wait_limit(seconds: float | None) -> Iterator[None]:
-    """Within this block, wait at most ``seconds`` for a busy backend (None: no limit).
-
-    Only hp's rclone backend waits (for an rclone config's cluster-wide lock,
-    STO-20); past the limit it raises
-    :class:`~heliopuddle.storage.busy.StorageBusyError`. API requests use a
-    limit; services wait without one.
-
-    Args:
-        seconds: the longest wait.
-    """
-    from heliopuddle.storage.rclone import wait_limit as rclone_wait_limit
-
-    with rclone_wait_limit(seconds):
-        yield
-
-
-def wait_per_call() -> None:
-    """From now on in this request, give each later wait the full limit again.
-
-    Called once a response has started streaming: a 503 is no longer
-    possible, and a long download must be able to re-acquire a busy backend
-    between reads instead of failing on the request's spent deadline.
-    """
-    from heliopuddle.storage.rclone import wait_per_call as rclone_wait_per_call
-
-    rclone_wait_per_call()
 
 
 #: fsspec protocols of object stores (S3 and S3-compatible, GCS, Azure Blob and
@@ -278,40 +224,104 @@ def local_path(fs: fsspec.AbstractFileSystem, path: str) -> str | None:
     return None
 
 
-def is_link(fs: fsspec.AbstractFileSystem, info: Mapping[str, Any]) -> bool:
-    """Whether a listing entry (``fs.ls(detail=True)`` item) is a symbolic link.
+def local_root(url: str, options: Mapping[str, Any]) -> Path | None:
+    """The absolute local directory of a storage root URL, or None when it is not local.
 
-    Only the local filesystem has symbolic links that point outside a storage
-    location's root; every other backend returns False.
+    Args:
+        url: a resolved storage URL (``file://…`` or a bare path for the local
+            filesystem).
+        options: its storage options (unused; any local filesystem is local).
     """
-    return local_path(fs, "") is not None and bool(info.get("islink"))
+    del options
+    protocol, _ = split_protocol(url)
+    if (protocol or DEFAULT_PROTOCOL) not in {"file", "local"}:
+        return None
+    return Path(LocalFileSystem._strip_protocol(url)).resolve()  # pyright: ignore[reportPrivateUsage]
 
 
-def path_has_symlink(fs: fsspec.AbstractFileSystem, root: str, path: str) -> bool:
-    """Whether ``path`` is, or lies below, a symbolic link inside ``root``.
+#: fsspec filesystems that wrap another (caches, a sub-directory, reference sets,
+#: archives): they reach whatever they wrap, so they are never storage roots.
+WRAPPER_PROTOCOLS = frozenset(
+    {"simplecache", "filecache", "blockcache", "cached", "dir", "reference", "zip", "tar"}
+    | {"libarchive", "jlab", "jupyter"}
+)
 
-    A planted link inside a local storage location could otherwise point at a
-    file outside it. The root itself may be a link (an operator's choice); only
-    the components below it are checked. Remote backends return False.
+
+def wraps_another(url: str, options: Mapping[str, Any]) -> bool:
+    """Whether a root URL chains (``a::b``) or wraps another filesystem (STO-24, STO-25)."""
+    protocol = split_protocol(url)[0] or DEFAULT_PROTOCOL
+    if "::" in url.removeprefix("rclone::") or protocol in WRAPPER_PROTOCOLS:
+        return True
+    return bool({"target_protocol", "target_options", "fs", "fo"} & set(options))
+
+
+def service_host(url: str, options: Mapping[str, Any]) -> str | None:
+    """The host an SFTP, FTP or SMB root connects to (``""``: none); None for other backends.
+
+    These serve a machine's files, so one on this machine is refused (STO-25).
+    ``storage_options["host"]`` wins over the URL's host, as in fsspec.
+    """
+    if split_protocol(url)[0] not in {"sftp", "ssh", "ftp", "smb"}:
+        return None
+    return str(options.get("host") or urlsplit(url).hostname or "")
+
+
+def list_dir(fs: fsspec.AbstractFileSystem, path: str) -> list[dict[str, Any]]:
+    """``fs.ls(path, detail=True)``, with each SFTP entry's ``mode`` (its own, not a target's)."""
+    if not set(_protocols(fs.protocol)) & {"sftp", "ssh"}:
+        return cast(list[dict[str, Any]], fs.ls(path, detail=True))
+    decode = fs._decode_stat  # type: ignore[attr-defined]  # pyright: ignore
+    return [{**decode(st, path), "mode": st.st_mode} for st in fs.ftp.listdir_iter(path)]  # type: ignore[attr-defined]  # pyright: ignore
+
+
+def is_special_entry(fs: fsspec.AbstractFileSystem, info: Mapping[str, Any]) -> bool:
+    """Whether a :func:`list_dir` entry is anything but a plain file or directory.
+
+    Symbolic links (local and SFTP), FIFOs, sockets and devices are never
+    indexed, read or followed (STO-15). Object stores have only files.
+    """
+    if info.get("type") not in ("file", "directory"):
+        return True
+    if local_path(fs, "") is not None and info.get("islink"):
+        return True
+    mode = info.get("mode")
+    return isinstance(mode, int) and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode))
+
+
+def unsafe_path(fs: fsspec.AbstractFileSystem, root: str, path: str) -> str | None:
+    """Why ``path`` must not be used, or None: a link below ``root``, or not a plain file.
+
+    Each component below the root is examined without following it (local
+    ``lstat``; SFTP ``lstat`` over the connection, one round trip each); the
+    last must be a regular file or directory, if it exists. The root itself
+    may be a link (an operator's choice). Backends without links return None.
 
     Args:
         fs: the connected filesystem.
         root: the storage location's root, a filesystem path on ``fs``.
         path: a filesystem path on ``fs`` at or below ``root``.
     """
-    if local_path(fs, "") is None:
-        return False
-    base = Path(root)
+    if local_path(fs, "") is not None:
+        lstat, base = os.lstat, Path(root)
+    elif set(_protocols(fs.protocol)) & {"sftp", "ssh"}:
+        lstat, base = fs.ftp.lstat, PurePosixPath(root)  # type: ignore[attr-defined]  # pyright: ignore
+    else:
+        return None
     try:
-        relative = Path(path).relative_to(base)
+        parts = PurePosixPath(path).relative_to(PurePosixPath(root)).parts
     except ValueError:
-        return True  # not below the root at all
-    current = base
-    for part in relative.parts:
-        current = current / part
-        if current.is_symlink():
-            return True
-    return False
+        return "is not below the root"
+    for index, part in enumerate(parts):
+        base = base / part
+        try:
+            mode = lstat(str(base)).st_mode
+        except OSError:
+            return None  # missing (or unreadable): the operation itself reports it
+        if stat.S_ISLNK(mode):
+            return "goes through a symbolic link"
+        if index == len(parts) - 1 and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+            return "is not a regular file"
+    return None
 
 
 def same_filesystem(
@@ -325,8 +335,8 @@ def same_filesystem(
     server-side copy and therefore streams even on one connection.
     """
     cls = type(source_fs)
-    if cls is not type(destination_fs):
-        return False
+    if cls is not type(destination_fs) or local_path(source_fs, "") is not None:
+        return False  # local copies stream through no-follow opens (STO-15)
     base = fsspec.AbstractFileSystem
     if cls.copy is base.copy and cls.cp_file is base.cp_file:
         return False

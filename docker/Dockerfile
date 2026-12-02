@@ -88,7 +88,8 @@ RUN groupadd --system --gid ${APP_UID} heliopuddle \
     && useradd --system --uid ${APP_UID} --gid heliopuddle \
         --home-dir /var/lib/heliopuddle --no-create-home --shell /usr/sbin/nologin heliopuddle \
     && mkdir -p /data /config /var/lib/heliopuddle \
-    && chown heliopuddle:heliopuddle /data /config /var/lib/heliopuddle
+    && chown heliopuddle:heliopuddle /data /config /var/lib/heliopuddle \
+    && chmod 0700 /var/lib/heliopuddle
 
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=rclone /usr/local/bin/rclone /usr/local/bin/rclone
@@ -99,6 +100,7 @@ ENV PATH="/opt/venv/bin:${PATH}" \
     HOME=/var/lib/heliopuddle \
     HELIOPUDDLE_CONFIG_DIR=/config \
     HELIOPUDDLE_DATA_DIR=/var/lib/heliopuddle \
+    HELIOPUDDLE_ALLOWED_LOCAL_ROOTS=/data \
     PREFECT_UI_STATIC_DIRECTORY=/var/lib/heliopuddle/prefect/ui \
     PREFECT_SERVER_API_HOST=0.0.0.0
 

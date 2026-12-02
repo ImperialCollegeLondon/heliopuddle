@@ -8,6 +8,8 @@ docs/design/operations.md ("Verify").
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from prefect import flow, task
 
 from heliopuddle.server import models
@@ -18,6 +20,7 @@ from heliopuddle.server.models.series import lock_series_by_id, recompute_latest
 from heliopuddle.server.schemas import FileState
 from heliopuddle.server.services.run_logging import run_logger
 from heliopuddle.server.services.stores import Observation, ObservationChanged, observe, store_for
+from heliopuddle.storage import StorageLocation
 
 logger = run_logger(__name__)
 
@@ -32,8 +35,35 @@ def _current_state(copy_id: int) -> FileState:
         return session.get_one(FileStorageLocation, copy_id).state
 
 
+_NOT_READ = ""
+"""The hash of an observation whose content was not read (never a registered md5)."""
+
+
+def _observe_needed(
+    store: StorageLocation,
+    path: str,
+    expected_size: int,
+    known_mismatch: tuple[int, datetime] | None,
+) -> Observation | None:
+    """:func:`observe`, without reading content that cannot match (SVC-02).
+
+    An object whose size differs from the registered size, or whose size and
+    mtime are those of an earlier mismatch (``known_mismatch``), cannot become
+    ``available``: it is stat-ed only, and its hash is :data:`_NOT_READ`.
+    """
+    try:
+        info = store.info(path)
+    except FileNotFoundError:
+        return None
+    if info.size != expected_size or (info.size, info.mtime) == known_mismatch:
+        return Observation(size=info.size, mtime=info.mtime, hash=_NOT_READ)
+    return observe(store, path)
+
+
 @task(name="verify_file", task_run_name="verify_file-{file_storage_location_id}")
-def verify_file(file_storage_location_id: int, generation: int | None = None) -> FileState:
+def verify_file(
+    file_storage_location_id: int, generation: int | None = None, *, reuse_unknown: bool = False
+) -> FileState:
     """Re-hash one copy in its store and record the result, if nothing changed meanwhile.
 
     1. Snapshot the copy: its generation (or the expected ``generation``),
@@ -41,7 +71,10 @@ def verify_file(file_storage_location_id: int, generation: int | None = None) ->
        ``deleting``/``deleted``/``overwriting``, is left as it is.
     2. Observe the object outside any transaction: stat, md5 by reading the
        content (never a backend-reported md5), stat again. If it changed
-       between the stats, the copy is left as it is.
+       between the stats, the copy is left as it is. An object whose size is
+       not the registered size is not read (it cannot match), nor, with
+       ``reuse_unknown``, an ``unknown`` copy whose size and mtime are those
+       recorded when it last failed to match.
     3. Guarded update: only if the copy's generation, the file's live state
        and hash are unchanged. Hash **and** size match → ``available`` (size,
        mtime, hash and ``last_seen_at`` recorded); otherwise ``unknown``.
@@ -51,6 +84,9 @@ def verify_file(file_storage_location_id: int, generation: int | None = None) ->
         file_storage_location_id: the copy to verify.
         generation: the generation the caller expects; a different current
             generation means the result would be stale, so nothing is done.
+        reuse_unknown: keep an earlier mismatch of an unchanged object instead
+            of reading it again (an API registration, which a client can
+            repeat at will; bulk re-verification reads).
 
     Returns:
         The copy's state afterwards.
@@ -74,6 +110,15 @@ def verify_file(file_storage_location_id: int, generation: int | None = None) ->
         current = copy.state
         snapshot_generation = copy.generation
         owned = copy.op_token is not None
+        known_mismatch = (
+            (copy.size, copy.mtime)
+            if reuse_unknown
+            and current == FileState.UNKNOWN
+            and copy.hash is None
+            and copy.size is not None
+            and copy.mtime is not None
+            else None
+        )
     if generation is not None and generation != snapshot_generation:
         logger.info(
             "verify_file(%s): generation %s, expected %s; skipped",
@@ -90,7 +135,7 @@ def verify_file(file_storage_location_id: int, generation: int | None = None) ->
 
     store = store_for(ctx, project, location_name)
     try:
-        obs = observe(store, path)
+        obs = _observe_needed(store, path, expected_size, known_mismatch)
     except ObservationChanged as e:
         logger.info("verify_file(%s): %s; left as it is", file_storage_location_id, e)
         return current

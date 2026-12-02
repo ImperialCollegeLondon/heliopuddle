@@ -15,7 +15,7 @@ from collections.abc import Hashable
 
 from prefect import task
 
-from heliopuddle.preview import StorageReadError, build_preview
+from heliopuddle.preview import StorageReadError, build_preview, is_transient
 from heliopuddle.server.context import get_context
 from heliopuddle.server.schemas import FilePreview
 from heliopuddle.server.services.content import readable_copies
@@ -91,7 +91,7 @@ def preview_file(file_id: int) -> FilePreview:
             cached = cache.get(key)
             if cached is not None:
                 return cached
-            store.refuse_symlink(file.path)  # the local path below is opened directly
+            store.refuse_symlink(file.path)  # and the child opens it without following links
             full_path = store.full_path(file.path)
             preview = build_preview(
                 file_id=file.id,
@@ -99,7 +99,10 @@ def preview_file(file_id: int) -> FilePreview:
                 opener=lambda store=store: store.open_read(file.path),
                 size=info.size,
                 max_bytes=int(ctx.settings.preview_max_bytes),
+                memory=int(ctx.settings.preview_memory),
+                timeout=ctx.settings.preview_timeout.total_seconds(),
                 local_path=backends.local_path(store.fs, full_path),
+                local_root=backends.local_path(store.fs, store.root),
                 storage_location=copy.storage_location,
             )
         except FileNotFoundError:
@@ -113,7 +116,8 @@ def preview_file(file_id: int) -> FilePreview:
             raise OSError(str(error)) from None
         except Exception as error:
             raise OSError(f"backing storage read failed ({type(error).__name__})") from None
-        cache.put(key, preview)
+        if not is_transient(preview.kind, preview.message):  # busy or slow: try again later
+            cache.put(key, preview)
         return preview
     if incomplete is not None:
         raise incomplete

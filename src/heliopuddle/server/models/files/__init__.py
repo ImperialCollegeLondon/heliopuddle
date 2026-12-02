@@ -25,6 +25,7 @@ from heliopuddle.server.models.files.errors import (
     ConflictError,
     InactiveError,
     NotFoundError,
+    PathAliasError,
     VersionImmutable,
     describe_version,
 )
@@ -48,8 +49,10 @@ from heliopuddle.server.models.files.register import (
     locate,
     lock_file_copy,
     lock_path,
+    refuse_case_alias,
     register_file,
     resolve_target,
+    validate_new_path,
     validate_path,
 )
 from heliopuddle.server.models.files.update import (
@@ -64,6 +67,7 @@ __all__ = [
     "InactiveError",
     "NotFoundError",
     "Order",
+    "PathAliasError",
     "RegisterOutcome",
     "RegisterResult",
     "Target",
@@ -83,6 +87,7 @@ __all__ = [
     "lock_path",
     "project_name_of_file",
     "project_name_of_series",
+    "refuse_case_alias",
     "register_file",
     "resolve_target",
     "set_content_date",
@@ -91,5 +96,6 @@ __all__ = [
     "set_rules_ignored",
     "to_file_read",
     "update_metadata",
+    "validate_new_path",
     "validate_path",
 ]

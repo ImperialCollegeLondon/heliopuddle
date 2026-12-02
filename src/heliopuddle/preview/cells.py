@@ -59,6 +59,32 @@ def clip(text: str, limit: int = MAX_CELL_CHARS) -> str:
     return text if len(text) <= limit else text[: limit - 1] + _ELLIPSIS
 
 
+def dumps_clipped(value: Any, limit: int, *, indent: int | None = None) -> tuple[str, bool]:
+    """JSON-encode ``value``, stopping after ``limit`` characters.
+
+    Pretty-printing deeply nested data repeats its indentation on every line,
+    so the text can be orders of magnitude larger than the input; the encoder
+    is streamed and stopped at the limit instead of building it all.
+
+    Args:
+        value: JSON-serialisable data (anything else becomes its ``str``).
+        limit: the most characters returned.
+        indent: as for :func:`json.dumps`.
+
+    Returns:
+        The text (clipped, with an ellipsis, when cut) and whether it was cut.
+    """
+    encoder = json.JSONEncoder(ensure_ascii=False, default=str, indent=indent)
+    parts: list[str] = []
+    length = 0
+    for chunk in encoder.iterencode(value):
+        parts.append(chunk)
+        length += len(chunk)
+        if length > limit:
+            return clip("".join(parts), limit), True
+    return "".join(parts), False
+
+
 def _bytes_text(data: bytes) -> str:
     """Printable UTF-8 as itself; anything else with escapes (as Python writes bytes)."""
     try:
@@ -145,7 +171,7 @@ def _text_cell(value: Any) -> Cell:
         return clip(str(value))
     if isinstance(value, np.ndarray | list | tuple | dict):
         try:
-            return clip(json.dumps(_jsonable(value), ensure_ascii=False, default=str))
+            return clip(dumps_clipped(_jsonable(value), MAX_CELL_CHARS)[0])
         except (TypeError, ValueError):
             return clip(str(value))  # pyright: ignore[reportUnknownArgumentType]
     return clip(str(value))

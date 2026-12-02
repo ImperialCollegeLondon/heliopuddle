@@ -60,7 +60,7 @@ def reserve_upload(
     check_upload_size(ctx.settings, body.size)
     location = body.storage_location or cfg.storage_locations[0].name
     try:
-        models.validate_path(body.path)
+        models.validate_new_path(body.path)
     except ValueError as e:
         raise HTTPException(
             status_code=422,
@@ -73,6 +73,7 @@ def reserve_upload(
         # appears after this check is written over by a direct write).
         final_exists = object_present(ctx, project, location, body.path)
         with ctx.write_session() as session:
+            models.refuse_case_alias(session, project, body.path)
             return uploads_db.reserve(
                 session,
                 project=project,

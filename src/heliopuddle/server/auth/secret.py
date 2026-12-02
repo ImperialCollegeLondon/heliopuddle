@@ -8,6 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from heliopuddle.private_dir import ensure_private_dir
 from heliopuddle.settings import MIN_SECRET_KEY_LENGTH, Settings
 
 SECRET_FILE = "auth_secret"
@@ -86,7 +87,7 @@ def load_secret(settings: Settings) -> bytes:
     if existing is not None:
         return existing
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(path.parent)
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".auth_secret.")  # mode 0600
     except OSError as e:
         raise _unavailable(f"cannot create {path} ({e.strerror or e})") from None

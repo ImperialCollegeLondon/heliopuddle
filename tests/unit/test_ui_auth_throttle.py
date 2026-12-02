@@ -14,24 +14,32 @@ pytestmark = pytest.mark.req("AUTH-16")
 
 
 @pytest.mark.req("AUTH-18")
-def test_ui_login_is_throttled_per_client_address() -> None:
+def test_ui_login_is_not_limited_per_client_address() -> None:
+    # Everyone behind one proxy or NAT shares an address: failures for other
+    # usernames must not lock anyone else out.
+    browser = ui(AuthFactory())
+    for i in range(150):
+        assert login(browser, username=f"user{i}", password="not-the-password-1").status_code == 401
+    assert login(browser).status_code == 303
+
+
+@pytest.mark.req("AUTH-18")
+def test_ui_login_refuses_a_blocked_username_without_asking_the_api() -> None:
     from heliopuddle.server.auth.throttle import get_throttle
 
-    clock = [1000.0]
-    settings = {"login_max_failures_per_ip": 3}
-    browser = ui(AuthFactory(), **settings)
-    get_throttle(
-        Settings(**{"auth_mode": "local", "auth_secret_key": SECRET, **settings})
-    ).clock = lambda: clock[0]
-    for _ in range(3):
-        assert login(browser, password="not-the-password-1").status_code == 401
+    factory = AuthFactory()
+    browser = ui(factory)
+    throttle = get_throttle(Settings(**{"auth_mode": "local", "auth_secret_key": SECRET}))
+    for _ in range(throttle.max_failures):
+        throttle.record_failure("Ann")  # counted by the API in this process
+    made = len(factory.made)
     blocked = login(browser)  # the right password is refused too
     assert blocked.status_code == 429
     assert "Too many failed logins" in blocked.text
     assert "set-cookie" not in blocked.headers
     assert int(blocked.headers["retry-after"]) > 0
-    clock[0] += 15 * 60 + 1
-    assert login(browser).status_code == 303
+    assert len(factory.made) == made
+    assert login(browser, username="bob", password="x").status_code == 401
 
 
 @pytest.mark.req("AUTH-18")

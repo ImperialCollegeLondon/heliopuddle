@@ -79,7 +79,9 @@ the matching rule.
 **API-07 (M2)** `POST /projects/{p}/files/check {path, hash}` returns `{exists,
 hash_matches, file}`. `GET /projects/{p}/files/by-path?path=` returns the live
 file or `404`. A register with the same hash at a live path returns `200` with
-the existing record (re-verifying only if the copy is not `available`). A
+the existing record (re-verifying only if the copy is not `available`; an
+`unknown` copy keeps its last observation, so an unchanged object is not read
+again, SVC-02). A
 different hash returns `409` with the existing record in the body. An
 overwrite updates the same row (new hash and size, `updated_by` set,
 `created_by` kept); from M3 it goes through the upload protocol
@@ -231,7 +233,13 @@ at most 4 MiB from the start of the file; Parquet reads the footer and only
 the first rows; CDF reads only the first 100 records of each variable. A CDF
 on a storage location without local file paths is first copied to a temporary
 file, only if it is at most `HELIOPUDDLE_PREVIEW_MAX_BYTES` (default 1GB),
-else kind `too_large`. Tables show at most 100 columns (`hidden_columns`
+else kind `too_large`; a Parquet file there is copied only in the parts the
+preview reads. CDF and Parquet files are read in a separate process that may
+use at most `HELIOPUDDLE_PREVIEW_MEMORY` (default 1GB) and
+`HELIOPUDDLE_PREVIEW_TIMEOUT` (default 60s); a file needing more (for example
+one that decompresses to gigabytes) gives kind `too_large`, and the server's
+own memory is unaffected. Pretty-printed JSON stops at 1,000,000 characters
+(`text_truncated`). Tables show at most 100 columns (`hidden_columns`
 counts the rest) and cells at most 1,000 characters. A file that cannot be
 parsed as its format gives `200` with kind `error` and a message, never `500`.
 A deleted file or one with no readable copy gives `404`; a storage read
@@ -240,7 +248,8 @@ storage location, size and modified time) for the server process.
 *Verify:* unit tests per format, including truncated and damaged files and
 the reading bounds (a 200 MB CSV and a CDF with a million records preview
 without reading them whole); a test that a CDF too large to copy gives
-`too_large`.
+`too_large`; compressed CDF and Parquet files that expand past the memory
+limit, a preview past the time limit, and deeply nested JSON stay bounded.
 
 **API-19 (M6)** `PATCH /files/{id}/content-date {content_date}` (writer on the
 file's project) sets a live file's content date; a naive time is UTC, and
@@ -285,3 +294,28 @@ reservation (`POST /projects/{p}/uploads`) or registration (`POST
 `PUT /uploads/{token}/content` already refuses more bytes than were reserved
 (`413`).
 *Verify:* unit tests of both routes, the setting and the content cap.
+
+**API-24 (M7)** **Paths, metadata and request bodies are bounded.** A file
+path (register, reserve, check, by-path, index) must be valid Unicode with no
+C0 or C1 control character or line/paragraph separator (they forge log lines;
+Postgres refuses NUL), at most 1,024 UTF-8 bytes long with no segment over 255
+(`storage/paths.path_problem`, shared by the server and the test fake);
+otherwise `422`, and the index skips such names. A message about length does
+not quote the path. A path new to the store (register, reserve) must also not
+be another spelling of a name on case-insensitive or normalising storage (SMB,
+Windows, macOS): it is in Unicode NFC, no segment ends with a dot or a space,
+and no segment is a Windows device name (`CON`, `PRN`, `AUX`, `NUL`,
+`COM0-9`, `LPT0-9`, with any extension), else `422`; and a path that differs
+from a live file's only in letter case is a `409` conflict naming that file.
+Indexing adopts existing objects whatever their names: on their own store they
+are not aliases. File metadata (register, reserve, `PATCH
+/files/{id}/metadata` after merging) is at most 64 KiB as compact JSON, else
+`422`. Every API and UI request body is at most `HELIOPUDDLE_MAX_REQUEST_SIZE`
+(default `1MiB`), else `413`: a declared `Content-Length` is refused before
+reading, a body without one once it passes the limit. Upload content
+(`PUT /uploads/{token}/content`) is exempt; its reservation caps it (API-23).
+*Verify:* unit tests of each refused character, the length limits, the routes'
+`422`, metadata on register and patch, `413` with and without
+`Content-Length`, upload content over the request limit, and a UI form;
+each alias spelling refused on register and reserve, the case-only `409`
+(and its release on delete), and the index adopting such names.

@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from heliopuddle.config.models import DEFAULT_VERSION_RULES, VersionRule
 from heliopuddle.server.database.orm import File, utcnow
 from heliopuddle.server.models.files.errors import NotFoundError
+from heliopuddle.server.schemas.files import metadata_problem
 from heliopuddle.versioning import InvalidVersionError, derive
 
 
@@ -41,6 +42,7 @@ def update_metadata(
 
     Raises:
         NotFoundError: if the file does not exist or is deleted.
+        ValueError: the resulting metadata is too large (API-24).
     """
     file = session.scalar(select(File).where(File.id == file_id).with_for_update())
     if file is None or file.deleted_at is not None:
@@ -51,6 +53,9 @@ def update_metadata(
             merged.pop(key, None)
         else:
             merged[key] = value
+    problem = metadata_problem(merged)
+    if problem is not None:
+        raise ValueError(problem)
     file.file_metadata = merged
     file.updated_by = updated_by
     file.updated_at = utcnow()

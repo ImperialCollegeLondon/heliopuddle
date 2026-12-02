@@ -49,7 +49,7 @@ SFTP, S3, Azure Blob and GCS (install the matching extra).
 | Option | Type | Default | Meaning |
 |---|---|---|---|
 | `name` | name | required | Used by rules, the API and the UI. Unique in the project. |
-| `url` | string | required (or `block`) | fsspec URL of the root, such as `file:///data` or `s3://bucket/prefix`. May hold `{{ prefect.blocks.secret.<name> }}`. |
+| `url` | string | required (or `block`) | fsspec URL of the root, such as `file:///data` or `s3://bucket/prefix`. May hold `{{ prefect.blocks.secret.<name> }}`. A local root must be in a directory listed in `HELIOPUDDLE_ALLOWED_LOCAL_ROOTS` (see [Storage locations](storage.md#local-directories)), and may not be, or contain, hp's data directory or config directory. |
 | `block` | Prefect block name | none | A Prefect `RemoteFileSystem` block to use instead of `url`: its `basepath` is the URL and its `settings` the storage options. Set `url` or `block`, not both. |
 | `storage_options` | mapping, or one placeholder | `{}` | Passed to fsspec (credentials and so on), merged over the block's settings. Any string may hold `{{ prefect.blocks.secret.<name> }}`; a single placeholder instead of the mapping supplies the whole mapping from a Secret block holding JSON. |
 | `accept_external_changes` | bool | `true` | Tolerate files changed in the store by something other than hp. |

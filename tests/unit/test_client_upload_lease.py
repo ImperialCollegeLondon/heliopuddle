@@ -16,7 +16,7 @@ from heliopuddle.client import (
 )
 from heliopuddle.client import _renewer as renewer_module
 from heliopuddle.storage import StorageLocation
-from heliopuddle.storage import location as location_module
+from heliopuddle.storage import location_writes as location_module
 from tests.unit import _client_upload_helpers as _fixtures
 from tests.unit._client_upload_helpers import API, FakeServer, _local, _md5
 

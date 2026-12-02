@@ -16,6 +16,7 @@ The tables below are generated from the settings models by
 |---|---|---|
 | `HELIOPUDDLE_CONFIG_DIR` | `config` | Directory of project YAML files. Docker image: `/config`. |
 | `HELIOPUDDLE_DATA_DIR` | `.heliopuddle` | State directory (SQLite database, signing key, staging). Docker image: `/var/lib/heliopuddle`. |
+| `HELIOPUDDLE_ALLOWED_LOCAL_ROOTS` |  | Local directories, comma-separated absolute paths, that local storage roots may be in or equal to; any other local root stops startup. The default project's own storage under data_dir needs no entry |
 | `HELIOPUDDLE_DATABASE_URL` |  | SQLAlchemy URL; defaults to SQLite under data_dir |
 | `HELIOPUDDLE_HOST` | `127.0.0.1` | Interface the server binds (`--host` overrides). |
 | `HELIOPUDDLE_PORT` | `8080` | Port the server binds (`--port` overrides). |
@@ -28,7 +29,6 @@ The tables below are generated from the settings models by
 | `HELIOPUDDLE_AUTH_SECRET_KEY` |  | Signs local tokens and UI sessions; generated into data_dir |
 | `HELIOPUDDLE_AUTH_TOKEN_TTL` | `8h` | Lifetime of a local access token |
 | `HELIOPUDDLE_LOGIN_MAX_FAILURES` | `10` | Failed password logins per username before it is blocked for login_window |
-| `HELIOPUDDLE_LOGIN_MAX_FAILURES_PER_IP` | `100` | Failed password logins per client address before it is blocked for login_window; higher than the per-username limit because the UI's API calls share one address |
 | `HELIOPUDDLE_LOGIN_WINDOW` | `15m` | How long failed logins are counted, and how long a block lasts |
 | `HELIOPUDDLE_OIDC_ISSUER` |  | e.g. https://host/realms/&lt;realm&gt; |
 | `HELIOPUDDLE_OIDC_DISCOVERY_URL` |  | Where hp reads the provider's discovery document, when hp reaches the provider at another address than browsers do (e.g. on a private network); default: &lt;issuer&gt;/.well-known/openid-configuration |
@@ -45,7 +45,10 @@ The tables below are generated from the settings models by
 | `HELIOPUDDLE_PREFECT_UI_URL` |  | Link target for the Prefect UI; derived from PREFECT_API_URL |
 | `HELIOPUDDLE_FRAME_ANCESTORS` | `'none'` | Who may show hp pages in a frame: the sources of the CSP frame-ancestors directive, e.g. 'self' for a portal on the same origin |
 | `HELIOPUDDLE_OP_LEASE` | `1h` | How long an upload, overwrite or delete owns a path before it expires and may be repaired (renew extends it) |
-| `HELIOPUDDLE_PREVIEW_MAX_BYTES` | `1GB` | The largest CDF copied to a temporary file to preview it from a storage location without local file paths |
+| `HELIOPUDDLE_PREVIEW_MAX_BYTES` | `1GB` | The largest CDF or Parquet file copied to a temporary file to preview it from a storage location without local file paths |
+| `HELIOPUDDLE_PREVIEW_MEMORY` | `1GB` | Memory a CDF or Parquet preview may use in its own process; a file that needs more (e.g. a highly compressed one) is too large to preview |
+| `HELIOPUDDLE_PREVIEW_TIMEOUT` | `1m` | How long a CDF or Parquet preview may take before it is stopped and the file reported as too large to preview |
+| `HELIOPUDDLE_MAX_REQUEST_SIZE` | `1MiB` | The largest API or UI request body, e.g. '1MiB'; bigger ones get 413. Upload content is capped by max_upload_size instead |
 | `HELIOPUDDLE_MAX_UPLOAD_SIZE` | `1GiB` | The largest file a reservation or registration may declare, e.g. '1GiB'; bigger ones get 413 |
 | `HELIOPUDDLE_RCLONE_BINARY` |  | The rclone executable for rclone storage locations; default: rclone on PATH, else the pinned release downloaded into &lt;data dir&gt;/bin |
 | `HELIOPUDDLE_RCLONE_AUTO_DOWNLOAD` | `true` | Download the pinned rclone release when no rclone is found |

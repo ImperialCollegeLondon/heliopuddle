@@ -156,6 +156,23 @@ def _introspect(
     request.state.introspected = True
 
 
+def require_also(
+    request: Request, ctx: AppContext, principal: Principal, role: str, project: str
+) -> None:
+    """Check a further role that a request needs because of what its body asks for.
+
+    The route's own :func:`requires` has already let the caller in; this adds
+    ``role`` on ``project`` (``403`` with ``required_roles`` without it), with
+    token introspection when ``role`` is sensitive (AUTH-10).
+
+    Raises:
+        InsufficientRole: the caller lacks ``role`` on ``project``.
+    """
+    _introspect(request, ctx, principal, role)
+    if not principal.can(role, project):
+        raise InsufficientRole(role, project)
+
+
 def requires(
     role: str | None, *, project_of: ProjectResolver | None = None
 ) -> Callable[..., Principal]:

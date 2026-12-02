@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Annotated
 
+from fastapi import APIRouter, Depends, HTTPException, Request
+
+from heliopuddle.config.models import RuleSpec
 from heliopuddle.server import models
-from heliopuddle.server.api.deps import Ctx, require_project, requires
+from heliopuddle.server.api.deps import Ctx, get_principal, require_also, require_project, requires
 from heliopuddle.server.api.errors import rule_errors
-from heliopuddle.server.auth.roles import ROLE_OPERATOR
+from heliopuddle.server.auth.principal import Principal
+from heliopuddle.server.auth.roles import ROLE_DELETER, ROLE_OPERATOR
+from heliopuddle.server.context import AppContext
 from heliopuddle.server.schemas import RunInfo, RunSubmission
 from heliopuddle.server.services import rule_control, runs
 
 router = APIRouter(tags=["runs"])
+
+
+def removes_copies(spec: RuleSpec) -> bool:
+    """Whether an unsaved rule can remove or replace copies (a delete, a move, an overwrite)."""
+    return spec.action in ("delete", "move") or spec.options.overwrite
 
 
 @router.post(
@@ -20,6 +30,10 @@ router = APIRouter(tags=["runs"])
     status_code=202,
     response_model=RunInfo,
     responses={
+        403: {
+            "description": "A one-off delete, move or overwrite also needs hp-deleter "
+            "on the project"
+        },
         404: {"description": "Unknown project, storage location or configured rule"},
         409: {
             "description": "The storage location is inactive, the rule is disabled, "
@@ -32,12 +46,20 @@ router = APIRouter(tags=["runs"])
         503: {"description": "The deployment is missing or Prefect is unreachable"},
     },
 )
-def submit_run(project: str, body: RunSubmission, ctx: Ctx) -> RunInfo:
+def submit_run(
+    project: str,
+    body: RunSubmission,
+    ctx: Ctx,
+    request: Request,
+    principal: Annotated[Principal, Depends(get_principal)],
+) -> RunInfo:
     """Submit a validated run without waiting for it.
 
     Index requests retain their first-storage-location/full defaults.
     Configured rules accept only mode and dry run; one-offs validate complete
-    unsaved specs, including this project's storage-location references.
+    unsaved specs, including this project's storage-location references. A
+    one-off that can remove or replace copies (delete, move or overwrite) also
+    needs ``hp-deleter`` on the project, like ``DELETE /files/{id}`` (AUTH-07).
     """
     cfg = require_project(ctx, project)
     if body.kind == "reconcile":
@@ -51,19 +73,9 @@ def submit_run(project: str, body: RunSubmission, ctx: Ctx) -> RunInfo:
         with rule_errors():
             return rule_control.submit_rule_run(ctx, project, body.rule, body.mode, body.dry_run)
     if body.kind == "rule_once":
-        try:
-            cfg.validate_rule(body.spec)
-            with ctx.sessionmaker() as session:
-                for name in (body.spec.source, body.spec.destination):
-                    if name is None:
-                        continue
-                    location = models.get_storage_location(session, project, name)
-                    if location is None or not location.active:
-                        raise ValueError(f"storage location {name!r} is not active in {project!r}")
-        except ValueError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from None
-        with rule_errors():
-            return runs.submit_rule_once(project, body.spec, settings=ctx.settings)
+        if removes_copies(body.spec):
+            require_also(request, ctx, principal, ROLE_DELETER, project)
+        return _submit_rule_once(ctx, project, body.spec)
     name = body.storage_location or cfg.storage_locations[0].name
     with ctx.sessionmaker() as session:
         row = models.get_storage_location(session, project, name)
@@ -87,3 +99,21 @@ def submit_run(project: str, body: RunSubmission, ctx: Ctx) -> RunInfo:
         )
     except runs.RunSubmitError as e:
         raise HTTPException(status_code=503, detail=str(e)) from None
+
+
+def _submit_rule_once(ctx: AppContext, project: str, spec: RuleSpec) -> RunInfo:
+    """Validate an unsaved spec against this project's active storage locations, then submit it."""
+    cfg = require_project(ctx, project)
+    try:
+        cfg.validate_rule(spec)
+        with ctx.sessionmaker() as session:
+            for name in (spec.source, spec.destination):
+                if name is None:
+                    continue
+                location = models.get_storage_location(session, project, name)
+                if location is None or not location.active:
+                    raise ValueError(f"storage location {name!r} is not active in {project!r}")
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+    with rule_errors():
+        return runs.submit_rule_once(project, spec, settings=ctx.settings)

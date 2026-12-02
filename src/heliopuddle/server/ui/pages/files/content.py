@@ -62,7 +62,7 @@ def raw_image(request: Request, ui: Ui, project: str, file_id: int) -> Response:
             "X-Content-Type-Options": "nosniff",
             "Content-Disposition": f"inline; filename*=UTF-8''{quote(file.name, safe='')}",
             "Content-Length": str(file.size),
-            "Cache-Control": "private, max-age=300",
+            "Cache-Control": "no-store",  # per user; never kept in a shared cache (AUTH-19)
         },
     )
 

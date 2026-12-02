@@ -27,6 +27,7 @@ pytestmark = pytest.mark.req("SVC-09")
 
 PROJECT = "adopt"
 RUN_TIMEOUT_S = 180.0
+SUBMIT_RETRIES = 5
 FINAL = {"COMPLETED", "FAILED", "CRASHED", "CANCELLED"}
 EXISTING = {
     "data/2026/obs_v001.csv": b"version one\n",
@@ -106,7 +107,15 @@ def _wait_final(server: Deployment, run_id: str, timeout: float = RUN_TIMEOUT_S)
 
 def _submit(server: Deployment, mode: str) -> str:
     dep = _deployment(server, mode)
-    r = _prefect(server).post(f"/deployments/{dep['id']}/create_flow_run", json={})
+    # Prefect answers 503 when its SQLite database is briefly busy (here, with
+    # a run polling for the lock) and its own client retries; so does this.
+    url = f"/deployments/{dep['id']}/create_flow_run"
+    r = _prefect(server).post(url, json={})
+    for _ in range(SUBMIT_RETRIES):
+        if r.status_code != 503:
+            break
+        time.sleep(1)
+        r = _prefect(server).post(url, json={})
     assert r.status_code == 201, r.text
     return r.json()["id"]
 

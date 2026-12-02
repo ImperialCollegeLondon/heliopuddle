@@ -347,10 +347,19 @@ configured remote's tokens, so:
   user and password reach rcd as `RCLONE_RC_USER`/`RCLONE_RC_PASS` in its
   environment (readable only by its owner), not as `--rc-user`/`--rc-pass`
   (any local user can read a command line), and every inherited `RCLONE_*`
-  variable is dropped, so none (such as `RCLONE_RC_NO_AUTH`) can loosen this;
+  variable is dropped, so none (such as `RCLONE_RC_NO_AUTH`) can loosen this,
+  as is every `HELIOPUDDLE_*` variable, so hp's secrets never reach rclone
+  (`process.rcd_environment`);
 - only remotes defined in the storage location's own config can be addressed (the remote
   name is checked; rclone's on-the-fly `:backend:` and local paths are not),
   and a path with an empty, `.` or `..` segment is a `ValueError`;
+- remotes that would reach this machine over SSH are refused (STO-25,
+  `config.refused_remotes`): an `sftp` remote whose `host` is this machine,
+  one with `ssh` set (rclone would run that command), and any remote whose
+  `remote` or `upstreams` uses a refused one, an inline `:sftp,...:` remote or
+  connection-string overrides that do. The problem check reports it (the
+  storage location is incomplete) and the session refuses it again from the
+  config it has just read, so a block changed after the check is caught;
 - hp calls only `operations/{list,stat,about,hashsum,copyfile,movefile,deletefile,mkdir,rmdir,purge}`,
   `config/listremotes`, `core/version`, `core/quit` and `--rc-serve` GETs;
 - rcd runs in its own process group, is stopped (SIGTERM; `core/quit` where
@@ -611,6 +620,18 @@ otherwise):
    two storage locations that reach one object through differently configured
    fsspec instances are still recognised as one object (`same_object`,
    `root_key`).
+10. **Whether a path is a local file path** (`local_path`), for readers that
+    need a real file (CDF and Parquet previews), and **which roots are local
+    directories** (`local_root`, STO-08 and STO-24).
+11. **How long to wait for a busy backend** (`wait_limit`, in `storage/busy.py`
+    and re-exported): only rclone waits, for a config's lock (STO-20).
+12. **Links and special files** (`list_dir`, `is_special_entry`,
+    `unsafe_path`): local and SFTP entries examined without following links
+    (STO-15).
+13. **Which roots wrap another filesystem** (`wraps_another`: `::` chains,
+    caches, `dir`, `reference`, archives) and **which reach a network service
+    by host** (`service_host`: SFTP, FTP, SMB, WebDAV), so a root can be
+    refused when it could reach local files or this machine (STO-24, STO-25).
 
 It also registers the `rclone` protocol by import path (besides the
 `fsspec.specs` entry point), so it resolves without a reinstall. hp's
@@ -719,6 +740,22 @@ yields nothing.
 
 The only backend-specific input is `backends.is_object_store`.
 
+A local root must also be allowed (STO-24): it is, or is inside, a directory in
+`HELIOPUDDLE_ALLOWED_LOCAL_ROOTS` or one of the default project's storage
+directories, and it is not, and does not contain, the data or config directory
+(STO-08). `backends.local_root` says whether a URL is local; the checks are in
+`server/services/protected_roots.py`. See
+[deployment.md](deployment.md#zero-config-start-and-defaults).
+
+An SFTP root must not connect back to this machine (STO-25): that would serve
+the server's files with whatever its SSH account can read, around the
+allow-list. `backends.ssh_host` gives the host (`storage_options.host` wins, as
+in fsspec) and `storage/hosts.is_this_machine` decides: the `localhost` names,
+loopback and unspecified addresses in every spelling `inet_aton`/`inet_pton`
+accept, this machine's host name and addresses, and names resolving to them
+(resolved once per process, so a DNS change later is not seen until restart).
+The same problem-check hook reports it.
+
 ## Hashing
 
 hp identifies content by md5, computed by hp in Python by streaming the file
@@ -747,13 +784,37 @@ a missing prefix yields nothing.
 
 ### Symlinks and credentials (STO-15, STO-16)
 
-On the local filesystem a link planted inside a root could point at a file
-outside it (for example the auth secret). `backends.is_link` and
-`backends.path_has_symlink` (the only code that knows which protocols have
-links) let `StorageLocation` skip symlinked files and directories when listing
-and raise `SymlinkError` for any read, write or move whose path is, or lies below,
-a link inside the root. The root itself may be a link. Other backends return
-False at no cost.
+On the local filesystem and over SFTP a link planted inside a root could point
+at a file outside it (for example the auth secret, or another account's
+`~/.ssh`), and a FIFO would block a reader forever. `backends.list_dir`,
+`backends.is_special_entry` and `backends.unsafe_path` (the only code that knows
+which protocols have links) let `StorageLocation` skip anything but regular
+files and directories when listing and raise `SymlinkError` for any read,
+write, move, delete, `info` or `exists` whose path is, or lies below, a link
+inside the root, or is not a regular file. Local paths are examined with
+`os.lstat`; SFTP paths with `lstat` over the connection (one round trip per
+component), and SFTP listings carry each entry's own `mode` from
+`listdir_iter`, because fsspec's SFTP types a FIFO as a file. The root itself
+may be a link. Object stores have no links and return at no cost. On SFTP the
+check and the operation are separate requests, so a link swapped in between
+them is not caught; an rclone `sftp` remote must set `skip_links = true`, which
+makes rclone itself skip links and special files (`config.refused_remotes`).
+
+Checking first and acting after leaves a window in which a directory can be
+swapped for a link. So on a local root every read, write, move, delete and
+failed-write cleanup goes through `storage/nofollow.py` (`open_below`,
+`rename_below`, `unlink_below`; the methods are in
+`storage/location_writes.py`): each directory below the root is opened with
+`O_NOFOLLOW` relative to the previous one, and the file is opened (`openat`
+with `O_NOFOLLOW`, `O_NONBLOCK` so a FIFO cannot block, then refused unless
+it is a regular file), renamed (`renameat`) or removed (`unlinkat`) relative
+to the final directory. A link swapped in at any point makes the operation
+fail with `SymlinkError`, never reach a file outside the root. Local
+transfers stream through these opens instead of `fs.copy`
+(`same_filesystem` is false for local storage), and the preview child opens
+its file the same way. Platforms without `dir_fd` support (Windows) fall back
+to the check and the fsspec call. The delete service treats `SymlinkError` as
+"left in the store" (`unknown`), not as a store failure to retry.
 
 A storage URL may embed a password (`sftp://user:pass@host/path`), but
 **credentials belong in `storage_options`**, written as `${ENV}` references so

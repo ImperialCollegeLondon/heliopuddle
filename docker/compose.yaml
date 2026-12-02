@@ -22,6 +22,8 @@ services:
       # Files: the default storage location (file:///data in the example
       # project). To use a host directory instead, mount it here, e.g.
       # `- /srv/heliopuddle/data:/data`, and make it writable by uid 10001.
+      # The image allows local storage roots only under /data; mount data
+      # elsewhere only together with HELIOPUDDLE_ALLOWED_LOCAL_ROOTS.
       - hp-data:/data
       # Project YAML (optional). Without a mount the image's example project
       # is used; mount your own directory of project files to replace it:

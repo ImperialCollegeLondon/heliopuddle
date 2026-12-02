@@ -16,6 +16,7 @@ from pydantic import ValidationError
 
 from heliopuddle.config.models import ProjectConfig
 from heliopuddle.config.placeholders import escape_literal
+from heliopuddle.private_dir import ensure_private_dir
 
 #: File name of the generated default config, inside the data dir.
 DEFAULT_CONFIG_NAME = "default_config.yaml"
@@ -202,6 +203,10 @@ def has_project_files(config_dir: Path) -> bool:
     return bool(project_files(config_dir))
 
 
+DEFAULT_STORAGE_DIRS = ("primary-storage", "archive-storage")
+"""The default project's storage roots, under the data directory (always allowed, STO-24)."""
+
+
 def default_config_path(data_dir: Path) -> Path:
     """Where the default project's config file lives: ``<data_dir>/default_config.yaml``."""
     return Path(data_dir) / DEFAULT_CONFIG_NAME
@@ -231,11 +236,11 @@ def write_default_config(data_dir: Path) -> Path:
     root = Path(data_dir).resolve()
     text = (
         _DEFAULT_CONFIG_TEMPLATE.lstrip("\n")
-        .replace("@PRIMARY@", (root / "primary-storage").as_uri())
-        .replace("@ARCHIVE@", (root / "archive-storage").as_uri())
+        .replace("@PRIMARY@", (root / DEFAULT_STORAGE_DIRS[0]).as_uri())
+        .replace("@ARCHIVE@", (root / DEFAULT_STORAGE_DIRS[1]).as_uri())
     )
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(path.parent)
         path.write_text(text)
     except OSError as e:
         raise ConfigError(f"{path}: cannot write default config: {e.strerror or e}") from None

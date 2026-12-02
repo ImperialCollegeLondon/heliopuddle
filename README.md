@@ -283,6 +283,10 @@ storage_locations:
     accept_external_changes: true
 ```
 
+Local directories are opt-in: start the server with
+`HELIOPUDDLE_ALLOWED_LOCAL_ROOTS=/data` (comma-separated absolute paths) or it
+refuses this root. The Docker image already allows `/data`.
+
 ### Version rules
 
 Without a `versioning` section a project gets one rule that reads number

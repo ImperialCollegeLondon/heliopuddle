@@ -44,7 +44,14 @@ are checked and created at startup for every active storage location, and a
 missing root that cannot be created stops startup with a message naming the
 storage location and URL. A root that goes missing later is recreated per the
 setting on the next write, or raises `StorageRootMissingError`. Only
-`backends.is_object_store` decides `auto` (STO-06 holds).
+`backends.is_object_store` decides `auto` (STO-06 holds). A local root that
+is, contains or lies inside the server's data directory or config directory,
+or contains an SQLite database file kept elsewhere, is refused (amended M7): it
+would serve the signing key, the databases, the embedded Prefect server's
+block secrets or the project files. The default project's storage inside the
+data directory is the one exception. A literal one stops startup; one resolved from Prefect blocks makes
+the storage location incomplete. Which other local roots are allowed at all is
+STO-24.
 *Verify:* unit tests on local/memory (auto creates, false errors, recreated on
 write) and a fake object store (auto does not create); CLI start fails fast;
 Azurite: `auto` does not create a container, `true` does.
@@ -113,11 +120,29 @@ size. Object stores without quota are unlimited.
 *Verify:* shared conformance tests on local and fake backends, plus Azurite
 with quota.
 
-**STO-15 (M6A)** **Symlinks are never followed.** Listing a local storage
-location skips symlinked files and directories; reading, writing or moving a path
-that is, or lies below, a symlink inside the root raises `SymlinkError`. The root
-itself may be a symlink. Only `backends.py` knows which protocols have links.
-*Verify:* unit tests with links to a file and a directory outside the root.
+**STO-15 (M6A)** **Symlinks are never followed.** Listing a local or SFTP
+storage location skips symlinked files and directories and anything else that
+is not a regular file or directory (FIFOs, sockets, devices; amended M7);
+reading, writing, moving, deleting, `info` or `exists` of a path that is, or
+lies below, a symlink inside the root, or that is such a special file, raises
+`SymlinkError`. On SFTP each component is checked with `lstat` over the
+connection. On local storage every read, write, move, delete and failed-write
+cleanup, and the CDF/Parquet preview child, opens each directory below the
+root without following links and acts relative to it (`openat`, `unlinkat`,
+`renameat`), and local transfers stream through those opens instead of
+`fs.copy`, so a link swapped in after the check cannot redirect them; a FIFO
+is refused without blocking. An rclone `sftp` remote must set `skip_links = true` and a `local`
+remote must not set `copy_links`, or the remote (and any remote wrapping it) is
+refused as in STO-25. The root itself may be a symlink. A local delete
+opens each directory below the root without following links and removes the
+file relative to its directory, so a directory swapped for a link after the
+check cannot redirect it (amended M7). A delete that meets a link leaves the
+copy in the store and reports it `unknown`. Only `backends.py` knows which
+protocols have links.
+*Verify:* unit tests with links to a file and a directory outside the root and
+a FIFO, on local storage and an SFTP stand-in, including a link swapped in
+after the check and an API delete of a file behind a planted link; rclone
+`skip_links`/`copy_links` refusals, direct, inline and overridden.
 
 **STO-16 (M6A)** **Storage URLs are redacted.** The password in a storage URL's
 user info (and secret query values) is replaced by `***` in every exception message
@@ -257,6 +282,58 @@ memory storage; the overlap refusal at load and at transfer; a rule copying `upl
 prefixed rclone (stand-in) storage location; index adoption; the 422; the
 config-sync reset; integration test with the real rclone binary over WebDAV.
 
+**STO-24 (M7)** **Local roots are opt-in.** A local storage root (`file://`
+or a bare path) is served only if it is, or is inside, a directory listed in
+`HELIOPUDDLE_ALLOWED_LOCAL_ROOTS` (comma-separated absolute paths, default
+empty) or one of the default project's storage directories
+(`<data dir>/primary-storage`, `<data dir>/archive-storage`). Symbolic links
+are resolved first, so a link inside an allowed directory that points out of
+it is refused, and a link to an allowed directory is allowed. Any other local
+root makes the storage location incomplete: a literal one stops startup
+(exit code 2) with a message naming the root and the setting; one resolved
+from Prefect blocks reports the problem until it is fixed. Starting
+heliopuddle with a project file therefore never exposes a local directory
+nobody opted in to. An allowed directory never overrides STO-08: a root that
+is, or contains, the data or config directory is still refused. The Docker
+image sets `HELIOPUDDLE_ALLOWED_LOCAL_ROOTS=/data`, its data volume. Remote
+roots (object stores, SMB, SFTP, rclone remotes) are not affected.
+*Verify:* unit tests: refused by default (URL and bare path), allowed
+directory and below, several comma-separated entries, a sibling with the same
+prefix refused, symbolic links both ways, the default project with no
+setting, STO-08 still applies, remote roots unaffected, absolute paths only;
+the e2e and integration servers set the variable.
+
+**STO-25 (M7)** **File services never reach this machine.** An SFTP, FTP or
+SMB storage location (`sftp://`, `ssh://`, `ftp://`, `smb://`; the host from
+`storage_options.host` when set, else the URL) that names no host or whose
+host is this machine is incomplete, as in STO-24: a literal one stops startup,
+one resolved from Prefect blocks reports the problem. So is any root that
+chains or wraps another filesystem (a `::` URL; the `simplecache`,
+`filecache`, `blockcache`, `cached`, `dir`, `reference`, `zip`, `tar` and
+similar protocols; `target_protocol`, `target_options`, `fs` or `fo` options),
+since it reaches a filesystem no check sees. This machine is `localhost` and `*.localhost`, `localhost.localdomain`,
+`ip6-localhost`, the loopback and unspecified addresses (`127.0.0.0/8`,
+`0.0.0.0/8`, `::1`, `::`, IPv4-mapped forms) in any spelling a resolver accepts
+(`127.1`, `2130706433`, `0x7f000001`, `[::1]`), this machine's host name and
+its addresses (on Linux every interface address), and any name that resolves
+to one of them (resolved once per process). An rclone remote is refused the
+same way when its config is read, by the problem check and again when a
+session starts: a `local` remote (its paths depend on where rclone runs); a
+remote that wraps a local path (`remote = /srv/x`, `:local:/srv/x`, a union
+upstream) unless the path is absolute and the server's local-root rules
+(STO-24, STO-08) would allow it as a `file://` root; an `sftp`, `ftp`, `smb`, `hdfs`, `webdav` or `http` remote that
+names no host (rclone would connect to this machine) or whose host is this
+machine; an `sftp` remote that sets `ssh` (an external SSH command, which
+could run anything); and any remote that wraps a refused one (`remote` or
+`upstreams`, including inline `:sftp,host=...:` remotes and connection-string
+overrides). Otherwise a file service would serve the server's own files,
+bypassing the local-root allow-list.
+*Verify:* unit tests: every loopback spelling, this machine's name, other
+hosts and backends unaffected, `storage_options.host` winning, a literal
+root stopping startup, wrapping and chained roots, rclone direct, `ssh`,
+alias, inline, union and combine remotes refused by the problem check and by
+the session, local and host-less remotes, interface addresses.
+
 **STO-22 (M7)** **rcd is private.** rcd listens on a Unix socket in a 0700
 temp directory (loopback TCP only where Unix sockets are unavailable), always
 with a random per-session user and password, never with `--rc-no-auth`,
@@ -265,6 +342,8 @@ with a random per-session user and password, never with `--rc-no-auth`,
 `config/listremotes`, `core/version`, `core/quit` and `--rc-serve` reads). The
 temp config is created 0600 and removed after the session. rcd is stopped
 with the session and killed if hp dies. rcd credentials and config contents
-never appear in logs, errors, the API or run parameters.
+never appear in logs, errors, the API or run parameters. rcd inherits no
+`RCLONE_*` or `HELIOPUDDLE_*` variable (amended M7: the signing key, admin
+password, database URL and OIDC secret stay in hp).
 *Verify:* unit tests (allowlist, redaction, file modes, kill on exit);
 integration test that a request without credentials gets `401`.

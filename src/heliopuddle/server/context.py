@@ -121,9 +121,11 @@ def get_context() -> AppContext:
     with _lock:
         if _context is None:
             from heliopuddle.server.services.blocks import install_block_resolver
+            from heliopuddle.server.services.protected_roots import install_protected_roots
             from heliopuddle.server.services.rclone_hooks import install_rclone
 
             _context = AppContext.from_settings()
+            install_protected_roots(_context.settings)
             install_block_resolver(replace=False)
             install_rclone(_context.settings, replace=False)
         return _context

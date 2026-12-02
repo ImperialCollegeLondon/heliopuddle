@@ -59,6 +59,12 @@ class Settings(BaseSettings):
 
     config_dir: Path = Path("./config")
     data_dir: Path = Path("./.heliopuddle")
+    allowed_local_roots: str = Field(
+        default="",
+        description="Local directories, comma-separated absolute paths, that local storage "
+        "roots may be in or equal to; any other local root stops startup. The default "
+        "project's own storage under data_dir needs no entry (STO-24)",
+    )
     database_url: str | None = Field(
         default=None, description="SQLAlchemy URL; defaults to SQLite under data_dir"
     )
@@ -102,13 +108,6 @@ class Settings(BaseSettings):
         ge=1,
         description="Failed password logins per username before it is blocked for "
         "login_window (AUTH-18)",
-    )
-    login_max_failures_per_ip: int = Field(
-        default=100,
-        ge=1,
-        description="Failed password logins per client address before it is blocked for "
-        "login_window; higher than the per-username limit because the UI's API calls share "
-        "one address (AUTH-18)",
     )
     login_window: Duration = Field(
         default=timedelta(minutes=15),
@@ -163,8 +162,28 @@ class Settings(BaseSettings):
     preview_max_bytes: Size = Field(
         default=ByteSize(1_000_000_000),
         gt=0,
-        description="The largest CDF copied to a temporary file to preview it from a "
-        "storage location without local file paths (API-18)",
+        description="The largest CDF or Parquet file copied to a temporary file to preview "
+        "it from a storage location without local file paths (API-18)",
+    )
+
+    preview_memory: Size = Field(
+        default=ByteSize(1_000_000_000),
+        gt=0,
+        description="Memory a CDF or Parquet preview may use in its own process; a file "
+        "that needs more (e.g. a highly compressed one) is too large to preview (API-18)",
+    )
+
+    preview_timeout: Duration = Field(
+        default=timedelta(seconds=60),
+        description="How long a CDF or Parquet preview may take before it is stopped and "
+        "the file reported as too large to preview (API-18)",
+    )
+
+    max_request_size: Size = Field(
+        default=ByteSize(1024**2),
+        gt=0,
+        description="The largest API or UI request body, e.g. '1MiB'; bigger ones get 413. "
+        "Upload content is capped by max_upload_size instead (API-24)",
     )
 
     max_upload_size: Size = Field(
@@ -235,6 +254,17 @@ class Settings(BaseSettings):
             )
         return " ".join(s for s in sources if s)
 
+    @field_validator("allowed_local_roots")
+    @classmethod
+    def _absolute_roots(cls, value: str) -> str:
+        paths = [p.strip() for p in value.split(",") if p.strip()]
+        relative = [p for p in paths if not Path(p).is_absolute()]
+        if relative:
+            raise ValueError(
+                f"must be absolute paths separated by commas; not absolute: {', '.join(relative)}"
+            )
+        return ",".join(paths)
+
     @field_validator("auth_token_ttl", "login_window")
     @classmethod
     def _ttl_positive(cls, value: timedelta) -> timedelta:
@@ -265,6 +295,11 @@ class Settings(BaseSettings):
         if self.ui_host is None:
             self.ui_host = self.host
         return self
+
+    @property
+    def local_roots_allowed(self) -> tuple[Path, ...]:
+        """The directories of ``allowed_local_roots`` (STO-24)."""
+        return tuple(Path(p) for p in self.allowed_local_roots.split(",") if p)
 
     @property
     def ui_shares_api_port(self) -> bool:
