@@ -273,9 +273,11 @@ route set is kept; a route's CSP without `frame-ancestors` gets it appended.
 sources, so a portal can embed the UI (e.g. `'self'` for one on the same
 origin); `X-Frame-Options` is then `SAMEORIGIN` for `'self'` and left out for
 values it cannot express. Values with other directives (`;`), commas, control
-characters, or unquoted `self`/`none` stop startup.
+or non-ASCII characters, unquoted `self`/`none`, `'none'` with other sources,
+or sources that allow any site (`*`, scheme-only such as `https:`,
+`https://*`) stop startup; quoted keywords are case-insensitive.
 *Verify:* unit tests on UI pages, errors, API responses and the image route,
-with the default and with the setting.
+with the default and with the setting; the refused values each stop startup.
 
 **AUTH-20 (M6A)** **Header mode needs the header.** In `header` mode a request
 without the user header (or with an empty one) gets `401`, except on the public

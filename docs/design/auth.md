@@ -446,9 +446,14 @@ hidden.
   the CSP then names those sources, `X-Frame-Options` is `SAMEORIGIN` for
   `'self'` and left out for any other value (it cannot name other origins, and
   browsers use the CSP when it has `frame-ancestors`). The value must be plain
-  source expressions: `;`, commas, control characters and unquoted `self` or
-  `none` stop startup, so the setting cannot add other directives. Only
-  allow origins you trust: framing enables clickjacking by those pages.
+  ASCII source expressions: `;`, commas, control or non-ASCII characters
+  (a response header must encode as Latin-1; use the punycode form of an
+  international host), unquoted `self` or `none`, `'none'` with other
+  sources, and sources that allow any site (`*`, scheme-only sources such as
+  `https:` or `data:`, `https://*`) stop startup, so the setting cannot add
+  other directives or open the UI to every site. Quoted keywords are
+  case-insensitive and kept in lower case. Only allow origins you trust:
+  framing enables clickjacking by those pages.
 - Local tokens cannot be revoked individually; effective roles, `is_active`
   and `credentials_changed_at` are re-read from the DB per request, and the
   lifetime is bounded.

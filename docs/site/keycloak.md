@@ -114,6 +114,8 @@ heliopuddle refuses to be shown in a frame by default
 (`frame-ancestors 'none'`). A portal that embeds the UI in an iframe sets
 `HELIOPUDDLE_FRAME_ANCESTORS` to the sources allowed to frame it, for example
 `'self'` (with the quotes) for a portal on the same origin, or
-`https://portal.example.org`. Serve heliopuddle under a sub-path of the portal
+`https://portal.example.org`. heliopuddle refuses to start with `*`, a
+scheme-only source such as `https:` (both would let any site frame it) or a
+non-ASCII host (write it in punycode). Serve heliopuddle under a sub-path of the portal
 with `HELIOPUDDLE_API_ROOT_PATH` and `HELIOPUDDLE_UI_ROOT_PATH` (e.g. `/files`),
 and allow `https://portal.example.org/files/*` as a redirect URI of the client.
