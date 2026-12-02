@@ -8,12 +8,22 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from enum import Enum, StrEnum
 from pathlib import Path
 from typing import Any
 
-from heliopuddle.client.errors import ConflictError, NotFoundError, SyncError
+from heliopuddle.client._sync_state import (
+    GONE_STATES,
+    Put,
+    check_replaceable,
+    check_synced,
+    copy_state,
+    needs_record_changes,
+    refuse_other_copies,
+    utc,
+)
+from heliopuddle.client.errors import ConflictError, HelioPuddleError, NotFoundError, SyncError
 from heliopuddle.server.schemas import FileCreate, FileRead, FileState
 from heliopuddle.storage.hashing import file_digest
 
@@ -84,24 +94,32 @@ class SyncMixin:
     ) -> SyncResult:
         """Make the live file at ``path`` hold ``local_path``'s content.
 
-        The local file is hashed (md5 and size, one read) and compared with the
-        live record:
+        The local file is hashed once (md5 and size, one read) and compared
+        with the live record and its copy in ``storage_location``:
 
-        - none: the file is added, with :meth:`register_file` when
+        - no live file: the file is added, with :meth:`register_file` when
           ``in_place`` (the content is already at ``path`` in the storage
           location, e.g. a store shared with the caller) or :meth:`add_file`
           otherwise. If another writer added different content meanwhile, it
           is replaced as below;
-        - a different hash: the content is replaced. With ``in_place`` and a
-          copy heliopuddle already found changed (``unknown``), the copy is
-          accepted as it is; otherwise the file is uploaded with
-          ``overwrite=True``;
-        - the same hash: only the metadata and content date are brought in line.
+        - the same hash and an ``available`` copy: only the metadata and
+          content date are brought in line;
+        - the same hash but the copy is not ``available`` (or absent): the
+          content is put there again, registered when ``in_place``, else
+          uploaded;
+        - a different hash: the content is replaced. An ``available`` copy is
+          overwritten (``add_file(..., overwrite=True)``). An ``unknown`` copy
+          is first accepted as the store holds it (kept if that is the local
+          content, which is how ``in_place`` changes are taken), then
+          overwritten. A copy that is ``missing``, ``deleted``, absent, or
+          ``unknown`` with its object gone cannot be overwritten or accepted:
+          the file is removed and added again, unless it has copies in other
+          storage locations (then :class:`SyncError`).
 
         Afterwards the record must have the local hash and an ``available``
-        copy, and ``metadata`` (if given) replaces the record's metadata and
-        ``content_date`` (if given) is set. A busy path is retried as the
-        client's ``busy_retries`` says.
+        copy in the storage location, and ``metadata`` (if given) replaces
+        the record's metadata and ``content_date`` (if given) is set. A busy
+        path is retried as the client's ``busy_retries`` says.
 
         Args:
             local_path: the local file with the wanted content.
@@ -121,7 +139,9 @@ class SyncMixin:
         Raises:
             FileNotFoundError: ``local_path`` is not a file.
             SyncError: the record does not have the local hash, or its copy is
-                not ``available`` (e.g. the store object did not match).
+                not ``available`` (e.g. the store object did not match), or
+                the content cannot be replaced (see above); also in a dry run
+                when that is already known.
             BusyError: the path was still busy after the retries.
             HelioPuddleError: any other API error.
         """
@@ -131,33 +151,27 @@ class SyncMixin:
         digest, size = file_digest(source)
         if current is UNSET:
             current = self._live_or_none(path)
+        location = storage_location or self._default_storage_location()
+        put = Put(source, path, digest, size, location, metadata, content_date, in_place)
 
-        if current is not None and current.hash == digest:
-            if not _needs_record_changes(current, metadata, content_date):
+        if current is not None and _in_step(current, put):
+            if not needs_record_changes(current, metadata, content_date):
                 return SyncResult(SyncAction.UNCHANGED, current)
             if dry_run:
                 return SyncResult(SyncAction.METADATA, current)
             changed = self._apply_record_changes(current, metadata, content_date)
             return SyncResult(SyncAction.METADATA, changed)
+        if current is not None:
+            check_replaceable(current, put)
         if dry_run:
             action = SyncAction.ADDED if current is None else SyncAction.UPDATED
             return SyncResult(action, current)
 
-        location = storage_location or self._default_storage_location()
-        put = _Put(source, path, digest, size, location, metadata, content_date, in_place)
-        record: FileRead | None = None
-        action = SyncAction.UPDATED
         if current is None:
-            try:
-                record = self._sync_new(put)
-                action = SyncAction.ADDED
-            except ConflictError as conflict:  # another writer added other content meanwhile
-                current = conflict.file
-        if record is None:
-            assert current is not None
-            record = self._sync_replace(put, current)
-
-        _check_synced(record, put)
+            action, record = self._sync_new_or_race(put)
+        else:
+            action, record = SyncAction.UPDATED, self._converge(put, current)
+        check_synced(record, put)
         return SyncResult(action, self._apply_record_changes(record, metadata, content_date))
 
     def sync_removed(
@@ -208,7 +222,14 @@ class SyncMixin:
         except NotFoundError:
             return None
 
-    def _sync_new(self, put: _Put) -> FileRead:
+    def _sync_new_or_race(self, put: Put) -> tuple[SyncAction, FileRead]:
+        try:
+            return SyncAction.ADDED, self._sync_new(put)
+        except ConflictError as conflict:  # another writer added other content meanwhile
+            return SyncAction.UPDATED, self._converge(put, conflict.file)
+
+    def _sync_new(self, put: Put) -> FileRead:
+        """Register (``in_place``) or upload the content; also on a copy with the same hash."""
         if put.in_place:
             body = FileCreate(
                 path=put.path,
@@ -221,7 +242,7 @@ class SyncMixin:
             return self._register(body)[0]
         return self._add(put, overwrite=False)
 
-    def _add(self, put: _Put, *, overwrite: bool) -> FileRead:
+    def _add(self, put: Put, *, overwrite: bool) -> FileRead:
         """``add_file`` of the local file, without hashing it again."""
         return self._upload(
             put.source,
@@ -233,67 +254,63 @@ class SyncMixin:
             digest=(put.digest, put.size),
         )[0]
 
-    def _sync_replace(self, put: _Put, current: FileRead) -> FileRead:
-        if put.in_place and copy_state(current, put.storage_location) == FileState.UNKNOWN:
-            # heliopuddle has already seen the new content in the store.
-            accepted = self.accept_file(current.id, storage_location=put.storage_location)
-            if accepted.hash == put.digest:
-                return accepted
-        return self._add(put, overwrite=True)
+    def _converge(self, put: Put, current: FileRead, *, accept: bool = True) -> FileRead:
+        """Bring the live ``current``, not yet in step, to the local content."""
+        state = copy_state(current, put.storage_location)
+        if current.hash == put.digest:
+            # The server reserves a copy with the same hash again unless it is available.
+            return current if state == FileState.AVAILABLE else self._sync_new(put)
+        if state == FileState.UNKNOWN and accept:
+            accepted = self._accept(put, current)
+            if accepted is not None:
+                return self._converge(put, accepted, accept=False)
+            state = None  # its object is gone: like a missing copy
+        if state == FileState.UNKNOWN or state in GONE_STATES:
+            return self._remove_and_add(put, current)
+        return self._overwrite(put, current)  # available, or owned by an operation
+
+    def _accept(self, put: Put, current: FileRead) -> FileRead | None:
+        """Accept the ``unknown`` copy as the store holds it; None if it cannot be (``409``)."""
+        try:
+            return self.accept_file(current.id, storage_location=put.storage_location)
+        except HelioPuddleError as error:
+            if type(error) is HelioPuddleError and error.status_code == 409:
+                return None  # the object is missing, or the copy changed meanwhile
+            raise
+
+    def _overwrite(self, put: Put, current: FileRead) -> FileRead:
+        try:
+            return self._add(put, overwrite=True)
+        except ConflictError as conflict:  # the copy is not overwritable (any more)
+            raise SyncError(
+                f"cannot overwrite {put.path!r}: {conflict.detail}", conflict.file
+            ) from None
+
+    def _remove_and_add(self, put: Put, current: FileRead) -> FileRead:
+        """Replace a file whose copy can be neither overwritten nor accepted."""
+        refuse_other_copies(current, put)
+        removed = self.remove_file(current.id)
+        if removed.deleted_at is None:
+            raise SyncError(f"could not remove {put.path!r} to add it again", removed)
+        try:
+            return self._sync_new(put)
+        except ConflictError as conflict:
+            raise SyncError(
+                f"another writer added {put.path!r} again meanwhile", conflict.file
+            ) from None
 
     def _apply_record_changes(
         self, record: FileRead, metadata: dict[str, Any] | None, content_date: datetime | None
     ) -> FileRead:
         if metadata is not None and record.metadata != metadata:
             record = self.update_metadata(record.id, metadata, replace=True)
-        if content_date is not None and _utc(record.content_date) != _utc(content_date):
+        if content_date is not None and utc(record.content_date) != utc(content_date):
             record = self.set_content_date(record.id, content_date)
         return record
 
 
-@dataclass(frozen=True)
-class _Put:
-    """What :meth:`SyncMixin.sync_file` puts at a path."""
-
-    source: Path
-    path: str
-    digest: str
-    size: int
-    storage_location: str
-    metadata: dict[str, Any] | None
-    content_date: datetime | None
-    in_place: bool
-
-
-def copy_state(record: FileRead, storage_location: str) -> FileState | None:
-    """The state of the record's copy in ``storage_location``; None if it has none there."""
-    for copy in record.storage_locations:
-        if copy.storage_location == storage_location:
-            return copy.state
-    return None
-
-
-def _check_synced(record: FileRead, put: _Put) -> None:
-    if record.hash != put.digest:
-        raise SyncError(
-            f"heliopuddle has hash {record.hash} for {put.path!r}, expected {put.digest}", record
-        )
-    state = copy_state(record, put.storage_location)
-    if state != FileState.AVAILABLE:
-        raise SyncError(f"the copy of {put.path!r} is {state}, expected available", record)
-
-
-def _needs_record_changes(
-    record: FileRead, metadata: dict[str, Any] | None, content_date: datetime | None
-) -> bool:
-    if metadata is not None and record.metadata != metadata:
-        return True
-    return content_date is not None and _utc(record.content_date) != _utc(content_date)
-
-
-def _utc(value: datetime | None) -> datetime | None:
-    if value is None:
-        return None
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value.astimezone(UTC)
+def _in_step(record: FileRead, put: Put) -> bool:
+    """The record has the local hash and an ``available`` copy in the storage location."""
+    return record.hash == put.digest and (
+        copy_state(record, put.storage_location) == FileState.AVAILABLE
+    )

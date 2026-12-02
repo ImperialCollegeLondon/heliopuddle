@@ -186,7 +186,8 @@ is an in-memory drop-in for the client's file methods (`register_file`,
 `list_files`, `latest`, `remove_file`, `update_metadata`, `set_content_date`, `accept_file`,
 `list_storage_locations`, `health`, `close`, and from M7 `sync_file` and
 `sync_removed`, the same code as the client's, CLI-18) with the same signatures, records and errors as the real
-client and API. It needs only the core install. With a `store` directory it
+client and API (e.g. `ConflictError` for an overwrite of a copy that is not
+`available`). It needs only the core install. With a `store` directory it
 verifies registrations against it, writes uploads to it and deletes removed
 objects from it, and records each copy's last observation (size, mtime, hash)
 as the server does: registering the same hash again re-verifies a copy that
@@ -286,30 +287,53 @@ busy paths and injected `BusyError`s.
 `sync_file(local_path, path, storage_location=None, metadata=None, *,
 in_place=False, content_date=None, current=<look up>, dry_run=False) ->
 SyncResult` makes the live file at `path` hold `local_path`'s content. It
-hashes the local file once (md5 and size, `file_digest(path)`, also exported)
-and compares it with the live record (`current` when the caller already has it,
-e.g. from `find_all`, or None for none; otherwise looked up):
+hashes the local file once (md5 and size, `file_digest(path)`, also exported;
+an upload reuses that digest) and compares it with the live record (`current`
+when the caller already has it, e.g. from `find_all`, or None for none;
+otherwise looked up) and its copy in the storage location (`storage_location`,
+else the project's first, the API's default, matched by name):
 
 - no live file: `register_file` when `in_place` (the content is already at
   `path` in the storage location, e.g. a store the caller shares with hp),
   else `add_file`; a `ConflictError` (another writer added different content
-  meanwhile) continues as a replace;
-- a different hash: with `in_place` and a copy already `unknown` (hp found the
-  change), `accept_file`, kept if the accepted hash is the local one;
-  otherwise `add_file(..., overwrite=True)`;
-- the same hash: only the metadata and the content date change.
+  meanwhile) continues as a replace of that writer's record;
+- the same hash and an `available` copy: only the metadata and the content
+  date change;
+- the same hash but a copy that is not `available` (`unknown`, `missing`,
+  `pending`, `deleted`) or absent: the content is put there again,
+  `register_file` when `in_place` (hp re-verifies the object), else
+  `add_file` (the server reserves that copy again);
+- a different hash and an `available` copy (or one an operation owns: the
+  call is busy or repaired first): `add_file(..., overwrite=True)`;
+- a different hash and an `unknown` copy: `accept_file` (the copy as the store
+  holds it, which is how an `in_place` change hp has seen is taken), kept if
+  the accepted hash is the local one, else overwritten as above;
+- a different hash and a copy that can be neither overwritten nor accepted
+  (`missing`, `deleted`, absent, or `unknown` with its object gone, `409` on
+  accept): the file is removed and added again, unless it has a live copy in
+  another storage location, which the remove would delete too; then
+  `SyncError` (also in a dry run). An overwrite the server refuses is a
+  `SyncError` too.
 
-The record must then have the local hash and an `available` copy (in
-`storage_location`, else its first copy), or `SyncError` is raised with the
-record; `metadata`, when given, replaces the record's metadata, and
-`content_date`, when given, is set. `sync_removed(path, *, current=<look up>,
+The record must then have the local hash and an `available` copy in the
+storage location, or `SyncError` is raised with the record; `metadata`, when
+given, replaces the record's metadata, and `content_date`, when given, is set.
+`sync_removed(path, *, current=<look up>,
 dry_run=False) -> SyncResult` removes a live file at `path`; nothing live is
 `unchanged`, and a file still live after the delete (failed store delete, or
 changed content kept as `unknown`) raises `SyncError`. `SyncResult` holds the
 `action` (`SyncAction`: `added`, `updated`, `metadata`, `removed`,
 `unchanged`) and the record. A dry run makes no change and returns the action
-it would take. Both methods use only the client's public file methods, so the
-fake has the same code (CLI-14), and busy paths follow CLI-17.
+it would take. Both methods use the client's public file methods plus three
+internal hooks the fake implements too (an upload with a known digest, a
+register that tells whether it created the file, the default storage
+location's name), so the fake has the same code (CLI-14), and busy paths
+follow CLI-17.
 *Verify:* contract scenarios run against the fake and the real client with the
-in-process API (unit) and real `server start` processes (integration); a
-test of `file_digest`.
+in-process API (unit) and real `server start` processes (integration),
+including same-hash copies that are not `available`, different-hash `unknown`
+copies (object present or gone), a copy in another storage location, the
+`ConflictError` race and a busy path; unit tests on the fake and the
+in-process API with a `missing` copy; mock-transport tests at the dependency
+floors that the local file is hashed once and the default storage location is
+matched by name; a test of `file_digest`.

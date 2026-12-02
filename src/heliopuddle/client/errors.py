@@ -113,7 +113,9 @@ class SyncError(Exception):
 
     Raised by :meth:`HelioPuddleClient.sync_file` when the record's hash is
     not the local file's or its copy is not ``available`` (for example, the
-    store object did not match), and by :meth:`HelioPuddleClient.sync_removed`
+    store object did not match), or when the content cannot be replaced (the
+    server refused the overwrite, or the copy is gone while the file has
+    copies in other storage locations), and by :meth:`HelioPuddleClient.sync_removed`
     when the file is still live (a store delete failed, or changed content was
     kept). Not an API error: the API answered fine.
 

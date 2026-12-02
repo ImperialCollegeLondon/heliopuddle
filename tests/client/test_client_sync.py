@@ -12,7 +12,7 @@ from typing import Any
 import httpx
 import pytest
 
-from heliopuddle.client import HelioPuddleClient, SyncAction
+from heliopuddle.client import FileRecord, HelioPuddleClient, SyncAction
 from heliopuddle.client import _sync as sync_module
 from heliopuddle.client import _uploads as uploads_module
 
@@ -95,3 +95,27 @@ def test_sync_file_hashes_the_local_file_once(monkeypatch: pytest.MonkeyPatch, l
     assert result.action == SyncAction.ADDED
     assert hashed == [local]
     assert "POST /uploads/tok/complete" in sent
+
+
+@pytest.mark.req("CLI-18")
+def test_the_default_storage_location_is_the_projects_first_by_name(local: Path) -> None:
+    # The API orders copies by storage location id, which need not be the
+    # configured order: the first copy listed is not the default's copy.
+    listed = _record(_copy("secondary", "available"), _copy("primary", "unknown"))
+    fixed = _record(_copy("secondary", "available"), _copy("primary", "available"))
+    client, sent = _routed(
+        {
+            "GET /projects/demo/files/by-path": [httpx.Response(200, json=listed)],
+            "GET /projects/demo": [httpx.Response(200, json=PROJECT)],
+            "POST /projects/demo/files": [httpx.Response(200, json=fixed)],
+        }
+    )
+
+    result = client.sync_file(local, "a/x.txt", in_place=True)
+
+    assert result.action == SyncAction.UPDATED
+    assert sent.count("POST /projects/demo/files") == 1
+    assert sent.count("GET /projects/demo") == 1  # looked up once per client
+    again = client.sync_file(local, "a/x.txt", in_place=True, current=FileRecord(**fixed))
+    assert again.action == SyncAction.UNCHANGED
+    assert sent.count("GET /projects/demo") == 1

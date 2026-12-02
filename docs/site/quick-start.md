@@ -117,8 +117,10 @@ raises `ConflictError` unless `overwrite=True`.
 
 Keep a path in step with a local file, e.g. from an application that mirrors
 its own files into heliopuddle. `sync_file` registers or uploads a new file,
-replaces changed content, updates the metadata and content date, and checks
-the result; `sync_removed` removes a live file. Both return the action taken
+replaces changed content, puts the content back where heliopuddle's copy is
+not `available`, updates the metadata and content date, and checks the result
+(`SyncError` if the file does not end up with the local content and an
+`available` copy); `sync_removed` removes a live file. Both return the action taken
 and accept `dry_run=True`. Pass `in_place=True` when the content is already at
 the path in the storage location (a store you share with heliopuddle), so
 nothing is uploaded:
