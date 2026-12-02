@@ -395,6 +395,10 @@ Around it:
 
 - **Rules** pass the destination's prefix to `select_candidates`
   (`within`), so a file outside it is never selected, counted or retried.
+  The SQL filter is an index-friendly `LIKE '<prefix>/%'` plus an exact
+  `substr(path, 1, n) = '<prefix>/'`, because SQLite's `LIKE` ignores case
+  (`UPLOAD_MIRROR/x.csv` is not below `upload_mirror/`). Change triggers
+  (`rule_notify`) use the same selection.
 - **Same object:** a transfer whose source and destination paths are one
   physical object is refused (`transfer_io._refuse_same_object`). It compares
   `identity.same_object` keys (store and normalised path), not fsspec

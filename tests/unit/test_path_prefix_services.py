@@ -138,6 +138,18 @@ def test_a_one_off_rule_to_everything_only_moves_covered_files(ctx: AppContext) 
     assert set(_copies(ctx, "mirror")) == {"upload_mirror/x.csv"}
 
 
+def test_a_rule_ignores_a_folder_that_differs_only_in_case(ctx: AppContext) -> None:
+    # SQLite's LIKE ignores case: UPLOAD_MIRROR/ must still not be selected.
+    _add(ctx, "primary", "UPLOAD_MIRROR/x.csv", b"other folder")
+    _add(ctx, "primary", "upload_mirror/y.csv", b"in")
+    spec = RuleSpec.model_validate(
+        {"action": "copy", "source": "primary", "destination": "mirror", "match": {"paths": ["**"]}}
+    )
+    assert rule_service.run_rule_once.fn("demo", spec).outcomes == {"copied": 1}
+    assert _copies(ctx, "mirror") == {"upload_mirror/y.csv": FileState.AVAILABLE}
+    assert rule_service.run_rule_once.fn("demo", spec).outcomes == {"unchanged": 1}
+
+
 def test_index_adopts_files_under_the_project_folder(ctx: AppContext, mirror: Path) -> None:
     (mirror / "sub").mkdir()
     found = mirror / "sub" / "found.csv"

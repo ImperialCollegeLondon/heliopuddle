@@ -230,7 +230,13 @@ def select_candidates(
         project_id, source_id, match, now=now, updated=updated, through=through, file_ids=file_ids
     )
     if within:
-        base = base.where(File.path.like(like_escape(within) + "/%", escape="\\"))
+        folder = within + "/"
+        # LIKE narrows the rows (it can use the path index) but ignores case on
+        # SQLite; the exact, case-sensitive prefix comparison decides.
+        base = base.where(
+            File.path.like(like_escape(within) + "/%", escape="\\"),
+            func.substr(File.path, 1, len(folder)) == folder,
+        )
     changed: ColumnElement[bool] | None = None
     if changed_after is not None:
         changed = after_key(updated, changed_after)
