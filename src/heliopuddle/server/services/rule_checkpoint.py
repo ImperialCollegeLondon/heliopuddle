@@ -123,9 +123,16 @@ def _schedule_successor(ctx: AppContext, rule: _Rule, *, parameters: dict[str, A
 
 
 def rule_spec_hash(rule: _Rule) -> str:
-    """The rule's spec plus its destination's path_prefix (STO-23): either changing
-    abandons a saved continuation."""
-    return sha256((rule.spec.model_dump_json() + "\0" + rule.within).encode()).hexdigest()
+    """Hash the rule's spec plus its destination's ``path_prefix`` (STO-23).
+
+    Changing either abandons a saved continuation. Without a prefix the hash
+    is the spec's alone, as before ``path_prefix`` existed, so an upgrade does
+    not skip continuations in flight as stale.
+    """
+    text = rule.spec.model_dump_json()
+    if rule.within:
+        text += "\0" + rule.within
+    return sha256(text.encode()).hexdigest()
 
 
 def _new_checkpoint(ctx: AppContext, rule: _Rule, mode: RuleMode) -> RuleContinuation:

@@ -42,7 +42,8 @@ class StorageLocationRead(BaseModel):
     path_prefix: str = Field(
         default="",
         description="The project folder this storage location's root holds (STO-23); "
-        "empty for the whole project. Clients map project paths below it",
+        "empty for the whole project. Such a storage location reports direct_access: false: "
+        "the server maps project paths below it",
     )
     direct_access: bool = Field(
         default=True,

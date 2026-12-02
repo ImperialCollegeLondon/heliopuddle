@@ -11,12 +11,14 @@ from heliopuddle.server.api.deps import (
     file_project,
     requires,
 )
+from heliopuddle.server.api.errors import BUSY, INCOMPLETE
 from heliopuddle.server.auth.roles import ROLE_READER
 from heliopuddle.server.schemas import (
     FilePreview,
+    StorageLocationIncompleteError,
 )
 from heliopuddle.server.services.preview import preview_file
-from heliopuddle.storage.rclone import RcloneBusyError
+from heliopuddle.storage import StorageBusyError
 
 router = APIRouter()
 
@@ -29,7 +31,11 @@ logger = logging.getLogger(__name__)
     dependencies=[Depends(requires(ROLE_READER, project_of=file_project))],
     responses={
         404: {"description": "The file is deleted or has no readable copy"},
-        503: {"description": "The backing storage could not be read"},
+        409: {
+            "model": StorageLocationIncompleteError,
+            "description": f"The file cannot be read now: {INCOMPLETE}",
+        },
+        503: {"description": f"The backing storage could not be read, or {BUSY}"},
     },
 )
 def file_preview(file_id: int, ctx: Ctx) -> FilePreview:
@@ -41,7 +47,7 @@ def file_preview(file_id: int, ctx: Ctx) -> FilePreview:
         return preview_file.fn(file_id)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="file content not found") from None
-    except RcloneBusyError:
+    except StorageBusyError:
         raise  # the global handler answers 503 with Retry-After
     except OSError as error:
         logger.error("API file preview read failed (%s)", type(error).__name__)

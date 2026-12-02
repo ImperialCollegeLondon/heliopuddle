@@ -64,15 +64,16 @@ def test_busy_config_on_upload_is_503(api: TestClient, monkeypatch: pytest.Monke
 
 @pytest.mark.req("STO-20")
 def test_busy_config_on_delete_is_503(api: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    from heliopuddle.server.api.files import delete as delete_route
-
+    # The real delete path: delete_file -> delete_object -> _unchanged -> store.info,
+    # which must not turn the busy config into a "could not read" outcome.
     file_id = _stored_file(api)
 
-    class Busy:
-        @staticmethod
-        def fn(*args: object, **kwargs: object) -> None:
-            raise BUSY
+    def busy(*args: object, **kwargs: object) -> None:
+        raise BUSY
 
-    monkeypatch.setattr(delete_route, "delete_file", Busy)
+    removed: list[object] = []
+    monkeypatch.setattr(StorageLocation, "info", busy)
+    monkeypatch.setattr(StorageLocation, "rm", lambda *args, **kwargs: removed.append(args))
     add_user(api.app.state.ctx, "deleter", ["hp-deleter:demo"])  # type: ignore[union-attr]
     _assert_busy(api.delete(f"/files/{file_id}", headers=token_for(api, "deleter")))
+    assert removed == []  # nothing was deleted from the store

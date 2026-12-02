@@ -9,6 +9,7 @@ from typing import BinaryIO, cast
 
 from heliopuddle.server.models import transfers
 from heliopuddle.storage import StorageLocation, backends
+from heliopuddle.storage.identity import same_object
 from heliopuddle.storage.location import CheckedReader
 
 
@@ -42,8 +43,14 @@ def _copy_bytes(
 def _refuse_same_object(
     plan: transfers.TransferSnapshot, source_store: StorageLocation, destination: StorageLocation
 ) -> None:
+    """Refuse a transfer whose source and destination are one physical object.
+
+    Compared by store and normalised path, not fsspec instance equality: two
+    storage locations with nested roots (and different options) still name
+    one object, and a move would delete it (STO-23).
+    """
     path = plan.source.path
-    if source_store.fs == destination.fs and source_store.full_path(path) == destination.full_path(
-        path
+    if same_object(
+        source_store.fs, source_store.full_path(path), destination.fs, destination.full_path(path)
     ):
         raise ValueError("source and destination refer to the same storage object")

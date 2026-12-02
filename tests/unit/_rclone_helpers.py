@@ -41,10 +41,13 @@ def fake_rclone(short_tmp: Path) -> Iterator[Path]:
     sessions = short_tmp / "sessions"
     sessions.mkdir()
     configure(binary=str(binary), idle=0.2, tmp_dir=sessions)
+    manager.poll = 0.05
     yield binary
     manager.close(10, force=True)
     set_session_hooks()
-    configure(binary=None, idle=2.0, tmp_dir=None)
+    configure(binary=None, idle=2.0, max_hold=300, handover=0, tmp_dir=None, spool_dir=None)
+    manager.poll = 1.0
+    manager.handover_until.clear()
 
 
 @pytest.fixture

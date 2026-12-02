@@ -23,7 +23,15 @@ from typing import Any
 from heliopuddle.storage.rclone.client import RcClient
 from heliopuddle.storage.rclone.errors import RcloneConfigError, RcloneVerifyError
 
-__all__ = ["VERIFY_MODES", "Written", "check_written", "forget", "move_record", "verified_md5"]
+__all__ = [
+    "VERIFY_MODES",
+    "Written",
+    "check_written",
+    "forget",
+    "forget_under",
+    "move_record",
+    "verified_md5",
+]
 
 VERIFY_MODES = ("auto", "native", "content", "size")
 
@@ -149,6 +157,20 @@ def forget(key: tuple[str, str, str]) -> None:
     """Drop the record of a removed object."""
     with _records_lock:
         _records.pop(key, None)
+
+
+def forget_under(key: tuple[str, str, str]) -> None:
+    """Drop the records of a removed directory and everything below it."""
+    lock_name, fs, prefix = key
+    with _records_lock:
+        gone = [
+            k
+            for k in _records
+            if k[:2] == (lock_name, fs)
+            and (not prefix or k[2] == prefix or k[2].startswith(prefix + "/"))
+        ]
+        for k in gone:
+            del _records[k]
 
 
 def move_record(src: tuple[str, str, str], dst: tuple[str, str, str]) -> None:

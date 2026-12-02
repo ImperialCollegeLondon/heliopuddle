@@ -1,22 +1,35 @@
-"""rclone sessions: one rcd per set of configs, shared in a process (STO-20).
+"""rclone sessions: one rcd per config, shared in a process (STO-20).
 
-Every rclone call runs inside a session (:meth:`SessionManager.use`). A
-session holds the lock of each config it uses (``rclone:<block>`` or
-``rclone:file:<hash>``; a Prefect global concurrency limit on a server,
-process-local locks otherwise) for its whole life, writes the configs into a
-private temp config, runs rcd on it, and at the end stops rcd and writes every
-config rclone changed back to its block or file, even after a failure.
+Every rclone call runs inside a session for its config
+(:meth:`SessionManager.use`). A session holds the config's lock
+(``rclone:<block>`` or ``rclone:file:<hash>``; a Prefect global concurrency
+limit on a server, a process-local lock otherwise) for its whole life, copies
+the config into a private temp config, runs rcd on it, and at the end stops
+rcd and saves what rclone changed back to the block or file, even after a
+failure. The lock is entered and left in a dedicated session thread, since a
+lock may have to be released by the thread that took it.
 
-A process may hold several sessions, each over exactly the configs its
-creating caller asked for. A session is shared by reference count by every
-caller in the process that needs a subset of its configs, and closes ``idle``
-seconds after its last use. A caller whose configs overlap no session opens
-its own (in parallel); one whose configs overlap a session lacking some of
-them marks that session draining (no new callers join it), waits for it to
-close and tries again. Every wait of one call (for another session, for the
-config locks and for rcd to be ready) shares one deadline. The locks are
-entered and left in a dedicated session thread, since a lock may have to be
-released by the thread that took it.
+A process has at most one session per config at a time, shared by reference
+count by every caller in the process, closed ``idle`` seconds after its last
+use. Sessions of different configs are independent and run in parallel.
+
+The session thread wakes every ``poll`` seconds and:
+
+- saves rclone's changes to the temp config (a refreshed OAuth token) at once
+  (:class:`~heliopuddle.storage.rclone.writeback.ConfigSync`), so a process
+  killed later does not lose them;
+- closes the session if rcd has died, so the next call starts a new one
+  instead of failing until the process restarts;
+- after ``max_hold`` seconds marks the session draining: no new caller joins
+  it, the callers inside finish, it closes and releases the lock, and the next
+  caller starts a new session and waits for the lock again, so steady traffic
+  in one process cannot keep a config from every other node forever. A
+  session closed that way leaves ``handover`` seconds before the next one of
+  this process asks for the lock, giving a waiting node its turn.
+
+Every wait of one call (for a draining or closing session, for the lock and
+for rcd to be ready) shares one deadline; inside :func:`wait_limit` (an API
+request) every call shares the request's deadline.
 """
 
 from __future__ import annotations
@@ -30,24 +43,25 @@ import tempfile
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
-from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
 from heliopuddle.storage.rclone import binary
-from heliopuddle.storage.rclone.config import (
-    BlockStore,
-    ConfigSource,
-    Sections,
-    changed_configs,
-    load_config,
-    merge_configs,
-    save_config,
-)
+from heliopuddle.storage.rclone.config import BlockStore, ConfigSource, load_config, parse_sections
 from heliopuddle.storage.rclone.errors import RcloneBusyError, RcloneConfigError
 from heliopuddle.storage.rclone.process import Rcd, start_rcd
+from heliopuddle.storage.rclone.waits import (
+    current_deadline,
+    deadline_in,
+    wait_limit,
+    wait_per_call,
+)
+from heliopuddle.storage.rclone.waits import (
+    remaining as _remaining,
+)
+from heliopuddle.storage.rclone.writeback import ConfigSync
 
 __all__ = [
     "Lease",
@@ -57,6 +71,7 @@ __all__ = [
     "manager",
     "set_session_hooks",
     "wait_limit",
+    "wait_per_call",
 ]
 
 logger = logging.getLogger(__name__)
@@ -67,31 +82,12 @@ LockFactory = Callable[[list[str], float | None], AbstractContextManager[Any]]
 
 _UNSET: Any = object()
 _LIVE = ("starting", "open")
-_WAIT: ContextVar[float | None] = ContextVar("heliopuddle_rclone_wait", default=None)
 
 
-@contextmanager
-def wait_limit(seconds: float | None) -> Iterator[None]:
-    """Within this block, wait at most ``seconds`` for an rclone config lock (None: forever).
-
-    API requests use a limit and answer ``503`` on :class:`RcloneBusyError`;
-    services wait without one.
-    """
-    token = _WAIT.set(seconds)
-    try:
-        yield
-    finally:
-        _WAIT.reset(token)
-
-
-def _remaining(deadline: float | None) -> float | None:
-    """Seconds left until ``deadline`` (never negative); None for no deadline."""
-    return None if deadline is None else max(0.0, deadline - time.monotonic())
-
-
-def _busy(sources: Iterable[ConfigSource]) -> RcloneBusyError:
-    names = ", ".join(sorted(s.describe() for s in sources))
-    return RcloneBusyError(f"rclone {names} is busy (in use elsewhere); try again later")
+def _busy(source: ConfigSource) -> RcloneBusyError:
+    return RcloneBusyError(
+        f"rclone {source.describe()} is busy (in use elsewhere); try again later"
+    )
 
 
 class LocalLocks:
@@ -120,19 +116,19 @@ class LocalLocks:
 
 
 class Session:
-    """One rcd over a set of configs. Created by :class:`SessionManager`.
+    """One rcd over one config. Created by :class:`SessionManager`.
 
     Attributes:
-        sources: the configs of this session.
-        remotes: the remote names they define (after start).
-        directory: the private 0700 session directory (socket, config, spools).
+        source: the config of this session.
+        remotes: the remote names it defines (after start).
+        directory: the private 0700 session directory (socket, config, log).
         rcd: the running rcd (after start).
         error: why the session failed to start, if it did.
-        writeback_errors: failures saving changed configs back (logged too).
+        writeback_errors: failures saving rclone's changes back (logged too).
     """
 
-    def __init__(self, sources: frozenset[ConfigSource], owner: SessionManager) -> None:
-        self.sources = sources
+    def __init__(self, source: ConfigSource, owner: SessionManager) -> None:
+        self.source = source
         self.remotes: frozenset[str] = frozenset()
         self.directory: Path | None = None
         self.rcd: Rcd | None = None
@@ -143,16 +139,17 @@ class Session:
         self.state = "starting"  # -> open -> closing -> closed
         self.draining = False
         self.close_now = False
+        self.held_too_long = False
         self.last_release = time.monotonic()
+        self.opened_at = time.monotonic()
         self.ready = threading.Event()
         self.done = threading.Event()
         self._owner = owner
-        self._originals: dict[ConfigSource, Sections] = {}
+        self._sync: ConfigSync | None = None
         self._thread = threading.Thread(target=self._run, name="hp-rclone-session", daemon=True)
 
     def __repr__(self) -> str:
-        names = ", ".join(sorted(s.describe() for s in self.sources))
-        return f"Session({names}, state={self.state})"
+        return f"Session({self.source.describe()}, state={self.state})"
 
     @property
     def client(self) -> Any:
@@ -161,8 +158,22 @@ class Session:
             raise RcloneConfigError("the rclone session is not running")
         return self.rcd.client
 
+    def joinable_by(self, tid: int) -> bool:
+        """Whether a caller in thread ``tid`` may use this session now (guarded by ``cond``).
+
+        A draining session still takes the threads already inside it, so a
+        nested use never waits for itself.
+        """
+        if self.state not in _LIVE or self.close_now:
+            return False
+        return not self.draining or self.holders[tid] > 0
+
+    def rcd_exited(self) -> bool:
+        """Whether rcd was started and has exited since."""
+        return self.rcd is not None and self.rcd.process.poll() is not None
+
     def start(self, wait: float | None) -> None:
-        """Start the session thread, which takes the locks (waiting at most ``wait``)."""
+        """Start the session thread, which takes the lock (waiting at most ``wait``)."""
         self._wait = wait
         self._thread.start()
 
@@ -170,8 +181,7 @@ class Session:
         owner = self._owner
         locked = False
         try:
-            names = sorted(s.lock_name for s in self.sources)
-            with owner.lock_factory(names, self._wait):
+            with owner.lock_factory([self.source.lock_name], self._wait):
                 locked = True
                 with owner.cond:
                     if self.refs == 0:  # every caller gave up waiting: do not start rcd
@@ -181,79 +191,100 @@ class Session:
                     self._start(owner.block_store)
                     with owner.cond:
                         self.state = "open"
+                        self.opened_at = time.monotonic()
                     self.ready.set()
-                    self._idle_wait()
+                    self._serve()
                 finally:
-                    self._shutdown(owner.block_store)
+                    self._shutdown()
         except BaseException as e:
             if not locked and isinstance(e, TimeoutError):
-                e = _busy(self.sources)
+                e = _busy(self.source)
             self.error = e
         finally:
             with owner.cond:
                 self.state = "closed"
-                if self in owner.session_list:
-                    owner.session_list.remove(self)
+                if self.held_too_long and owner.handover > 0:
+                    owner.handover_until[self.source] = time.monotonic() + owner.handover
+                if owner.session_of.get(self.source) is self:
+                    del owner.session_of[self.source]
                 owner.cond.notify_all()
             self.ready.set()
             self.done.set()
 
     def _start(self, store: BlockStore | None) -> None:
         executable = binary.find_rclone()
-        texts = {source: load_config(source, store) for source in sorted(self.sources, key=repr)}
-        merged, self._originals = merge_configs(texts)
-        self.remotes = frozenset(name for s in self._originals.values() for name in s)
+        text = load_config(self.source, store)
+        sections = parse_sections(text, self.source.describe())
+        self.remotes = frozenset(sections)
         self.directory = Path(tempfile.mkdtemp(prefix="hp-rclone-", dir=self._owner.tmp_dir))
         os.chmod(self.directory, 0o700)
         config = self.directory / "rclone.conf"
         fd = os.open(config, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as f:
-            f.write(merged)
+            f.write(text)
+        self._sync = ConfigSync(self.source, store, config, sections, self.writeback_errors)
         self.rcd = start_rcd(executable, config, self.directory, self._owner.start_timeout)
         logger.debug("rclone session started: %r", self)
 
-    def _idle_wait(self) -> None:
+    def _serve(self) -> None:
+        """Wait until the session should close, saving rclone's changes and watching rcd."""
         cond = self._owner.cond
-        with cond:
-            while not self.close_now:
-                if self.refs == 0:
-                    if self.draining:
-                        break
-                    remaining = self.last_release + self._owner.idle - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    cond.wait(remaining)
-                else:
-                    cond.wait()
-            self.state = "closing"
+        while True:
+            with cond:
+                if self._should_close():
+                    self.state = "closing"
+                    return
+                cond.wait(self._next_check())
+            if self.rcd_exited():
+                self._rcd_died()
+            if self._sync is not None:
+                self._sync.poll()
 
-    def _shutdown(self, store: BlockStore | None) -> None:
+    def _should_close(self) -> bool:
+        """Whether to close now (guarded by ``cond``); starts draining after ``max_hold``."""
+        owner = self._owner
+        now = time.monotonic()
+        if self.close_now:
+            return True
+        if not self.draining and now - self.opened_at >= owner.max_hold:
+            self.draining = self.held_too_long = True
+            logger.debug("rclone session %r held %.0fs: draining", self, owner.max_hold)
+        if self.refs > 0:
+            return False
+        return self.draining or now - self.last_release >= owner.idle
+
+    def _next_check(self) -> float:
+        owner = self._owner
+        wait = owner.poll
+        if self.refs == 0 and not self.draining:
+            wait = min(wait, self.last_release + owner.idle - time.monotonic())
+        return max(0.001, wait)
+
+    def _rcd_died(self) -> None:
+        assert self.rcd is not None
+        logger.warning(
+            "rclone rcd of %s exited (code %s); the next call starts a new one",
+            self.source.describe(),
+            self.rcd.process.returncode,
+        )
+        with self._owner.cond:
+            self.draining = self.close_now = True
+
+    def _shutdown(self) -> None:
         try:
             if self.rcd is not None:
-                self.rcd.stop()
-            if self.directory is not None and self._originals:
-                self._write_back(store, self.directory / "rclone.conf")
+                try:
+                    self.rcd.stop()
+                except Exception as e:  # the config is saved all the same
+                    logger.warning(
+                        "stopping rclone rcd of %r failed: %s: %s", self, type(e).__name__, e
+                    )
+            if self._sync is not None:
+                self._sync.save()
         finally:
             if self.directory is not None:
                 shutil.rmtree(self.directory, ignore_errors=True)
             logger.debug("rclone session closed: %r", self)
-
-    def _write_back(self, store: BlockStore | None, config: Path) -> None:
-        try:
-            final = config.read_text()
-        except OSError as e:
-            self.writeback_errors.append(f"reading the session config failed: {e.strerror}")
-            logger.warning("rclone session %r: %s", self, self.writeback_errors[-1])
-            return
-        for source, text in changed_configs(self._originals, final).items():
-            try:
-                save_config(source, store, text)
-                logger.info("rclone %s changed (a refreshed token): saved", source.describe())
-            except Exception as e:
-                self.writeback_errors.append(
-                    f"saving rclone {source.describe()} failed: {type(e).__name__}"
-                )
-                logger.warning("rclone session %r: %s", self, self.writeback_errors[-1])
 
 
 class Lease:
@@ -278,19 +309,31 @@ class SessionManager:
 
     Attributes:
         idle: seconds a session stays open after its last use.
-        tmp_dir: where session directories are made (default: the system temp dir).
+        max_hold: seconds after which a session drains and gives up its lock.
+        handover: seconds a session closed after ``max_hold`` leaves before
+            this process asks for the lock again (0 on a single machine).
+        poll: seconds between the session thread's checks of rcd and its config.
+        tmp_dir: where session directories are made (default: the system temp
+            dir; keep it short, the Unix socket path is limited to ~100 bytes).
+        spool_dir: where write spools are made (default: ``tmp_dir``).
         start_timeout: seconds to wait for rcd to answer.
         lock_factory: the config lock (see :func:`set_session_hooks`).
         block_store: where ``config_block`` configs live, or None.
-        session_list: the sessions not closed yet (guarded by ``cond``; read
-            :attr:`sessions` instead).
+        session_of: the session of each config not closed yet (guarded by
+            ``cond``; read :attr:`sessions` instead).
+        handover_until: per config, when this process may ask for its lock again.
     """
 
     def __init__(self) -> None:
         self.cond = threading.Condition()
-        self.session_list: list[Session] = []
+        self.session_of: dict[ConfigSource, Session] = {}
+        self.handover_until: dict[ConfigSource, float] = {}
         self.idle = 2.0
+        self.max_hold = 300.0
+        self.handover = 0.0
+        self.poll = 1.0
         self.tmp_dir: str | None = None
+        self.spool_dir: str | None = None
         self.start_timeout = 30.0
         self.lock_factory: LockFactory = LocalLocks()
         self.block_store: BlockStore | None = None
@@ -299,100 +342,77 @@ class SessionManager:
     def sessions(self) -> tuple[Session, ...]:
         """The sessions of this process that have not closed yet."""
         with self.cond:
-            return tuple(self.session_list)
+            return tuple(self.session_of.values())
 
     @contextmanager
-    def use(
-        self, sources: Iterable[ConfigSource], wait: float | None = _UNSET
-    ) -> Iterator[Session]:
-        """Run the block inside a session that has every config in ``sources``.
+    def use(self, source: ConfigSource, wait: float | None = _UNSET) -> Iterator[Session]:
+        """Run the block inside the session of ``source``.
 
         Args:
-            sources: the configs needed.
-            wait: seconds to wait for a config lock (None: forever); by default
+            source: the config needed.
+            wait: seconds to wait (None: forever); by default what remains of
                 the :func:`wait_limit` in effect.
 
         Raises:
-            RcloneBusyError: a lock was not free within ``wait``.
+            RcloneBusyError: the lock was not free within ``wait``.
             RcloneUnavailable: no rclone binary, a missing config, or rcd failed.
-            RcloneConfigError: invalid configs (e.g. a remote defined twice).
+            RcloneConfigError: an invalid config.
         """
-        lease = self.acquire(sources, wait)
+        lease = self.acquire(source, wait)
         try:
             yield lease.session
         finally:
             lease.release()
 
-    def acquire(self, sources: Iterable[ConfigSource], wait: float | None = _UNSET) -> Lease:
-        """Like :meth:`use`, for a reference held across calls (an open file).
+    def acquire(self, source: ConfigSource, wait: float | None = _UNSET) -> Lease:
+        """Like :meth:`use`, for a reference held across calls.
 
-        One deadline (``wait`` from now) bounds every wait: for an overlapping
-        session to close, for the config locks and for rcd to be ready.
+        One deadline bounds every wait: for a draining or closing session, the
+        handover, the lock and rcd to be ready.
         """
-        needed = frozenset(sources)
-        timeout = _WAIT.get() if wait is _UNSET else wait
-        deadline = None if timeout is None else time.monotonic() + timeout
+        deadline = current_deadline() if wait is _UNSET else deadline_in(wait)
         tid = threading.get_ident()
         while True:
             with self.cond:
-                session = self._join_or_create(needed, tid, deadline)
-            if not session.ready.wait(_remaining(deadline)):
-                # Out of time: drop only this caller's reference; the session
-                # keeps starting for its other callers (or closes unused).
+                session = self._join_or_create(source, tid, deadline)
+            try:
+                ready = session.ready.wait(_remaining(deadline))
+                error = session.error
+                if ready and error is None:
+                    return Lease(session, self, tid)
+            except BaseException:
                 self.release(session, tid)
-                raise _busy(needed)
-            error = session.error
-            if error is None:
-                return Lease(session, self, tid)
+                raise
+            # Out of time, or the session failed: drop only this caller's
+            # reference; the session keeps starting for its other callers.
             self.release(session, tid)
+            if not ready or error is None:
+                raise _busy(source)
             # A session started by a caller with a shorter budget gave up on
-            # its locks: try again within this caller's own budget.
+            # its lock: try again within this caller's own budget.
             left = _remaining(deadline)
             if not isinstance(error, RcloneBusyError) or (left is not None and left <= 0):
                 raise error
 
-    def _join_or_create(
-        self, needed: frozenset[ConfigSource], tid: int, deadline: float | None
-    ) -> Session:
+    def _join_or_create(self, source: ConfigSource, tid: int, deadline: float | None) -> Session:
+        """Join or start the session of ``source``, waiting while one drains (under ``cond``)."""
         while True:
-            session = self._joinable(needed, tid)
-            if session is not None:
-                return self._ref(session, tid)
-            overlapping = [s for s in self.session_list if s.sources & needed]
             remaining = _remaining(deadline)
-            if not overlapping and (remaining is None or remaining > 0):
-                session = Session(needed, self)
-                self.session_list.append(session)
-                session.start(remaining)
-                return self._ref(session, tid)
-            for other in overlapping:
-                if not needed <= other.sources:
-                    other.draining = True
-            self.cond.notify_all()
+            session = self.session_of.get(source)
+            pause = 0.0
+            if session is not None:
+                if session.joinable_by(tid):
+                    return self._ref(session, tid)
+            else:
+                pause = self.handover_until.get(source, 0.0) - time.monotonic()
+                if pause <= 0 and (remaining is None or remaining > 0):
+                    session = Session(source, self)
+                    self.session_of[source] = session
+                    session.start(remaining)
+                    return self._ref(session, tid)
             if remaining is not None and remaining <= 0:
-                raise _busy(needed)
-            self.cond.wait(remaining)
-
-    def _joinable(self, needed: frozenset[ConfigSource], tid: int) -> Session | None:
-        """A live session with every config in ``needed`` this caller may join, if any.
-
-        Raises:
-            RcloneConfigError: this thread holds a session lacking one of
-                ``needed`` (waiting could wait for itself).
-        """
-        held = [s for s in self.session_list if s.holders[tid] > 0]
-        if any(not needed <= s.sources for s in held):
-            raise RcloneConfigError(
-                "this thread already uses an rclone session without every config it "
-                "now needs; open one session with all of them first (SessionManager.use)"
-            )
-        for session in held:
-            if session.state in _LIVE:
-                return session
-        for session in self.session_list:
-            if session.state in _LIVE and not session.draining and needed <= session.sources:
-                return session
-        return None
+                raise _busy(source)
+            self.cond.wait(_shortest(remaining, pause if pause > 0 else None))
 
     @staticmethod
     def _ref(session: Session, tid: int) -> Session:
@@ -410,6 +430,19 @@ class SessionManager:
             session.last_release = time.monotonic()
             self.cond.notify_all()
 
+    def discard_if_dead(self, session: Session) -> bool:
+        """Close ``session`` at once if its rcd has exited; True if it had.
+
+        A caller whose call could not reach rcd uses this to start a new
+        session for its retry instead of waiting for the session thread.
+        """
+        if not session.rcd_exited():
+            return False
+        with self.cond:
+            session.draining = session.close_now = True
+            self.cond.notify_all()
+        return True
+
     def close(self, timeout: float | None = None, *, force: bool = False) -> bool:
         """Close every session once unused (``force``: now) and wait for them.
 
@@ -418,7 +451,7 @@ class SessionManager:
         """
         deadline = None if timeout is None else time.monotonic() + timeout
         with self.cond:
-            sessions = list(self.session_list)
+            sessions = list(self.session_of.values())
             for session in sessions:
                 session.draining = True
                 session.close_now = session.close_now or force
@@ -429,6 +462,11 @@ class SessionManager:
         """Close every session now, saving changed configs (atexit), within a few seconds."""
         with contextlib.suppress(Exception):
             self.close(10.0, force=True)
+
+
+def _shortest(*waits: float | None) -> float | None:
+    known = [w for w in waits if w is not None]
+    return min(known) if known else None
 
 
 manager = SessionManager()

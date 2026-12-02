@@ -21,17 +21,21 @@ error messages and logs. See docs/design/storage.md ("Credentials").
 
 from __future__ import annotations
 
+import copy
 import json
+import re
 import threading
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 from urllib.parse import urlsplit, urlunsplit
 
-from heliopuddle.config.placeholders import PLACEHOLDER, is_whole_placeholder
-from heliopuddle.storage.backends import server_only
+import fsspec
+
+from heliopuddle.config.placeholders import PLACEHOLDER, is_whole_placeholder, substitute
+from heliopuddle.storage.backends import FIRST_LOCATION_SERVER_ONLY, server_only
 from heliopuddle.storage.location import StorageLocation
-from heliopuddle.storage.redact import redact_text, register_secret
+from heliopuddle.storage.redact import is_secret_key, redact_text, register_secret
 
 if TYPE_CHECKING:
     from heliopuddle.config import StorageLocationConfig
@@ -82,13 +86,19 @@ class BlockResolver(Protocol):
         ...
 
 
+#: A cached lookup: (expires_at, value, the exception raised or None).
+_Entry = tuple[float, Any, BaseException | None]
+
+
 class _State:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.resolver: BlockResolver | None = None
         self.clock: Callable[[], float] = time.monotonic
         # (kind, name) -> (expires_at, value or the exception raised)
-        self.cache: dict[tuple[str, str], tuple[float, Any, BaseException | None]] = {}
+        self.cache: dict[tuple[str, str], _Entry] = {}
+        # One lock per (kind, name): only one thread looks a block up at a time.
+        self.key_locks: dict[tuple[str, str], threading.Lock] = {}
         self.checks: list[ProblemCheck] = []
 
 
@@ -144,37 +154,55 @@ class _MissingBlock(Exception):
         self.problem = problem
 
 
-def _lookup(kind: str, name: str, what: str, where: str) -> Any:
-    """A cached block lookup; raises :class:`_MissingBlock` with a problem message."""
+def _fresh(key: tuple[str, str]) -> _Entry | None:
+    """The cached lookup for ``key`` while it has not expired."""
+    with _state.lock:
+        cached = _state.cache.get(key)
+        now = _state.clock()
+    return cached if cached is not None and cached[0] > now else None
+
+
+def _fetch(kind: str, name: str, what: str, where: str) -> _Entry:
+    """Look a block up (one thread per block at a time) and cache the outcome."""
     key = (kind, name)
     with _state.lock:
-        now = _state.clock()
-        cached = _state.cache.get(key)
+        key_lock = _state.key_locks.setdefault(key, threading.Lock())
+    with key_lock:
+        cached = _fresh(key)  # another thread may have just looked it up
+        if cached is not None:
+            return cached
         resolver = _state.resolver
-    if cached is not None and cached[0] > now:
-        value, error = cached[1], cached[2]
-    elif resolver is None:
-        raise _MissingBlock(
-            f"{where}: cannot load Prefect {what} block {name!r}: Prefect is not "
-            "connected in this process"
-        )
-    else:
+        if resolver is None:
+            raise _MissingBlock(
+                f"{where}: cannot load Prefect {what} block {name!r}: Prefect is not "
+                "connected in this process"
+            )
         value, error = None, None
         try:
             value = resolver.secret(name) if kind == "secret" else resolver.remote_file_system(name)
         except Exception as e:  # LookupError: missing; anything else: unreachable
             error = e
         with _state.lock:
-            _state.cache[key] = (now + CACHE_TTL, value, error)
+            # Expiry counts from the end of the lookup, which may have taken long.
+            entry = (_state.clock() + CACHE_TTL, value, error)
+            _state.cache[key] = entry
+        return entry
+
+
+def _lookup(kind: str, name: str, what: str, where: str) -> Any:
+    """A cached block lookup; raises :class:`_MissingBlock` with a problem message."""
+    entry = _fresh((kind, name)) or _fetch(kind, name, what, where)
+    _, value, error = entry
     if isinstance(error, LookupError):
         raise _MissingBlock(f"{where}: Prefect {what} block {name!r} not found")
     if error is not None:
         detail = redact_text(f"{type(error).__name__}: {error}")
         raise _MissingBlock(f"{where}: cannot load Prefect {what} block {name!r}: {detail}")
-    return value
+    return copy.deepcopy(value)  # a caller may change it; the cached value must not change
 
 
 def _register_secrets(value: Any) -> None:
+    """Register every string in a secret value for redaction."""
     if isinstance(value, str):
         register_secret(value)
     elif isinstance(value, dict):
@@ -185,8 +213,33 @@ def _register_secrets(value: Any) -> None:
             _register_secrets(item)
 
 
+def _register_block_secrets(basepath: Any, settings: Any) -> None:
+    """Register a RemoteFileSystem block's credentials: its URL's password and
+    every value under a setting whose key looks secret (``password``, ``*_key``, ...)."""
+    try:
+        password = urlsplit(basepath).password if isinstance(basepath, str) else None
+    except ValueError:
+        password = None
+    if password:
+        register_secret(password)
+    if isinstance(settings, dict):
+        for key, value in settings.items():
+            if is_secret_key(str(key)):
+                _register_secrets(value)
+            else:
+                _register_block_secrets(None, value)
+    elif isinstance(settings, list):
+        for item in settings:
+            _register_block_secrets(None, item)
+
+
 def _secret(name: str, where: str) -> Any:
     value = _lookup("secret", name, "Secret", where)
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        # A Secret that is a number (a PIN, say) is substituted as its text.
+        # Not numbers or booleans inside a JSON value: those are settings, and
+        # hiding text such as "false" or "30" everywhere would mangle messages.
+        register_secret(_as_text(value))
     _register_secrets(value)
     return value
 
@@ -210,23 +263,40 @@ def _as_text(secret: Any) -> str:
     return secret if isinstance(secret, str) else json.dumps(secret)
 
 
+def _expand_text(value: str, where: str, problems: list[str]) -> Any:
+    """Expand one string; every missing block is reported and the string is kept."""
+    missing: list[str] = []
+
+    def secret(name: str) -> Any:
+        try:
+            return _secret(name, where)
+        except _MissingBlock as e:
+            if e.problem not in missing:
+                missing.append(e.problem)
+            return ""
+
+    if is_whole_placeholder(value):
+        match = PLACEHOLDER.search(value)
+        assert match is not None
+        expanded = _whole_value(secret(match.group(1)))
+    else:
+        expanded = substitute(value, lambda name: _as_text(secret(name)))
+    problems.extend(missing)
+    return value if missing else expanded
+
+
 def _expand(value: Any, where: str, problems: list[str]) -> Any:
-    """Expand the placeholders in a nested value, collecting problems."""
+    """Expand the placeholders in a nested value, collecting problems.
+
+    Each string is expanded once: a secret's value is never expanded again.
+    """
     if isinstance(value, dict):
         return {k: _expand(v, f"{where}.{k}", problems) for k, v in value.items()}
     if isinstance(value, list):
         return [_expand(v, f"{where}.{i}", problems) for i, v in enumerate(value)]
-    if not isinstance(value, str) or PLACEHOLDER.search(value) is None:
+    if not isinstance(value, str) or ("{{" not in value and "}}" not in value):
         return value
-    try:
-        if is_whole_placeholder(value):
-            match = PLACEHOLDER.search(value)
-            assert match is not None
-            return _whole_value(_secret(match.group(1), where))
-        return PLACEHOLDER.sub(lambda m: _as_text(_secret(m.group(1), where)), value)
-    except _MissingBlock as e:
-        problems.append(e.problem)
-        return value
+    return _expand_text(value, where, problems)
 
 
 def _merge(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
@@ -241,11 +311,9 @@ def _merge(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
 
 
 def _options(cfg: StorageLocationConfig, problems: list[str]) -> dict[str, Any]:
-    """The inline ``storage_options`` as a mapping (a whole placeholder expanded)."""
+    """The inline ``storage_options`` as a mapping, placeholders expanded."""
     where = f"{cfg.origin}.storage_options"
     options = cfg.storage_options
-    if isinstance(options, dict):
-        return options
     expanded = _expand(options, where, problems)
     if isinstance(expanded, dict):
         return expanded
@@ -254,12 +322,25 @@ def _options(cfg: StorageLocationConfig, problems: list[str]) -> dict[str, Any]:
     return {}
 
 
+def _block(name: str, where: str, problems: list[str]) -> tuple[Any, dict[str, Any]]:
+    """A RemoteFileSystem block's ``basepath`` and ``settings``, placeholders expanded."""
+    try:
+        basepath, settings = _lookup("fs", name, "RemoteFileSystem", where)
+    except _MissingBlock as e:
+        problems.append(e.problem)
+        return "", {}
+    _register_block_secrets(basepath, settings)  # Prefect keeps settings as plain text
+    url = _expand(basepath, f"{where}.basepath", problems)
+    return url, _expand(dict(settings or {}), f"{where}.settings", problems)
+
+
 def resolve(cfg: StorageLocationConfig) -> tuple[str, dict[str, Any]]:
     """Resolve a storage location's URL and storage options from its blocks.
 
     The RemoteFileSystem block (``block:``) gives the URL and base options;
-    the inline ``storage_options`` are merged over them; then every Secret
-    placeholder is expanded. Block lookups are cached for :data:`CACHE_TTL`.
+    the inline ``storage_options`` are merged over them. Every Secret
+    placeholder in each source is expanded once (a secret's own value is
+    never expanded). Block lookups are cached for :data:`CACHE_TTL`.
 
     Args:
         cfg: the storage location config.
@@ -271,29 +352,61 @@ def resolve(cfg: StorageLocationConfig) -> tuple[str, dict[str, Any]]:
         StorageLocationIncomplete: a block is missing or cannot be loaded.
     """
     problems: list[str] = []
-    url = cfg.url or ""
-    base: dict[str, Any] = {}
     if cfg.block is not None:
-        try:
-            url, settings = _lookup("fs", cfg.block, "RemoteFileSystem", f"{cfg.origin}.block")
-            base = dict(settings or {})
-        except _MissingBlock as e:
-            problems.append(e.problem)
+        url, base = _block(cfg.block, f"{cfg.origin}.block", problems)
+    else:
+        url, base = _expand(cfg.url or "", f"{cfg.origin}.url", problems), {}
     options = _merge(base, _options(cfg, problems))
-    url = _expand(url, f"{cfg.origin}.url", problems)
-    options = _expand(options, f"{cfg.origin}.storage_options", problems)
+    if not problems and cfg.uses_blocks:
+        field = f"{cfg.origin}.block" if cfg.block is not None else f"{cfg.origin}.url"
+        problems.extend(_url_problems(url, field))
     if not problems and not (isinstance(url, str) and url):
         problems.append(f"{cfg.origin}.url: resolves to an empty URL")
     if not problems and cfg.is_first and server_only(url):
         # The literal URL is checked when the config loads; a block can only
         # be checked once it resolves (STO-05).
-        problems.append(
-            f"{cfg.origin}: the first storage location receives uploads and cannot be "
-            "an rclone storage location; list it after another storage location"
-        )
+        problems.append(f"{cfg.origin}: {FIRST_LOCATION_SERVER_ONLY}")
     if problems:
         raise StorageLocationIncomplete(problems)
     return url, options
+
+
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}(?=:)")
+
+
+def _parse(url: str) -> tuple[str, str, str]:
+    """``(scheme, host[:port], path)`` of ``url``; raises ValueError if it cannot be parsed."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if parts.port is not None:
+        host = f"{host}:{parts.port}"
+    return parts.scheme, host, parts.path
+
+
+def _url_problems(url: Any, field: str) -> list[str]:
+    """Why a URL resolved from blocks cannot be used: it cannot be parsed (a
+    credential broke it) or no installed fsspec filesystem has its protocol."""
+    if not isinstance(url, str):
+        return [f"{field}: resolves to a {type(url).__name__}, not a URL"]
+    try:
+        _parse(url)
+    except ValueError:
+        # Never quote the URL or the error: either may hold the credential.
+        return [
+            f"{field}: the resolved URL cannot be parsed, probably because a credential "
+            "in it holds a reserved character such as '/', '?', '#', '@' or '['; put the "
+            "credential in storage_options instead, or percent-encode it in the Secret"
+        ]
+    chained_or_plain = "::" in url or "://" not in url
+    protocol = None if chained_or_plain else _SCHEME.match(url)
+    if protocol is not None:
+        try:
+            fsspec.get_filesystem_class(protocol.group(0).lower())
+        except (ValueError, ImportError) as e:
+            detail = redact_text(f"{type(e).__name__}: {e}")
+            name = protocol.group(0)
+            return [f"{field}: unknown or unavailable storage protocol {name!r}: {detail}"]
+    return []
 
 
 def _check(url: str, options: dict[str, Any]) -> list[str]:
@@ -342,13 +455,18 @@ def root_identity(url: str) -> str:
     """A storage location root without credentials: scheme, host, port and path.
 
     User info (and any password), query and fragment are dropped, so the value
-    is safe to store and compare (STO-19).
+    is safe to store and compare (STO-19). Never raises: a URL that cannot be
+    parsed (a credential with a reserved character broke it) gives
+    ``unparseable:<scheme>``, since any other part might hold the credential.
+    :func:`resolve` reports such a URL as a problem, so it is not normally
+    recorded.
 
     Args:
         url: a resolved storage URL.
     """
-    parts = urlsplit(url)
-    host = parts.hostname or ""
-    if parts.port is not None:
-        host = f"{host}:{parts.port}"
-    return urlunsplit((parts.scheme, host, parts.path.rstrip("/"), "", ""))
+    try:
+        scheme, host, path = _parse(url)
+    except ValueError:
+        scheme = _SCHEME.match(url)
+        return "unparseable:" + (scheme.group(0) if scheme else "")
+    return urlunsplit((scheme, host, path.rstrip("/"), "", ""))

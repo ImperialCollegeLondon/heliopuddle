@@ -147,3 +147,48 @@ def test_repair_finds_staged_files_next_to_a_file_in_the_prefix_folder(
     staged = prefixed.write_staged("upload_mirror/x.csv", token, io.BytesIO(b"new"))
     assert temp_files(prefixed, "upload_mirror/x.csv") == ([staged], [])
     assert temp_files(prefixed, "elsewhere/x.csv") == ([], [])
+    # A file directly in the root and a parent of the prefix: the parent maps
+    # to the root for listings, but x.csv there is not this path's file.
+    assert temp_files(prefixed, "x.csv") == ([], [])
+
+
+def test_temp_files_of_a_path_in_a_parent_of_a_nested_prefix_are_none(tmp_path: Path) -> None:
+    from heliopuddle.server.services.upload.objects import temp_files
+
+    loc = StorageLocation(f"file://{tmp_path}", path_prefix="data/mirror")
+    loc.write_staged("data/mirror/x.csv", str(uuid.uuid4()), io.BytesIO(b"new"))
+    assert temp_files(loc, "data/x.csv") == ([], [])
+    assert len(temp_files(loc, "data/mirror/x.csv")[0]) == 1
+
+
+def test_names_starting_with_two_dots_are_ordinary(tmp_path: Path) -> None:
+    # Only a whole ".." segment escapes; "..data" or "..x" is a legal name.
+    loc = StorageLocation(f"file://{tmp_path}", path_prefix="..data")
+    assert loc.full_path("..data/..x/y.csv") == f"{tmp_path}/..x/y.csv"
+    assert loc.covers("..data/x.csv")
+    loc.write("..data/..x/y.csv", io.BytesIO(b"y"))
+    assert loc.dir_path("..data/..x") == f"{tmp_path}/..x"
+    assert [e.path for e in loc.list_files("..data/..x")] == ["..data/..x/y.csv"]
+    plain = StorageLocation(f"file://{tmp_path}")
+    assert plain.full_path("..data/x.csv") == f"{tmp_path}/..data/x.csv"
+    for escaping in ("../x", "..", "a/../../x"):
+        with pytest.raises(ValueError, match="escapes"):
+            plain.full_path(escaping)
+        with pytest.raises(ValueError, match="escapes"):
+            list(plain.list_files(escaping))
+
+
+def test_a_listed_name_outside_the_root_is_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    loc = StorageLocation(f"file://{tmp_path}", path_prefix="upload_mirror")
+    loc.write("upload_mirror/x.csv", io.BytesIO(b"x"))
+    real_ls = loc.fs.ls
+
+    def ls(path: str, detail: bool = True, **kwargs: object) -> object:
+        entries = real_ls(path, detail=detail, **kwargs)
+        return [*entries, {"name": "/elsewhere/y.csv", "type": "file", "size": 1}]
+
+    monkeypatch.setattr(loc.fs, "ls", ls)
+    assert [e.path for e in loc.list_files()] == ["upload_mirror/x.csv"]
+    assert "/elsewhere/y.csv" in caplog.text

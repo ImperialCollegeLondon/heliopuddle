@@ -21,11 +21,13 @@ from heliopuddle.config.models.versioning import DEFAULT_VERSION_RULES, VersionR
 from heliopuddle.config.placeholders import (
     BLOCK_NAME_PATTERN,
     check_placeholders,
+    display_text,
     has_placeholders,
     is_whole_placeholder,
 )
 from heliopuddle.durations import Duration
-from heliopuddle.storage.backends import server_only
+from heliopuddle.storage.backends import FIRST_LOCATION_SERVER_ONLY, server_only
+from heliopuddle.storage.identity import ObjectKey, contains, root_key
 from heliopuddle.storage.paths import normalise_path_prefix, storage_identity
 
 
@@ -110,9 +112,10 @@ class StorageLocationConfig(BaseModel):
     def display_url(self) -> str:
         """The configured URL (placeholders unresolved), or ``prefect-block:<name>``.
 
+        Escaped braces (``{{{{``, ``}}}}``) are shown as the braces they stand for.
         Safe for logs and messages; it is also the storage location's ``url`` in the DB.
         """
-        return self.url if self.url is not None else f"prefect-block:{self.block}"
+        return display_text(self.url) if self.url is not None else f"prefect-block:{self.block}"
 
     @property
     def identity(self) -> str:
@@ -218,6 +221,40 @@ class ReconcileConfig(BaseModel):
         return validate_cron(v)
 
 
+def _refuse_overlapping_roots(locations: list[StorageLocationConfig]) -> None:
+    """Refuse two storage locations whose roots are equal or nested in one store (STO-23).
+
+    Their files would be one physical object under two names (e.g. a root at
+    ``/data`` and one at ``/data/upload_mirror`` with ``path_prefix:
+    upload_mirror``), so a move between them would delete the file. Only
+    literal URLs are checked; a root resolved from a Prefect block or
+    placeholder is known only when used, where the transfer refuses the same
+    object.
+
+    Raises:
+        ValueError: naming the two storage locations.
+    """
+    roots: list[tuple[str, ObjectKey]] = []
+    for location in locations:
+        if (
+            location.url is None
+            or location.uses_blocks
+            or not isinstance(location.storage_options, dict)
+        ):
+            continue
+        key = root_key(location.url, location.storage_options)
+        if key is None:
+            continue
+        for name, other in roots:
+            if contains(other, key) or contains(key, other):
+                raise ValueError(
+                    f"storage locations {name!r} and {location.name!r} overlap: one root is "
+                    "the other or lies inside it, so their files would be the same objects "
+                    "under two names; give each storage location its own root (STO-23)"
+                )
+        roots.append((location.name, key))
+
+
 class ProjectConfig(BaseModel):
     """A project: a named set of files stored in one or more storage locations."""
 
@@ -244,10 +281,8 @@ class ProjectConfig(BaseModel):
         for index, location in enumerate(v):
             location._first = index == 0  # pyright: ignore[reportPrivateUsage]
         if v and server_only(v[0].url):
-            raise ValueError(
-                f"the first storage location ({v[0].name!r}) receives uploads and cannot be an "
-                "rclone storage location; list it after another storage location (STO-05)"
-            )
+            raise ValueError(f"storage location {v[0].name!r}: {FIRST_LOCATION_SERVER_ONLY}")
+        _refuse_overlapping_roots(v)
         return v
 
     @field_validator("rules")

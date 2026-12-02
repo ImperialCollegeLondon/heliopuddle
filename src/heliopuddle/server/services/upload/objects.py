@@ -53,6 +53,10 @@ def object_present(ctx: AppContext, project: str, storage_location: str, path: s
     rather than risk writing over an object it could not see; a storage
     location that is not configured counts as absent (the reservation then
     fails on its own).
+
+    Raises:
+        StorageLocationIncomplete: a Prefect block it needs is missing
+            (STO-18); nothing is reserved, so the API answers ``409``.
     """
     try:
         store = store_for(ctx, project, storage_location)
@@ -100,13 +104,12 @@ def temp_files(store: StorageLocation, path: str) -> tuple[list[str], list[str]]
     Returns:
         ``(staged, backups)`` as relative paths.
     """
+    if not store.covers(path):
+        return [], []  # outside the storage location's path_prefix: nothing there
     directory = posixpath.dirname(path)
     basename = posixpath.basename(path)
-    folder = store.dir_path(directory)
-    if folder is None:
-        return [], []  # outside the storage location's path_prefix: nothing there
     try:
-        names = store.fs.ls(folder, detail=False)
+        names = store.fs.ls(posixpath.dirname(store.full_path(path)), detail=False)
     except FileNotFoundError:
         return [], []
     staged: list[str] = []

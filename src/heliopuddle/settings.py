@@ -193,6 +193,12 @@ class Settings(BaseSettings):
         description="How long an rclone session (and its rcd and config lock) stays "
         "open after its last use (STO-20)",
     )
+    rclone_max_hold: Duration = Field(
+        default=timedelta(minutes=5),
+        description="How long one rclone session may keep its config lock while calls keep "
+        "arriving; then it finishes its calls and the next ones wait for the lock again, "
+        "so other nodes get a turn (STO-20)",
+    )
 
     @field_validator("admin_password")
     @classmethod
