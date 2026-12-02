@@ -125,6 +125,48 @@ def test_files_with_inspector_at_phone_width(
         page.close()
 
 
+@pytest.mark.req("UI-12")
+def test_the_path_column_can_be_resized_and_keeps_the_file_name(
+    hp_container: HpContainer, hp_client: HelioPuddleClient, browser: Browser, tmp_path: Path
+) -> None:
+    folder = "e2e/ui/wide/" + "/".join(f"level-{n:02d}-with-a-long-folder-name" for n in range(6))
+    name = "a_file_name_that_should_stay_readable_v001.csv"
+    add(hp_client, tmp_path, f"{folder}/{name}", "x\n")
+    page = browser.new_page(viewport=DESKTOP)
+    width = lambda: page.eval_on_selector("th.col-path", "e => e.getBoundingClientRect().width")  # noqa: E731
+    clipped = lambda part: page.eval_on_selector(  # noqa: E731
+        f"table.ft tbody .path-link .{part}", "e => e.scrollWidth > e.clientWidth"
+    )
+    try:
+        page.goto(
+            f"{hp_container.base_url}/projects/{hp_container.project}/files?path=e2e/ui/wide/**"
+        )
+        expect(page.get_by_role("link", name=f"{folder}/{name}", exact=True)).to_be_visible()
+        assert clipped("dir") and not clipped("name")  # the folder shortens first
+
+        handle = page.get_by_role("separator", name="Path column width")
+        box = handle.bounding_box()
+        assert box is not None
+        before = width()
+        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        page.mouse.down()
+        page.mouse.move(box["x"] - 200, box["y"] + box["height"] / 2, steps=5)
+        page.mouse.up()
+        assert width() < before - 150
+
+        handle.dblclick()  # fits the longest path
+        assert not clipped("dir") and not clipped("name")
+        fitted = width()
+        page.reload()
+        assert abs(width() - fitted) < 2  # remembered
+
+        handle.focus()
+        page.keyboard.press("ArrowLeft")
+        assert width() < fitted
+    finally:
+        page.close()
+
+
 @pytest.mark.req("UI-14")
 def test_typeahead_shows_matches_as_you_type(
     hp_container: HpContainer, hp_client: HelioPuddleClient, browser: Browser, tmp_path: Path

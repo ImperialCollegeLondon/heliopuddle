@@ -127,6 +127,14 @@ no framework) adds:
 - **column chooser**: builds `columns=` from the checkbox menu when its Apply
   button is pressed (ticking boxes changes nothing until then, except that the
   seventh box is disabled while six are ticked);
+- **path column width**: the Files table's Path column fills the width the
+  other columns leave, and a long folder is shortened (ellipsis) before the
+  file name is; the full path is the link's title and accessible name. A
+  handle on the Path header (`data-col-resize`, a `separator`, hidden without
+  JavaScript) sets an exact width by dragging or the arrow keys (Shift for
+  bigger steps), double-click fits the longest path on the page, and the
+  table then scrolls sideways. The width is kept in `localStorage`
+  (`hp.files.pathWidth`) per browser;
 - small conveniences: closing `<details>` menus on outside click, confirm
   prompts on delete-like actions.
 

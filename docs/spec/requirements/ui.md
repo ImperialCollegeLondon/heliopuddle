@@ -120,7 +120,10 @@ Filters (UI-06, plus storage location and content date range) show as
 removable chips. The table has a state column per storage location; with more
 than six, the first six in config order are columns, a column chooser
 (repeatable `col=` query parameter) picks others, and the inspector and file page
-always show every copy. Rows per page are 25, 50, 100 or 200. `?file={id}`
+always show every copy. Long paths keep the file name visible (the folder
+is shortened first) and, with JavaScript, the Path column can be resized by
+dragging or the keyboard, or fitted to the longest path, and the width is
+remembered in the browser. Rows per page are 25, 50, 100 or 200. `?file={id}`
 renders the inspector beside the table: badges, Download, Ignore/Include in
 rules, copies with "Accept as is", details, version history and metadata;
 with JavaScript, choosing a row opens the inspector without a page reload.
