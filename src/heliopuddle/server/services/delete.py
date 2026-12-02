@@ -21,6 +21,7 @@ from heliopuddle.server.schemas import FileState
 from heliopuddle.server.services.run_logging import run_logger
 from heliopuddle.server.services.stores import ObservationChanged, observe, store_for
 from heliopuddle.storage import StorageLocation
+from heliopuddle.storage.rclone import RcloneBusyError
 
 logger = run_logger(__name__)
 
@@ -34,11 +35,16 @@ def _unchanged(
         None when the object is what hp observed (safe to remove); otherwise
         the outcome to report: ``deleted`` (already gone), ``unknown`` (never
         observed, or changed) or ``deleting`` (the store could not be read).
+
+    Raises:
+        RcloneBusyError: an rclone config stayed busy past the request's wait.
     """
     try:
         info = store.info(snap.path)
     except FileNotFoundError:
         return FileState.DELETED
+    except RcloneBusyError:
+        raise  # an API request answers 503 with Retry-After
     except Exception:
         logger.exception("delete: reading %s in %s failed", snap.path, snap.storage_location)
         return FileState.DELETING
