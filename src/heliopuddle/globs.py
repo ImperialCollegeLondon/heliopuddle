@@ -1,6 +1,7 @@
 """Path globs: ``*`` (within one path segment), ``**`` (any depth) and ``?``.
 
-Used by version rules (``paths``) and by the file list ``path`` filter.
+Used by version rules (``paths``), by the file list ``path`` filter and, with
+folder matching (:func:`glob_match_tree`), by rule ``match`` globs.
 """
 
 from __future__ import annotations
@@ -40,6 +41,19 @@ def glob_to_regex(pattern: str) -> re.Pattern[str]:
 def glob_match(path: str, pattern: str) -> bool:
     """Return True if the whole ``path`` matches the glob ``pattern``."""
     return glob_to_regex(pattern).match(path) is not None
+
+
+def glob_match_tree(path: str, pattern: str) -> bool:
+    """Return True if ``path`` or one of its parent folders matches ``pattern``.
+
+    A glob naming a folder (``data/2026/03``, with or without a trailing ``/``)
+    so covers every file below it, as in ``.gitignore``.
+    """
+    regex = glob_to_regex(pattern.rstrip("/") or pattern)
+    if regex.match(path):
+        return True
+    parts = path.split("/")
+    return any(regex.match("/".join(parts[:end])) for end in range(1, len(parts)))
 
 
 def literal_prefix(pattern: str) -> str:

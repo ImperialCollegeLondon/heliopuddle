@@ -11,7 +11,7 @@ from sqlalchemy import ColumnElement, Row, Select, and_, case, func, or_, select
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from heliopuddle.config.models import AgeField, RuleMatch, age_cutoff
-from heliopuddle.globs import glob_match, literal_prefix
+from heliopuddle.globs import glob_match_tree, literal_prefix
 from heliopuddle.server.database.orm import (
     File,
     FileStorageLocation,
@@ -328,8 +328,8 @@ def _take(
     for row in rows:
         file_id, path, size, generation, digest, at = row[:6]
         cursor = RuleCursor(updated_at=at, id=file_id)
-        if not any(glob_match(path, p) for p in match.paths) or any(
-            glob_match(path, p) for p in match.exclude
+        if not any(glob_match_tree(path, p) for p in match.paths) or any(
+            glob_match_tree(path, p) for p in match.exclude
         ):
             continue
         selected.append(RuleCandidate(file_id, path, size, generation, digest, cursor))

@@ -63,6 +63,12 @@ def test_rule_names_disambiguate_projects_with_hyphens() -> None:
         ),
         ({"paths": ["literal%_/**/*.dat"]}, {"literal"}),
         ({"paths": ["literalXX/**/*.dat"]}, set()),
+        # A glob that names a folder selects or excludes everything inside it.
+        ({"paths": ["data/**"], "exclude": ["data/deep"]}, {"old", "new", "no-date", "no-mtime"}),
+        ({"paths": ["data/**"], "exclude": ["data/deep/"]}, {"old", "new", "no-date", "no-mtime"}),
+        ({"paths": ["data/de*"]}, {"nested"}),
+        ({"paths": ["data/deep"]}, {"nested"}),
+        ({"paths": ["data/dee"]}, set()),
     ],
 )
 def test_golden_rule_selection(ctx: AppContext, match: dict[str, Any], expected: set[str]) -> None:
@@ -94,6 +100,21 @@ def test_golden_rule_selection(ctx: AppContext, match: dict[str, Any], expected:
         session.get_one(StorageLocation, 1).active = False
     with ctx.sessionmaker() as session:
         assert select_candidates(session, 1, 1, RuleMatch(paths=["**"]), now=NOW) == []
+
+
+@pytest.mark.req("SVC-04")
+def test_exclude_glob_naming_a_folder_excludes_its_files(ctx: AppContext) -> None:
+    """A one-off run excluding two month folders must not select their files."""
+    from heliopuddle.server.models.rules import select_candidates
+
+    keep = seed(ctx, "hk/pwr/2026/02/hk_20260202_v001.csv")
+    seed(ctx, "hk/pwr/2026/03/hk_20260303_v001.csv")
+    seed(ctx, "hk/pwr/2026/04/hk_20260404_v001.csv")
+    sibling = seed(ctx, "hk/pwr/2026/030/hk_2026030_v001.csv")
+    match = RuleMatch(paths=["hk/pwr/2026/**"], exclude=["hk/pwr/2026/03", "hk/pwr/2026/04"])
+    with ctx.sessionmaker() as session:
+        found = select_candidates(session, 1, 1, match, now=NOW)
+    assert {candidate.file_id for candidate in found} == {keep, sibling}
 
 
 @pytest.mark.req("SVC-05")

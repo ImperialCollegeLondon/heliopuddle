@@ -170,6 +170,10 @@ required.
 |---|---|---|---|
 | `paths` | list of globs | required | Include globs. |
 | `exclude` | list of globs | `[]` | Exclude globs. |
+
+In `paths` and `exclude`, a glob that names a folder also covers every file
+below it: `exclude: [science/2026/03]` (or `science/2026/03/`) leaves out the
+whole folder, the same as `science/2026/03/**`.
 | `is_latest` | bool or `null` | `null` | `null`: every version. `true`: only the latest. `false`: all but the latest. |
 | `age` | mapping | no age filter | Age criteria. Every criterion given must hold. |
 
