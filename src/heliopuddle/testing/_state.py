@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from heliopuddle.client import BusyError, FileRecord, HelioPuddleError, NotFoundError
+from heliopuddle.client._retry import call_with_busy_retries
 from heliopuddle.server.schemas import FileState, FileStorageLocationRead
 from heliopuddle.testing._helpers import (
     LATEST_ELIGIBLE,
@@ -29,6 +30,9 @@ class FakeState:
     store: Path | None
     storage_locations: list[str]
     user: str | None
+    busy_retries: int
+    max_busy_wait: float
+    busy_waits: list[float]
     calls: list[Call]
     closed: bool
     _files: dict[int, FileRecord]
@@ -39,7 +43,16 @@ class FakeState:
     _lock: threading.RLock
 
     def _enter(self, method: str, target: str | int | None, changes: bool = False) -> None:
+        """Record a call and raise what was injected for it, retrying busy like the client."""
         self.calls.append(Call(method, target))
+        call_with_busy_retries(
+            lambda: self._raise_injected(method, target, changes),
+            self.busy_retries,
+            self.max_busy_wait,
+            wait=self.busy_waits.append,
+        )
+
+    def _raise_injected(self, method: str, target: str | int | None, changes: bool) -> None:
         key_path = target if isinstance(target, str) else None
         for key in ((method, key_path), (method, None)):
             queued = self._errors.get(key)

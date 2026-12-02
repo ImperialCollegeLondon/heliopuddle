@@ -12,11 +12,16 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 
+from heliopuddle.client import HelioPuddleClient
+from heliopuddle.server.api import create_api
 from heliopuddle.server.context import AppContext, set_context
 from heliopuddle.server.database.engine import create_engine_for
 from heliopuddle.server.database.migrate import upgrade_to_head
 from heliopuddle.settings import Settings
+from heliopuddle.testing import FakeHelioPuddleClient
+from tests.fake_contract import Harness
 
 PROJECT_YAML = """\
 project: demo
@@ -205,3 +210,22 @@ def ctx(settings: Settings, migrated_db: Path) -> Iterator[AppContext]:
     yield context
     set_context(None)
     context.dispose()
+
+
+@pytest.fixture(params=["api", "fake"])
+def h(request: pytest.FixtureRequest, tmp_path: Path, store: Path) -> Iterator[Harness]:
+    """The contract harness (CLI-14): the real client on the in-process API, then the fake."""
+    secondary = tmp_path / "store2"
+    if request.param == "fake":
+        fake = FakeHelioPuddleClient(
+            project="demo", store=store, storage_locations=["primary", "secondary"], user="alice"
+        )
+        yield Harness(fake, store, tmp_path, secondary)
+        return
+    ctx: AppContext = request.getfixturevalue("ctx")
+    request.getfixturevalue("prefect_healthy")
+    with (
+        TestClient(create_api(ctx)) as http,
+        HelioPuddleClient("http://testserver", "demo", user="alice", http_client=http) as c,
+    ):
+        yield Harness(c, store, tmp_path, secondary)

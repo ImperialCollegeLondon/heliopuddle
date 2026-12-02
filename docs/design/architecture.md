@@ -62,7 +62,17 @@ src/heliopuddle/
   `pyyaml`); everything else the server uses comes from the `server` extra
   (DEP-17), so other applications can embed the client. An application that
   writes the store itself calls `register_file()` (`POST /projects/{p}/files`)
-  instead of `add_file()`.
+  instead of `add_file()`. An application that mirrors its own files into hp
+  calls `sync_file()` / `sync_removed()` (`client/_sync.py`, CLI-18): the
+  decide-and-apply logic (register or upload, re-put a copy that is not
+  `available`, accept or overwrite, remove and add a file whose copy is gone,
+  metadata, delete) built on the public file methods plus three internal
+  hooks (`_upload` with a known digest, `_register`, `_default_storage_location`)
+  that the fake implements as well, so the fake inherits it too.
+  `busy_retries` (`client/_retry.py`, CLI-17) resends a request that starts
+  an operation and was answered `409 busy` (never one made under a held upload
+  reservation), waiting at most `max_busy_wait`, in the client and the fake
+  alike.
 - **testing** (`heliopuddle.testing`) is the harness for applications that call
   hp: `FakeHelioPuddleClient`, an in-memory stand-in for the client's file
   methods, and a pytest plugin (`heliopuddle_fake`, `heliopuddle_store`

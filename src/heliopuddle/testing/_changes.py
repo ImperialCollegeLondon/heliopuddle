@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from heliopuddle.client import ConflictError, FileRecord, HelioPuddleError
-from heliopuddle.server.schemas import FileState
+from heliopuddle.server.schemas import FileCreate, FileState
 from heliopuddle.testing._helpers import (
     aware,
     check_same_version,
@@ -18,7 +18,7 @@ from heliopuddle.testing._helpers import (
     utcnow,
     validate_path,
 )
-from heliopuddle.testing._state import FakeState
+from heliopuddle.testing._state import FakeState, Version
 
 
 class ChangesMixin(FakeState):
@@ -49,6 +49,33 @@ class ChangesMixin(FakeState):
             ValueError: both ``version_number`` and ``version_text`` were given.
         """
         version = parse_version(version_number, version_text)
+        return self._registered(
+            path, hash, size, storage_location, metadata, content_date, version
+        )[0]
+
+    def _register(self, body: FileCreate) -> tuple[FileRecord, bool]:
+        """``register_file`` for ``sync_file``; also True when it created a new file."""
+        version = parse_version(body.version_number, body.version_text)
+        return self._registered(
+            body.path,
+            body.hash,
+            body.size,
+            body.storage_location,
+            body.metadata,
+            body.content_date,
+            version,
+        )
+
+    def _registered(
+        self,
+        path: str,
+        hash: str,
+        size: int,
+        storage_location: str | None,
+        metadata: dict[str, Any] | None,
+        content_date: datetime | None,
+        version: Version,
+    ) -> tuple[FileRecord, bool]:
         self._enter("register_file", path, changes=True)
         with self._lock:
             validate_path(path)
@@ -57,7 +84,7 @@ class ChangesMixin(FakeState):
             if existing is None:
                 self._check_series_kind(path, version)
                 copy = self._verified(location, path, hash, size)
-                return self._create(path, hash, size, metadata, content_date, copy, version)
+                return self._create(path, hash, size, metadata, content_date, copy, version), True
             check_same_version(existing, version)
             if existing.hash != hash:
                 raise ConflictError(
@@ -65,9 +92,9 @@ class ChangesMixin(FakeState):
                 )
             current = copy_of(existing, location)
             if current is not None and current.state == FileState.AVAILABLE:
-                return existing
+                return existing, False
             copy = self._verified(location, path, existing.hash, existing.size)
-            return self._set_copy(existing, copy)
+            return self._set_copy(existing, copy), False
 
     def add_file(
         self,
@@ -90,59 +117,97 @@ class ChangesMixin(FakeState):
             ValueError: both ``version_number`` and ``version_text`` were given.
         """
         version = parse_version(version_number, version_text)
-        source = Path(local_path)
+        record, _ = self._upload(
+            Path(local_path),
+            path,
+            storage_location,
+            metadata,
+            overwrite=overwrite,
+            content_date=content_date,
+            version=version,
+        )
+        return record
+
+    def _upload(
+        self,
+        source: Path,
+        path: str,
+        storage_location: str | None,
+        metadata: dict[str, Any] | None,
+        *,
+        overwrite: bool = False,
+        content_date: datetime | None = None,
+        version: Version = (None, None),
+        digest: tuple[str, int] | None = None,
+    ) -> tuple[FileRecord, bool]:
+        """``add_file``, also telling whether anything was written (the client's hook)."""
         if not source.is_file():
             raise FileNotFoundError(f"not a file: {source}")
         self._enter("add_file", path, changes=True)
         with self._lock:
             validate_path(path)
             location = self._location(storage_location)
-            digest, size = md5(source)
+            md5_hex, size = digest if digest is not None else md5(source)
             existing = self._live(path)
             if existing is None:
                 self._check_series_kind(path, version)
-            else:
-                check_same_version(existing, version)
-                copy = copy_of(existing, location)
-                if existing.hash == digest and copy is not None and copy.state == "available":
-                    return existing
-                if existing.hash != digest and not overwrite:
-                    raise ConflictError(
-                        f"a different file exists at {path!r} (hash {existing.hash})", existing
-                    )
-                if existing.hash != digest:
-                    if copy is None or copy.state != FileState.AVAILABLE:
-                        raise HelioPuddleError(
-                            409, f"only an available copy can be overwritten: {path!r}"
-                        )
-                    self._write(location, path, source)
-                    now = utcnow()
-                    written = self._verified(location, path, digest, size)
-                    others = [
-                        written
-                        if c.storage_location == location
-                        else c.model_copy(update={"state": FileState.UNKNOWN, "updated_at": now})
-                        for c in existing.storage_locations
-                    ]
-                    update: dict[str, Any] = {
-                        "hash": digest,
-                        "size": size,
-                        "updated_at": now,
-                        "updated_by": self.user,
-                        "storage_locations": others,
-                    }
-                    if metadata is not None:
-                        update["metadata"] = metadata
-                    if content_date is not None:
-                        update["content_date"] = aware(content_date)
-                    return self._put(existing.model_copy(update=update))
-            self._write(location, path, source)
-            if existing is not None:  # same hash, copy missing or not available: written again
-                return self._set_copy(
-                    existing, self._verified(location, path, existing.hash, existing.size)
+                self._write(location, path, source)
+                copy = self._verified(location, path, md5_hex, size)
+                record = self._create(path, md5_hex, size, metadata, content_date, copy, version)
+                return record, True
+            check_same_version(existing, version)
+            copy = copy_of(existing, location)
+            if existing.hash == md5_hex:
+                if copy is not None and copy.state == FileState.AVAILABLE:
+                    return existing, False
+                self._write(location, path, source)  # copy absent or not available: written again
+                return self._set_copy(existing, self._verified(location, path, md5_hex, size)), True
+            if not overwrite:
+                raise ConflictError(
+                    f"a different file exists at {path!r} (hash {existing.hash})", existing
                 )
-            copy = self._verified(location, path, digest, size)
-            return self._create(path, digest, size, metadata, content_date, copy, version)
+            if copy is None or copy.state != FileState.AVAILABLE:
+                what = copy.state.value if copy is not None else "absent"
+                raise ConflictError(
+                    f"cannot overwrite {path!r}: its copy in this storage location is {what}, "
+                    "not available (accept or remove the file first)",
+                    existing,
+                )
+            self._write(location, path, source)
+            return self._overwritten(
+                existing, location, md5_hex, size, metadata, content_date
+            ), True
+
+    def _overwritten(
+        self,
+        existing: FileRecord,
+        location: str,
+        digest: str,
+        size: int,
+        metadata: dict[str, Any] | None,
+        content_date: datetime | None,
+    ) -> FileRecord:
+        """The record after an overwrite published in ``location``; other copies ``unknown``."""
+        now = utcnow()
+        written = self._verified(location, existing.path, digest, size)
+        copies = [
+            written
+            if c.storage_location == location
+            else c.model_copy(update={"state": FileState.UNKNOWN, "updated_at": now})
+            for c in existing.storage_locations
+        ]
+        update: dict[str, Any] = {
+            "hash": digest,
+            "size": size,
+            "updated_at": now,
+            "updated_by": self.user,
+            "storage_locations": copies,
+        }
+        if metadata is not None:
+            update["metadata"] = metadata
+        if content_date is not None:
+            update["content_date"] = aware(content_date)
+        return self._put(existing.model_copy(update=update))
 
     def remove_file(self, path_or_id: str | int) -> FileRecord:
         """Like ``DELETE /files/{id}``: delete every copy, then soft-delete the file.

@@ -10,48 +10,32 @@ same scenarios against a real ``heliopuddle server start``.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from heliopuddle.client import (
     BusyError,
-    HelioPuddleClient,
     HelioPuddleError,
     NotFoundError,
 )
-from heliopuddle.server.api import create_api
-from heliopuddle.server.context import AppContext
 from heliopuddle.server.schemas import FileState, HealthResponse
 from heliopuddle.testing import Call, FakeHelioPuddleClient
 from tests.fake_contract import SCENARIOS, Harness, Scenario
-
-
-@pytest.fixture(params=["api", "fake"])
-def h(request: pytest.FixtureRequest, tmp_path: Path, store: Path) -> Iterator[Harness]:
-    secondary = tmp_path / "store2"
-    if request.param == "fake":
-        fake = FakeHelioPuddleClient(
-            project="demo", store=store, storage_locations=["primary", "secondary"], user="alice"
-        )
-        yield Harness(fake, store, tmp_path, secondary)
-        return
-    ctx: AppContext = request.getfixturevalue("ctx")
-    request.getfixturevalue("prefect_healthy")
-    with (
-        TestClient(create_api(ctx)) as http,
-        HelioPuddleClient("http://testserver", "demo", user="alice", http_client=http) as c,
-    ):
-        yield Harness(c, store, tmp_path, secondary)
+from tests.fake_contract_sync import SYNC_SCENARIOS
 
 
 @pytest.mark.req("CLI-14")
 @pytest.mark.parametrize("scenario", list(SCENARIOS.values()), ids=list(SCENARIOS))
 def test_contract(h: Harness, scenario: Scenario) -> None:
+    scenario(h)
+
+
+@pytest.mark.req("CLI-14", "CLI-18")
+@pytest.mark.parametrize("scenario", list(SYNC_SCENARIOS.values()), ids=list(SYNC_SCENARIOS))
+def test_sync_contract(h: Harness, scenario: Scenario) -> None:
     scenario(h)
 
 

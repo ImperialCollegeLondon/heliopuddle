@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -19,6 +20,25 @@ MIN_PASSWORD_LENGTH = 12
 
 MIN_SECRET_KEY_LENGTH = 32
 """Minimum length of ``HELIOPUDDLE_AUTH_SECRET_KEY`` (HS256 wants at least 32 bytes; AUTH-06)."""
+
+_ANY_SITE = re.compile(r"^([a-z][a-z0-9+.-]*:(//\*(:(\*|\d+))?/?)?|\*)$", re.IGNORECASE)
+"""A frame-ancestors source that lets any site frame hp: ``*``, ``https:``, ``https://*``."""
+
+
+def _frame_source(source: str) -> str | None:
+    """A frame-ancestors source with its keyword in lower case; None if it is refused.
+
+    Refused: other directives (``;``), commas, unquoted ``self`` or ``none``,
+    and sources that match any site (AUTH-19).
+    """
+    if any(c in source for c in ";,") or source.lower() in ("none", "self"):
+        return None
+    if _ANY_SITE.match(source):
+        return None
+    if source.startswith("'"):
+        return source.lower()  # keywords such as 'self' are case-insensitive
+    return source
+
 
 USERNAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._@+-]*$"
 """Local usernames: ASCII letters, digits and ``. _ @ + -``, starting with a letter or digit.
@@ -96,6 +116,12 @@ class Settings(BaseSettings):
     )
 
     oidc_issuer: str | None = Field(default=None, description="e.g. https://host/realms/<realm>")
+    oidc_discovery_url: str | None = Field(
+        default=None,
+        description="Where hp reads the provider's discovery document, when hp reaches the "
+        "provider at another address than browsers do (e.g. on a private network); default: "
+        "<issuer>/.well-known/openid-configuration (AUTH-21)",
+    )
     oidc_client_id: str | None = None
     oidc_client_secret: SecretStr | None = None
     oidc_audience: str | None = Field(default=None, description="Defaults to the client id")
@@ -120,6 +146,12 @@ class Settings(BaseSettings):
 
     prefect_ui_url: str | None = Field(
         default=None, description="Link target for the Prefect UI; derived from PREFECT_API_URL"
+    )
+
+    frame_ancestors: str = Field(
+        default="'none'",
+        description="Who may show hp pages in a frame: the sources of the CSP frame-ancestors "
+        "directive, e.g. 'self' for a portal on the same origin (AUTH-19)",
     )
 
     op_lease: Duration = Field(
@@ -185,6 +217,23 @@ class Settings(BaseSettings):
                 "sessions forgeable. Unset it to let hp generate and keep a random key"
             )
         return value
+
+    @field_validator("frame_ancestors")
+    @classmethod
+    def _one_frame_ancestors_directive(cls, value: str) -> str:
+        sources = [_frame_source(s) for s in value.strip(" ").split(" ") if s]
+        if (
+            not sources
+            or not (value.isascii() and value.isprintable())
+            or not all(sources)
+            or ("'none'" in sources and len(sources) > 1)
+        ):
+            raise ValueError(
+                "must be 'none' or one or more frame-ancestors sources separated by spaces, "
+                "such as 'self' (with the quotes) or https://portal.example.org, in ASCII; "
+                "* and scheme-only sources such as https: (any site) are refused"
+            )
+        return " ".join(s for s in sources if s)
 
     @field_validator("auth_token_ttl", "login_window")
     @classmethod

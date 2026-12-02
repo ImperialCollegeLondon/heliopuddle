@@ -265,14 +265,42 @@ username's count. The counters are per process.
 *Verify:* unit tests with an injectable clock: per-username, per-address,
 reset on success, expiry, and the UI message.
 
-**AUTH-19 (M6A)** **Security headers.** Every API and UI response carries
+**AUTH-19 (M6A, amended M7)** **Security headers.** Every API and UI response carries
 `Content-Security-Policy: frame-ancestors 'none'`, `X-Frame-Options: DENY`,
 `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`. A header a
 route set is kept; a route's CSP without `frame-ancestors` gets it appended.
-*Verify:* unit tests on UI pages, errors, API responses and the image route.
+`HELIOPUDDLE_FRAME_ANCESTORS` (default `'none'`) sets the `frame-ancestors`
+sources, so a portal can embed the UI (e.g. `'self'` for one on the same
+origin); `X-Frame-Options` is then `SAMEORIGIN` for `'self'` and left out for
+values it cannot express. Values with other directives (`;`), commas, control
+or non-ASCII characters, unquoted `self`/`none`, `'none'` with other sources,
+or sources that allow any site (`*`, scheme-only such as `https:`,
+`https://*`) stop startup; quoted keywords are case-insensitive. Framing
+works only for a portal on the same site as hp, since the session cookie is
+`SameSite=Lax` (documented).
+*Verify:* unit tests on UI pages, errors, API responses and the image route,
+with the default and with the setting; the refused values each stop startup.
 
 **AUTH-20 (M6A)** **Header mode needs the header.** In `header` mode a request
 without the user header (or with an empty one) gets `401`, except on the public
 routes. `server start` logs a WARNING when `header` mode binds a non-loopback
 host.
 *Verify:* unit tests of the `401`s and of the warning.
+
+**AUTH-21 (M7)** **Provider on another address.** When hp reaches the OIDC
+provider at another address than browsers do (a provider on a private network
+whose issuer is its public URL), `HELIOPUDDLE_OIDC_DISCOVERY_URL` says where hp
+reads the discovery document. hp uses the endpoints in it as they are (the
+provider returns its server-to-server endpoints at the address it was asked on,
+and its browser endpoints at the public one) and still requires its `issuer` to
+equal `HELIOPUDDLE_OIDC_ISSUER`. A document that cannot be read stops startup
+with a message naming `HELIOPUDDLE_OIDC_DISCOVERY_URL`, as does a document
+read from there that lacks an endpoint. When the issuer is https but the
+discovery URL or the document's `jwks_uri` is plain http, startup logs a
+WARNING (the keys that sign tokens would travel in cleartext); the docs
+recommend https with an internal CA or an encrypted network, and say that
+`/auth/config` then announces the private token endpoint, so password login
+works only on that network. Unset, the document is
+read from `<issuer>/.well-known/openid-configuration` as before.
+*Verify:* unit tests against the fake issuer with split endpoints, of the
+warning (and its absence over https) and of the error messages.
