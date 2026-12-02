@@ -13,8 +13,10 @@ import httpx
 import pytest
 
 from heliopuddle.client import FileRecord, HelioPuddleClient, SyncAction
+from heliopuddle.client import _retry as retry_module
 from heliopuddle.client import _sync as sync_module
 from heliopuddle.client import _uploads as uploads_module
+from heliopuddle.testing import FakeHelioPuddleClient
 
 NOW = "2026-01-02T03:04:05Z"
 DATA = b"local content"
@@ -119,3 +121,42 @@ def test_the_default_storage_location_is_the_projects_first_by_name(local: Path)
     again = client.sync_file(local, "a/x.txt", in_place=True, current=FileRecord(**fixed))
     assert again.action == SyncAction.UNCHANGED
     assert sent.count("GET /projects/demo") == 1
+
+
+@pytest.mark.req("CLI-17", "CLI-18")
+def test_sync_file_retries_a_busy_reservation(monkeypatch: pytest.MonkeyPatch, local: Path) -> None:
+    waits: list[float] = []
+    monkeypatch.setattr(retry_module, "sleep", waits.append)
+    busy = httpx.Response(409, json={"detail": "busy"}, headers={"Retry-After": "2"})
+    client, sent = _routed(
+        {
+            "GET /projects/demo/files/by-path": [httpx.Response(404, json={"detail": "none"})],
+            "GET /projects/demo": [httpx.Response(200, json=PROJECT)],
+            "GET /projects/demo/storage-locations/primary": [httpx.Response(403, json=FORBIDDEN)],
+            "POST /projects/demo/uploads": [
+                busy,
+                httpx.Response(200, json={"mode": "new", "token": "tok", "write_path": "a/x.txt"}),
+            ],
+            "PUT /uploads/tok/content": [httpx.Response(204)],
+            "POST /uploads/tok/complete": [
+                httpx.Response(200, json=_record(_copy("primary", "available")))
+            ],
+        }
+    )
+    client.busy_retries = 1
+
+    assert client.sync_file(local, "a/x.txt").action == SyncAction.ADDED
+    assert sent.count("POST /projects/demo/uploads") == 2
+    assert waits == [2.0]
+
+
+@pytest.mark.req("CLI-14", "CLI-17", "CLI-18")
+def test_the_fake_retries_a_busy_path_during_sync(tmp_path: Path, local: Path) -> None:
+    fake = FakeHelioPuddleClient(store=tmp_path / "store", busy_retries=2)
+    fake.inject_busy("a/x.txt", times=2, retry_after=0.5)
+
+    result = fake.sync_file(local, "a/x.txt")
+
+    assert result.action == SyncAction.ADDED
+    assert fake.busy_waits == [0.5, 0.5]
+    assert (tmp_path / "store/a/x.txt").read_bytes() == DATA
