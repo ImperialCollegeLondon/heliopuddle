@@ -30,6 +30,7 @@ from heliopuddle.server.services.rule_control import (
 from heliopuddle.server.services.runs import RunSubmitError
 from heliopuddle.settings import Settings
 from heliopuddle.storage.credentials import StorageLocationIncomplete
+from heliopuddle.storage.paths import PathOutsideStorageLocation, strip_path_prefix
 from heliopuddle.storage.rclone import RcloneBusyError, wait_limit
 from heliopuddle.versioning import InvalidVersionError
 
@@ -199,16 +200,18 @@ def require_covered(ctx: AppContext, project: str, storage_location: str, path: 
     left to the caller's own ``404``.
     """
     cfg = ctx.storage_location_config(project, storage_location)
-    if cfg is None or not cfg.path_prefix or path.startswith(cfg.path_prefix + "/"):
+    if cfg is None:
         return
-    raise HTTPException(
-        status_code=422,
-        detail=[
-            {
-                "loc": ["body", "path"],
-                "msg": f"storage location {storage_location!r} holds only paths below "
-                f"{cfg.path_prefix + '/'!r}",
-                "type": "value_error",
-            }
-        ],
-    )
+    try:
+        strip_path_prefix(cfg.path_prefix, path)
+    except PathOutsideStorageLocation as e:
+        raise HTTPException(
+            status_code=422,
+            detail=[
+                {
+                    "loc": ["body", "path"],
+                    "msg": f"storage location {storage_location!r}: {e}",
+                    "type": "value_error",
+                }
+            ],
+        ) from None
