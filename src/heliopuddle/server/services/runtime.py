@@ -174,8 +174,16 @@ class EmbeddedPrefectServer:
         ]  # fmt: skip
 
     def child_env(self) -> dict[str, str]:
-        """The child's environment: ours, minus ``PREFECT_API_URL``, plus its home."""
-        env = {k: v for k, v in os.environ.items() if k != "PREFECT_API_URL"}
+        """The child's environment: ours, minus ``PREFECT_API_URL``, plus its home.
+
+        heliopuddle's own settings (``HELIOPUDDLE_*``: the signing key, admin
+        password, database URL, OIDC secret) are left out: Prefect needs none.
+        """
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k != "PREFECT_API_URL" and not k.upper().startswith("HELIOPUDDLE_")
+        }
         env["PREFECT_HOME"] = str(self.home)
         env["PREFECT_SERVER_API_HOST"] = self.host
         env["PREFECT_SERVER_API_PORT"] = str(self.port)

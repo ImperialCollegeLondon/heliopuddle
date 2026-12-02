@@ -347,7 +347,9 @@ configured remote's tokens, so:
   user and password reach rcd as `RCLONE_RC_USER`/`RCLONE_RC_PASS` in its
   environment (readable only by its owner), not as `--rc-user`/`--rc-pass`
   (any local user can read a command line), and every inherited `RCLONE_*`
-  variable is dropped, so none (such as `RCLONE_RC_NO_AUTH`) can loosen this;
+  variable is dropped, so none (such as `RCLONE_RC_NO_AUTH`) can loosen this,
+  as is every `HELIOPUDDLE_*` variable, so hp's secrets never reach rclone
+  (`process.rcd_environment`);
 - only remotes defined in the storage location's own config can be addressed (the remote
   name is checked; rclone's on-the-fly `:backend:` and local paths are not),
   and a path with an empty, `.` or `..` segment is a `ValueError`;

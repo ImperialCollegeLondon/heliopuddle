@@ -135,6 +135,19 @@ def _log_tail(path: Path) -> str:
     return lines[-1][:300] if lines else ""
 
 
+def rcd_environment(user: str, password: str) -> dict[str, str]:
+    """rcd's environment: ours without ``RCLONE_*`` or ``HELIOPUDDLE_*``, plus its credentials.
+
+    No inherited ``RCLONE_*`` setting (such as ``RCLONE_RC_NO_AUTH``) can
+    loosen rcd's auth, and none of heliopuddle's settings (its signing key,
+    admin password, database URL, OIDC secret) reach rclone.
+    """
+    env = {
+        k: v for k, v in os.environ.items() if not k.upper().startswith(("RCLONE_", "HELIOPUDDLE_"))
+    }
+    return env | {"RCLONE_RC_USER": user, "RCLONE_RC_PASS": password}
+
+
 def start_rcd(binary: str, config: Path, directory: Path, timeout: float = 30.0) -> Rcd:
     """Start ``rclone rcd --rc-serve`` on ``config`` and wait until it answers.
 
@@ -158,8 +171,7 @@ def start_rcd(binary: str, config: Path, directory: Path, timeout: float = 30.0)
     # Never --rc-no-auth, --rc-web-gui or metrics; no inherited RCLONE_* setting
     # (such as RCLONE_RC_NO_AUTH) can loosen that.
     command = [binary, "rcd", "--config", str(config), "--rc-serve", "--rc-addr", addr]
-    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("RCLONE_")}
-    env |= {"RCLONE_RC_USER": user, "RCLONE_RC_PASS": password}
+    env = rcd_environment(user, password)
     log_path = directory / "rcd.log"
     posix = os.name == "posix"
     with log_path.open("wb") as log:

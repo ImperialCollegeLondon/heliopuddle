@@ -326,6 +326,8 @@ with a random per-session user and password, never with `--rc-no-auth`,
 `config/listremotes`, `core/version`, `core/quit` and `--rc-serve` reads). The
 temp config is created 0600 and removed after the session. rcd is stopped
 with the session and killed if hp dies. rcd credentials and config contents
-never appear in logs, errors, the API or run parameters.
+never appear in logs, errors, the API or run parameters. rcd inherits no
+`RCLONE_*` or `HELIOPUDDLE_*` variable (amended M7: the signing key, admin
+password, database URL and OIDC secret stay in hp).
 *Verify:* unit tests (allowlist, redaction, file modes, kill on exit);
 integration test that a request without credentials gets `401`.
