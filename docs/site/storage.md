@@ -146,7 +146,10 @@ running to create the block. Until the block exists, the storage location is
 
 - its storage page and the storage list show a warning saying what is
   missing, with a link to Prefect's blocks page;
-- runs and requests that need it fail with the same message;
+- runs and requests that need it fail with the same message (the API answers
+  `409` with `reason: storage_location_incomplete`); nothing is left half
+  done, so the same request (a delete) works once the
+  block exists. A delete still removes the file's other copies;
 - other storage locations work as normal.
 
 Blocks are read when a storage location is used and cached for a minute, so a

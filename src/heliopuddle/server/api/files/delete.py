@@ -22,6 +22,7 @@ from heliopuddle.server.schemas import (
     FileRead,
 )
 from heliopuddle.server.services.delete import delete_file
+from heliopuddle.storage.credentials import StorageLocationIncomplete
 from heliopuddle.storage.rclone import RcloneBusyError
 
 router = APIRouter()
@@ -46,7 +47,9 @@ def remove_file(file_id: int, ctx: Ctx, user: User) -> FileRead | JSONResponse:
     retried by the index, or a copy that did not match hp's last observation
     was left in the store as ``unknown``. A deleted or unknown file returns
     ``404``; a copy owned by another operation ``409 busy``; an unexpected
-    error ``500``.
+    error ``500``. A copy on an incomplete storage location (a Prefect block
+    is missing, STO-18) is left ``deleting`` for a retry while the others are
+    deleted, and the answer is ``409 storage_location_incomplete``.
     """
     current = read_file(ctx, file_id)
     if current.deleted_at is not None:
@@ -57,8 +60,8 @@ def remove_file(file_id: int, ctx: Ctx, user: User) -> FileRead | JSONResponse:
         raise HTTPException(status_code=404, detail=f"file {file_id} not found") from None
     except models.CopyBusy as e:
         return busy(e.copy_id, e.deadline)
-    except RcloneBusyError:
-        raise  # the global handler answers 503 with Retry-After
+    except (RcloneBusyError, StorageLocationIncomplete):
+        raise  # global handlers: 503 with Retry-After, 409 storage_location_incomplete
     except Exception as e:
         logger.error("delete_file(%s) failed (%s)", file_id, type(e).__name__)
         raise HTTPException(

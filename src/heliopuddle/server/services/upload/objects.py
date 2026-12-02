@@ -53,6 +53,10 @@ def object_present(ctx: AppContext, project: str, storage_location: str, path: s
     rather than risk writing over an object it could not see; a storage
     location that is not configured counts as absent (the reservation then
     fails on its own).
+
+    Raises:
+        StorageLocationIncomplete: a Prefect block it needs is missing
+            (STO-18); nothing is reserved, so the API answers ``409``.
     """
     try:
         store = store_for(ctx, project, storage_location)
