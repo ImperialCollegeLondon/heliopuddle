@@ -17,10 +17,14 @@ def invalid_path(message: str, loc: str = "body") -> HTTPException:
     )
 
 
-def validate_path(path: str, loc: str = "body") -> None:
-    """Raise a ``422`` unless ``path`` is a valid relative store path."""
+def validate_path(path: str, loc: str = "body", *, new: bool = False) -> None:
+    """Raise a ``422`` unless ``path`` is a valid relative store path.
+
+    With ``new`` (a register or reservation) it must also not be another
+    spelling of a name on case-insensitive or normalising storage (API-24).
+    """
     try:
-        models.validate_path(path)
+        (models.validate_new_path if new else models.validate_path)(path)
     except ValueError as e:
         raise invalid_path(str(e), loc) from None
 

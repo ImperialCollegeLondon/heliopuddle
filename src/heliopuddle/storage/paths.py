@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import re
+import unicodedata
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -55,6 +56,33 @@ def path_problem(path: str) -> str | None:
         return f"a path segment is {longest} bytes long; at most {MAX_SEGMENT_BYTES} are allowed"
     if path.endswith(TEMP_SUFFIX):
         return f"path must not end with {TEMP_SUFFIX}: {path!r}"
+    return None
+
+
+_RESERVED = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"{device}{n}" for device in ("COM", "LPT") for n in "0123456789¹²³"}
+)
+"""Windows device names: ``con.txt`` names the console there, not a file."""
+
+
+def alias_problem(path: str) -> str | None:
+    """Why a new ``path`` could be another name for an existing object, or None (API-24).
+
+    On case-insensitive or normalising storage (SMB, Windows, macOS) a name
+    with a trailing dot or space, a Windows device name, or another Unicode
+    normalisation of a name reaches an object of another name. New paths
+    written through the API must therefore be in NFC with no segment ending in
+    a dot or space and no device name (``CON``, ``NUL``, ``COM1``, ...). Objects
+    already in a store keep their names: indexing does not apply this.
+    """
+    if unicodedata.normalize("NFC", path) != path:
+        return f"path must be in Unicode normal form C (NFC): {path!r}"
+    for segment in path.split("/"):
+        if segment.endswith((".", " ")):
+            return f"a path segment must not end with a dot or a space: {segment!r}"
+        if segment.split(".", 1)[0].rstrip(" ").upper() in _RESERVED:
+            return f"a path segment must not be a Windows device name: {segment!r}"
     return None
 
 

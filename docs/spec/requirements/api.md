@@ -301,7 +301,14 @@ C0 or C1 control character or line/paragraph separator (they forge log lines;
 Postgres refuses NUL), at most 1,024 UTF-8 bytes long with no segment over 255
 (`storage/paths.path_problem`, shared by the server and the test fake);
 otherwise `422`, and the index skips such names. A message about length does
-not quote the path. File metadata (register, reserve, `PATCH
+not quote the path. A path new to the store (register, reserve) must also not
+be another spelling of a name on case-insensitive or normalising storage (SMB,
+Windows, macOS): it is in Unicode NFC, no segment ends with a dot or a space,
+and no segment is a Windows device name (`CON`, `PRN`, `AUX`, `NUL`,
+`COM0-9`, `LPT0-9`, with any extension), else `422`; and a path that differs
+from a live file's only in letter case is a `409` conflict naming that file.
+Indexing adopts existing objects whatever their names: on their own store they
+are not aliases. File metadata (register, reserve, `PATCH
 /files/{id}/metadata` after merging) is at most 64 KiB as compact JSON, else
 `422`. Every API and UI request body is at most `HELIOPUDDLE_MAX_REQUEST_SIZE`
 (default `1MiB`), else `413`: a declared `Content-Length` is refused before
@@ -309,4 +316,6 @@ reading, a body without one once it passes the limit. Upload content
 (`PUT /uploads/{token}/content`) is exempt; its reservation caps it (API-23).
 *Verify:* unit tests of each refused character, the length limits, the routes'
 `422`, metadata on register and patch, `413` with and without
-`Content-Length`, upload content over the request limit, and a UI form.
+`Content-Length`, upload content over the request limit, and a UI form;
+each alias spelling refused on register and reserve, the case-only `409`
+(and its release on delete), and the index adopting such names.

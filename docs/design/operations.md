@@ -254,6 +254,22 @@ exists. Unexpected errors return `500`. The `delete_files` flow runs the same ta
 files (deployment `delete_files/delete-files`) and fails for any file not
 `deleted`.
 
+## Path aliases
+
+On case-insensitive or normalising storage (SMB, Windows, macOS) `d.csv`,
+`D.CSV`, `d.csv.`, `d.csv ` and the NFD spelling of a name are one object, so
+a writer could register an alias of someone else's file and then delete or
+overwrite the real one through it. A register or reservation therefore takes
+only NFC paths with no segment ending in a dot or space and no Windows device
+name (`storage/paths.alias_problem`, `models.validate_new_path`, `422`), and
+inside the write transaction refuses a path that differs from a live file's
+only in letter case (`models.refuse_case_alias`, a lookup on the indexed
+`file.path_lower`; `409` with the existing file). The check applies whatever the
+storage location's backend, since rules copy files between storage locations.
+Two concurrent writes of case variants can both pass (the index is not
+unique: stores that are case-sensitive may hold both); indexing adopts
+existing objects as they are named.
+
 ## Verify
 
 `verify_file(copy_id, generation=None)` reads the object with one consistent

@@ -23,6 +23,17 @@ class ConflictError(Exception):
         self.file_id = file_id
 
 
+class PathAliasError(ConflictError):
+    """A live file's path differs from the one written only in letter case (API-24)."""
+
+    def __init__(self, file_id: int, path: str, existing: str) -> None:
+        super().__init__(file_id, path)
+        self.args = (
+            f"{path!r} differs only in letter case from the live file {existing!r}; on "
+            "case-insensitive storage both name one object",
+        )
+
+
 def describe_version(version_number: int | None, version_text: str | None) -> str:
     """A version for messages: ``number 12``, ``text '001.0002'`` or ``no version``."""
     if version_number is not None:

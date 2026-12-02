@@ -45,7 +45,7 @@ def _observe_needed(
     expected_size: int,
     known_mismatch: tuple[int, datetime] | None,
 ) -> Observation | None:
-    """:func:`observe`, without reading content that cannot match (M8).
+    """:func:`observe`, without reading content that cannot match (SVC-02).
 
     An object whose size differs from the registered size, or whose size and
     mtime are those of an earlier mismatch (``known_mismatch``), cannot become
