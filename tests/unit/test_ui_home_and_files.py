@@ -66,7 +66,8 @@ def test_file_list_shows_path_size_states_created_and_creator() -> None:
     assert 'class="st st-unknown"' in rows["2"]
     assert 'title="2026-01-02 03:04:05"' in rows["1"]
     head = section(html, "<thead>", "</thead>")
-    for header in ("Path", "Size", "primary", "Created", "Created by"):
+    assert '<th scope="col" class="col-path">Path<span class="col-resize"' in head
+    for header in ("Size", "primary", "Created", "Created by"):
         assert f">{header}</th>" in head, header
     assert factory.made[0].project == "demo"
     assert files_find(factory) == [find_kwargs()]
