@@ -76,6 +76,8 @@ __all__ = [
     "root_anchor",
     "same_filesystem",
     "verified_md5",
+    "wait_limit",
+    "wait_per_call",
 ]
 
 # hp's rclone:// filesystem. Also declared as an ``fsspec.specs`` entry point;
@@ -105,6 +107,18 @@ def wait_limit(seconds: float | None) -> Iterator[None]:
 
     with rclone_wait_limit(seconds):
         yield
+
+
+def wait_per_call() -> None:
+    """From now on in this request, give each later wait the full limit again.
+
+    Called once a response has started streaming: a 503 is no longer
+    possible, and a long download must be able to re-acquire a busy backend
+    between reads instead of failing on the request's spent deadline.
+    """
+    from heliopuddle.storage.rclone import wait_per_call as rclone_wait_per_call
+
+    rclone_wait_per_call()
 
 
 #: fsspec protocols of object stores (S3 and S3-compatible, GCS, Azure Blob and

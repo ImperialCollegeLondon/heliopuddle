@@ -1,6 +1,6 @@
 """Storage locations: fsspec wrappers used by the client and the services."""
 
-from heliopuddle.storage.backends import wait_limit
+from heliopuddle.storage.backends import wait_limit, wait_per_call
 from heliopuddle.storage.busy import StorageBusyError
 from heliopuddle.storage.hashing import md5_file, md5_stream
 from heliopuddle.storage.location import (
@@ -19,4 +19,5 @@ __all__ = [
     "md5_file",
     "md5_stream",
     "wait_limit",
+    "wait_per_call",
 ]

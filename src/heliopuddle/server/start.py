@@ -69,10 +69,9 @@ from heliopuddle.server.serving import (
     wait_for_shutdown,
 )
 from heliopuddle.settings import Settings
-from heliopuddle.storage import StorageLocation, StorageRootMissingError
+from heliopuddle.storage import StorageLocation, StorageRootMissingError, wait_limit
 from heliopuddle.storage.backends import server_only
 from heliopuddle.storage.credentials import StorageLocationIncomplete, open_location
-from heliopuddle.storage.rclone import wait_limit
 from heliopuddle.storage.redact import redact_text, redact_url
 
 logger = logging.getLogger(__name__)

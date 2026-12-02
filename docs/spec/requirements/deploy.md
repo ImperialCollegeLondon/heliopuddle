@@ -206,9 +206,13 @@ and architecture from `downloads.rclone.org` into
 `<data dir>/bin/rclone-<version>/`, checking its SHA256 against hashes pinned
 in hp (`HELIOPUDDLE_RCLONE_AUTO_DOWNLOAD`, default true, turns this off). A
 failed download marks the rclone storage locations `incomplete`; it never
-stops startup.
+stops startup, and it is not retried for 10 minutes. A configured or `PATH`
+rclone older than 1.76.0 (`rclone version`) is not used: one on `PATH` is
+skipped (falling through to the download), a configured one marks the rclone
+storage locations `incomplete`.
 *Verify:* unit tests against a local HTTP server serving a fake archive
-(good hash, bad hash, disabled, PATH preferred); e2e check of `rclone version`
+(good hash, bad hash, disabled, PATH preferred, an old rclone on PATH or
+configured, a failed download not retried); e2e check of `rclone version`
 in the image.
 
 **DEP-22 (M7)** **Storage documentation.** The user docs have a storage page

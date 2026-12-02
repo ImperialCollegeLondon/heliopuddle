@@ -6,18 +6,28 @@ Order: the configured ``binary`` (``HELIOPUDDLE_RCLONE_BINARY``), then
 ``downloads.rclone.org`` into ``<download dir>/rclone-v<version>/``. The
 archive's SHA256 is checked against values pinned here (from the release's
 PGP-signed ``SHA256SUMS``), so no gpg is needed.
+
+A configured or ``PATH`` binary must report (``rclone version``) at least
+:data:`MIN_RCLONE_VERSION`: a configured one that is older is unavailable, an
+older one on ``PATH`` is skipped. A failed download is not retried for
+:data:`DOWNLOAD_RETRY_AFTER` seconds, so a host without network does not wait
+for it on every call.
 """
 
 from __future__ import annotations
 
 import contextlib
 import hashlib
+import logging
 import os
 import platform
+import re
 import shutil
 import ssl
+import subprocess
 import tempfile
 import threading
+import time
 import zipfile
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -29,6 +39,8 @@ from heliopuddle.storage.rclone.errors import RcloneUnavailable
 
 __all__ = [
     "DEFAULT_BASE_URL",
+    "DOWNLOAD_RETRY_AFTER",
+    "MIN_RCLONE_VERSION",
     "RCLONE_SHA256",
     "RCLONE_VERSION",
     "BinarySettings",
@@ -36,10 +48,23 @@ __all__ = [
     "download_rclone",
     "find_rclone",
     "platform_key",
+    "rclone_version",
 ]
+
+logger = logging.getLogger(__name__)
 
 RCLONE_VERSION = "1.76.0"
 DEFAULT_BASE_URL = "https://downloads.rclone.org"
+
+#: The oldest rclone hp uses: rcd on a Unix socket (``--rc-addr unix://``)
+#: needs 1.61, and ``operations/stat`` rejects the ``crc32c`` hash type that
+#: verification asks for (verify.HASH_PREFERENCE) before 1.76.
+MIN_RCLONE_VERSION = (1, 76, 0)
+
+DOWNLOAD_RETRY_AFTER = 600.0
+"""Seconds a failed download is remembered (and not retried)."""
+
+_VERSION_RE = re.compile(r"\bv(\d+)\.(\d+)\.(\d+)")
 
 #: SHA256 of ``rclone-v<version>-<os>-<arch>.zip`` from the release's SHA256SUMS.
 RCLONE_SHA256: Mapping[str, str] = {
@@ -81,15 +106,58 @@ class BinarySettings:
 _lock = threading.Lock()
 _settings = BinarySettings()
 _found: str | None = None
+_download_failure: tuple[float, str] | None = None
+_versions: dict[tuple[str, int, int], tuple[int, int, int] | None] = {}
 
 
 def configure_binary(**changes: object) -> BinarySettings:
     """Change :class:`BinarySettings` fields (``binary``, ``download_dir``, ...); returns them."""
-    global _settings, _found
+    global _settings, _found, _download_failure
     with _lock:
         _settings = replace(_settings, **changes)  # type: ignore[arg-type]
         _found = None
+        _download_failure = None
         return _settings
+
+
+def rclone_version(executable: str) -> tuple[int, int, int] | None:
+    """The version ``executable version`` reports, or None if it reports none.
+
+    Cached per path, modification time and size, so a replaced binary is asked again.
+    """
+    try:
+        st = os.stat(executable)
+    except OSError:
+        return None
+    key = (os.path.realpath(executable), st.st_mtime_ns, st.st_size)
+    if key not in _versions:
+        try:
+            out = subprocess.run(
+                [executable, "version"],
+                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                timeout=30,
+                check=False,
+            ).stdout.decode(errors="replace")
+        except (OSError, subprocess.SubprocessError):
+            out = ""
+        match = _VERSION_RE.search(out)
+        _versions[key] = (
+            (int(match[1]), int(match[2]), int(match[3])) if match is not None else None
+        )
+    return _versions[key]
+
+
+def _too_old(executable: str) -> str | None:
+    """Why ``executable`` cannot be used (too old or no version), or None if it can."""
+    version = rclone_version(executable)
+    need = ".".join(map(str, MIN_RCLONE_VERSION))
+    if version is None:
+        return f"rclone {executable!r} reports no version (hp needs rclone {need} or newer)"
+    if version < MIN_RCLONE_VERSION:
+        have = ".".join(map(str, version))
+        return f"rclone {executable!r} is version {have}; hp needs rclone {need} or newer"
+    return None
 
 
 def platform_key(system: str | None = None, machine: str | None = None) -> str:
@@ -119,30 +187,53 @@ def find_rclone() -> str:
     """
     global _found
     with _lock:
-        if _found is not None:
-            return _found
-        settings = _settings
-        if settings.binary:
-            if not (os.path.isfile(settings.binary) and os.access(settings.binary, os.X_OK)):
-                raise RcloneUnavailable(f"rclone binary {settings.binary!r} is not an executable")
-            _found = settings.binary
-            return _found
-        on_path = shutil.which("rclone")
-        if on_path:
-            _found = on_path
-            return _found
-        directory = settings.download_dir or _default_download_dir()
-        key = platform_key()
-        installed = directory / f"rclone-v{RCLONE_VERSION}" / _executable_name(key)
-        if not installed.is_file():
-            if not settings.auto_download:
-                raise RcloneUnavailable(
-                    "rclone was not found: set HELIOPUDDLE_RCLONE_BINARY, put rclone on "
-                    "PATH, or allow HELIOPUDDLE_RCLONE_AUTO_DOWNLOAD"
-                )
-            installed = download_rclone(directory, base_url=settings.base_url, key=key)
-        _found = str(installed)
+        if _found is None:
+            _found = _locate(_settings)
         return _found
+
+
+def _locate(settings: BinarySettings) -> str:
+    if settings.binary:
+        if not (os.path.isfile(settings.binary) and os.access(settings.binary, os.X_OK)):
+            raise RcloneUnavailable(f"rclone binary {settings.binary!r} is not an executable")
+        if (problem := _too_old(settings.binary)) is not None:
+            raise RcloneUnavailable(problem)
+        return settings.binary
+    skipped = ""
+    on_path = shutil.which("rclone")
+    if on_path:
+        problem = _too_old(on_path)
+        if problem is None:
+            return on_path
+        logger.warning("Not using the rclone on PATH: %s", problem)
+        skipped = f" ({problem})"
+    directory = settings.download_dir or _default_download_dir()
+    key = platform_key()
+    installed = directory / f"rclone-v{RCLONE_VERSION}" / _executable_name(key)
+    if installed.is_file():
+        return str(installed)
+    if not settings.auto_download:
+        raise RcloneUnavailable(
+            "rclone was not found: set HELIOPUDDLE_RCLONE_BINARY, put rclone "
+            f"{'.'.join(map(str, MIN_RCLONE_VERSION))} or newer on PATH, or allow "
+            f"HELIOPUDDLE_RCLONE_AUTO_DOWNLOAD{skipped}"
+        )
+    return str(_download_once(directory, settings.base_url, key))
+
+
+def _download_once(directory: Path, base_url: str, key: str) -> Path:
+    """:func:`download_rclone`, unless one failed within :data:`DOWNLOAD_RETRY_AFTER`."""
+    global _download_failure
+    if _download_failure is not None:
+        failed_at, message = _download_failure
+        if time.monotonic() - failed_at < DOWNLOAD_RETRY_AFTER:
+            raise RcloneUnavailable(message)
+    try:
+        return download_rclone(directory, base_url=base_url, key=key)
+    except RcloneUnavailable as e:
+        retry = f"{DOWNLOAD_RETRY_AFTER / 60:g} minutes"
+        _download_failure = (time.monotonic(), f"{e} (not retried for {retry})")
+        raise
 
 
 def _fetch(url: str, target: Path) -> str:

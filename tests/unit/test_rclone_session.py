@@ -74,12 +74,12 @@ def test_exactly_one_config_source(options: dict[str, str]) -> None:
 @pytest.mark.req("STO-20")
 def test_session_is_shared_and_closes_when_idle(make_remote: RemoteFactory) -> None:
     source = _file(make_remote())
-    with manager.use([source]) as first:
-        with manager.use([source]) as nested:
+    with manager.use(source) as first:
+        with manager.use(source) as nested:
             assert nested is first
             assert first.refs == 2
         process = first.rcd.process  # type: ignore[union-attr]
-    with manager.use([source]) as again:  # within the idle time: still the same rcd
+    with manager.use(source) as again:  # within the idle time: still the same rcd
         assert again is first
     assert first.done.wait(5)
     assert process.poll() is not None
@@ -87,16 +87,27 @@ def test_session_is_shared_and_closes_when_idle(make_remote: RemoteFactory) -> N
     assert manager.sessions == ()
 
 
-def _open(sources: list[ConfigSource], **wait: float | None) -> None:
-    with manager.use(sources, **wait):
+def _open(source: ConfigSource, **wait: float | None) -> None:
+    with manager.use(source, **wait):
         pass
 
 
 @pytest.mark.req("STO-20")
-def test_nested_use_needing_another_config_fails_fast(make_remote: RemoteFactory) -> None:
+def test_a_nested_use_of_another_config_opens_its_own_session(make_remote: RemoteFactory) -> None:
     a, b = _file(make_remote("a")), _file(make_remote("b"))
-    with manager.use([a]), pytest.raises(RcloneConfigError, match="all of them first"):
-        _open([b], wait=1)
+    with manager.use(a) as first, manager.use(b) as second:
+        assert first is not second
+        assert (first.remotes, second.remotes) == ({"a"}, {"b"})
+
+
+@pytest.mark.req("STO-05", "STO-20")
+def test_a_filesystem_reaches_only_its_own_configs_remotes(make_remote: RemoteFactory) -> None:
+    from heliopuddle.storage.rclone.fs import RcloneFileSystem
+
+    a, b = make_remote("a"), make_remote("b")
+    fs_a = RcloneFileSystem(config_file=str(a), skip_instance_cache=True)
+    with manager.use(_file(b)), pytest.raises(RcloneConfigError, match="'b' is not defined"):
+        fs_a.ls("b")
 
 
 @pytest.mark.req("STO-20")
@@ -105,39 +116,16 @@ def test_busy_lock_times_out(make_remote: RemoteFactory) -> None:
     with manager.lock_factory([source.lock_name], None):  # held "elsewhere"
         started = time.monotonic()
         with wait_limit(0.2), pytest.raises(RcloneBusyError, match="in use elsewhere"):
-            _open([source])
+            _open(source)
         assert time.monotonic() - started < 5
     assert isinstance(RcloneBusyError("x"), TimeoutError)
-    with manager.use([source]) as session:
+    with manager.use(source) as session:
         assert session.remotes == {"remote"}
 
 
 @pytest.mark.req("STO-20")
-def test_waiting_for_another_session_times_out(make_remote: RemoteFactory) -> None:
-    a, b = _file(make_remote("a")), _file(make_remote("b"))
-    holding = threading.Event()
-    done = threading.Event()
-
-    def hold() -> None:
-        with manager.use([a]):
-            holding.set()
-            done.wait(10)
-
-    thread = threading.Thread(target=hold)
-    thread.start()
-    assert holding.wait(10)
-    try:
-        with pytest.raises(RcloneBusyError, match="busy"):
-            _open([a, b], wait=0.1)
-    finally:
-        done.set()
-        thread.join(10)
-    _open([a, b], wait=10)
-
-
-@pytest.mark.req("STO-20")
 def test_lock_factory_gets_lock_names_and_runs_in_one_thread(make_remote: RemoteFactory) -> None:
-    a, b = _file(make_remote("a")), _file(make_remote("b"))
+    a = _file(make_remote("a"))
     calls: list[tuple[list[str], float | None, int, int]] = []
 
     @contextmanager
@@ -149,11 +137,11 @@ def test_lock_factory_gets_lock_names_and_runs_in_one_thread(make_remote: Remote
             calls.append((names, timeout, entered, threading.get_ident()))
 
     set_session_hooks(lock_factory=recording)
-    with manager.use([a, b], wait=7):
+    with manager.use(a, wait=7):
         pass
     manager.close(5)
     [(names, timeout, entered, left)] = calls
-    assert names == sorted([a.lock_name, b.lock_name])
+    assert names == [a.lock_name]
     assert timeout is not None and 0 < timeout <= 7
     assert entered == left != threading.get_ident()
 
@@ -170,7 +158,7 @@ def test_default_local_lock_serialises_one_config(make_remote: RemoteFactory) ->
 def test_changed_config_is_written_back_even_after_a_failure(make_remote: RemoteFactory) -> None:
     config = make_remote(refresh="true")
     os.chmod(config, 0o640)
-    with pytest.raises(RuntimeError, match="the caller failed"), manager.use([_file(config)]):
+    with pytest.raises(RuntimeError, match="the caller failed"), manager.use(_file(config)):
         raise RuntimeError("the caller failed")
     manager.close(5)
     assert "token = refreshed" in config.read_text()
@@ -181,7 +169,7 @@ def test_changed_config_is_written_back_even_after_a_failure(make_remote: Remote
 def test_unchanged_config_is_not_rewritten(make_remote: RemoteFactory) -> None:
     config = make_remote()
     config.write_text("# keep this comment\n" + config.read_text())
-    with manager.use([_file(config)]):
+    with manager.use(_file(config)):
         pass
     manager.close(5)
     assert config.read_text().startswith("# keep this comment")
@@ -192,7 +180,7 @@ def test_config_block_through_the_block_store(make_remote: RemoteFactory) -> Non
     text = make_remote("boxy", refresh="true").read_text()
     blocks = MemoryBlocks(**{"box-prod": text})
     set_session_hooks(block_store=blocks)
-    with manager.use([ConfigSource("block", "box-prod")]) as session:
+    with manager.use(ConfigSource("block", "box-prod")) as session:
         assert session.remotes == {"boxy"}
     manager.close(5)
     [(name, saved)] = blocks.saved
@@ -202,17 +190,10 @@ def test_config_block_through_the_block_store(make_remote: RemoteFactory) -> Non
 @pytest.mark.req("STO-20")
 def test_missing_block_and_missing_store(make_remote: RemoteFactory) -> None:
     with pytest.raises(RcloneUnavailable, match="no config block store"):
-        _open([ConfigSource("block", "nope")])
+        _open(ConfigSource("block", "nope"))
     set_session_hooks(block_store=MemoryBlocks())
     with pytest.raises(RcloneUnavailable, match="'nope' does not exist"):
-        _open([ConfigSource("block", "nope")])
-
-
-@pytest.mark.req("STO-20")
-def test_duplicate_remote_names_are_a_config_error(make_remote: RemoteFactory) -> None:
-    a, b = _file(make_remote("same")), _file(make_remote("same"))
-    with pytest.raises(RcloneConfigError, match="'same' is defined by both"):
-        _open([a, b])
+        _open(ConfigSource("block", "nope"))
 
 
 @pytest.mark.req("DEP-21")
@@ -220,12 +201,12 @@ def test_missing_binary_is_unavailable(make_remote: RemoteFactory, short_tmp: Pa
     config = make_remote()
     configure(binary=str(short_tmp / "no-rclone"))
     with pytest.raises(RcloneUnavailable, match="not an executable"):
-        _open([_file(config)])
+        _open(_file(config))
 
 
 @pytest.mark.req("STO-22")
 def test_private_files_and_command_line(make_remote: RemoteFactory) -> None:
-    with manager.use([_file(make_remote())]) as session:
+    with manager.use(_file(make_remote())) as session:
         directory = session.directory
         assert directory is not None
         assert stat.S_IMODE(directory.stat().st_mode) == 0o700
@@ -248,7 +229,7 @@ def test_inherited_rclone_settings_cannot_loosen_auth(
 ) -> None:
     monkeypatch.setenv("RCLONE_RC_NO_AUTH", "true")
     monkeypatch.setenv("RCLONE_RC_USER", "")
-    with manager.use([_file(make_remote())]) as session:
+    with manager.use(_file(make_remote())) as session:
         assert session.client.call("core/version")["version"]
 
 
@@ -258,7 +239,7 @@ def test_credentials_never_in_repr_or_logs(
 ) -> None:
     config = make_remote(refresh="true", secret_key="s3cr3t-value")
     caplog.set_level(logging.DEBUG, logger="heliopuddle")
-    with manager.use([_file(config)]) as session:
+    with manager.use(_file(config)) as session:
         env = session.rcd.process  # type: ignore[union-attr]
         password = _rc_password(env.pid)
         texts = [repr(session), repr(session.client), repr(session.rcd), str(vars(session.rcd))]
@@ -284,7 +265,7 @@ def _rc_password(pid: int) -> str:
 
 @pytest.mark.req("STO-22")
 def test_kill_all_kills_rcd(make_remote: RemoteFactory) -> None:
-    with manager.use([_file(make_remote())]) as session:
+    with manager.use(_file(make_remote())) as session:
         process = session.rcd.process  # type: ignore[union-attr]
         kill_all()
         assert process.wait(5) is not None
@@ -327,7 +308,7 @@ def test_failed_write_back_is_reported_not_raised(
 ) -> None:
     blocks = FailingBlocks(cfg=make_remote(refresh="true").read_text())
     set_session_hooks(block_store=blocks)
-    with manager.use([ConfigSource("block", "cfg")]) as session:
+    with manager.use(ConfigSource("block", "cfg")) as session:
         pass
     manager.close(5)
     assert session.writeback_errors == ["saving rclone config block 'cfg' failed: ConnectionError"]
@@ -341,14 +322,14 @@ def test_invalid_or_missing_config_never_quotes_contents(
     bad = short_tmp / "bad.conf"
     bad.write_text("token = s3cr3t-outside-any-section\n")
     with pytest.raises(RcloneConfigError, match="not a valid config") as info:
-        _open([_file(bad)])
+        _open(_file(bad))
     assert "s3cr3t" not in str(info.value)
     twice = short_tmp / "twice.conf"
     twice.write_text("[a]\ntype = alias\n[a]\ntype = alias\n")
     with pytest.raises(RcloneConfigError, match="defines remote 'a' twice"):
-        _open([_file(twice)])
+        _open(_file(twice))
     with pytest.raises(RcloneUnavailable, match="does not exist"):
-        _open([_file(short_tmp / "missing.conf")])
+        _open(_file(short_tmp / "missing.conf"))
 
 
 @pytest.mark.req("STO-20")

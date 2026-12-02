@@ -145,7 +145,7 @@ def test_pinned_release_runs(rclone_binary: str) -> None:
 @pytest.mark.req("STO-22")
 def test_rcd_rejects_requests_without_credentials(dav_config: Path) -> None:
     source = source_from_options({"config_file": str(dav_config)})
-    with manager.use([source]) as session:
+    with manager.use(source) as session:
         assert session.directory is not None
         sock = str(session.directory / "rc.sock")
         with httpx.Client(transport=httpx.HTTPTransport(uds=sock), base_url="http://rclone") as c:
