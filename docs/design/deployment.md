@@ -20,9 +20,23 @@ Any project file in the config dir replaces it.
 |---|---|
 | Config dir (`HELIOPUDDLE_CONFIG_DIR`) | `./config`; if empty, the generated `<data dir>/default_config.yaml` |
 | Data dir (`HELIOPUDDLE_DATA_DIR`) | `./.heliopuddle` (`/var/lib/heliopuddle` in Docker); created with mode `0700` when hp creates it (also `prefect/` inside it), so other local users cannot read the databases or keys; an existing directory keeps its permissions (`private_dir.ensure_private_dir`) |
+| Allowed local roots (`HELIOPUDDLE_ALLOWED_LOCAL_ROOTS`) | none besides the default project's storage dirs (`/data` in Docker); see below |
 | Database (`HELIOPUDDLE_DATABASE_URL`) | SQLite in the data dir |
 | Prefect (`PREFECT_API_URL`) | embedded server started by hp |
 | Host / port | `127.0.0.1:8080` (`0.0.0.0` in Docker); UI on the same port |
+
+**Local storage roots are opt-in (STO-24).** A storage location serves every
+file below its root to readers over the web, so hp refuses to start with a
+local root (`file://...` or a bare path) unless it is, or is inside, a
+directory in `HELIOPUDDLE_ALLOWED_LOCAL_ROOTS` (comma-separated absolute
+paths). The default project's `primary-storage` and `archive-storage` under
+the data dir need no entry, so the zero-config start still works, and the
+Docker image allows its data volume, `/data`. Paths are compared after
+resolving symbolic links. The check is the same problem-check hook as the
+data-directory protection (`server/services/protected_roots.py`, installed by
+`prepare_database` and `get_context`), so a root from a Prefect block is
+checked when it resolves and makes the storage location incomplete instead.
+Every process that opens storage (server, API, flows) needs the same setting.
 | User header | `X-Forwarded-User` |
 | Storage location `create_root` | `auto` (local roots created; buckets/containers not) |
 | Index | `batch_size` 1, `settle_time` 60s, no schedules |
@@ -112,8 +126,8 @@ connection details can include reusable credentials). With a local store that
 URL is the **container's** path
 (`file:///data`), so a client on the host can only write it if the same
 directory is mounted at the same absolute path on both sides, e.g.
-`-v /srv/hp-data:/srv/hp-data` with the project URL `file:///srv/hp-data`
-(this is what the e2e tests do), or if the client runs in a container that
+`-v /srv/hp-data:/srv/hp-data` with the project URL `file:///srv/hp-data` and
+`HELIOPUDDLE_ALLOWED_LOCAL_ROOTS=/srv/hp-data` (this is what the e2e tests do), or if the client runs in a container that
 mounts the same volume at `/data`. A cloud storage location (S3, Azure, GCS)
 has no such issue.
 Clients without the credential role use API-based transfers instead and need
@@ -143,7 +157,7 @@ ghcr.io only (see the tags below). A fork publishes to its own
 | Path | Holds | Mount |
 |---|---|---|
 | `/var/lib/heliopuddle` | SQLite database, embedded Prefect database, auth signing key, staging | a named volume (keep it) |
-| `/data` | files of the default storage location (`file:///data`) | the suggested place for local data: a volume, or a host directory writable by uid 10001 |
+| `/data` | files of the default storage location (`file:///data`); the image sets `HELIOPUDDLE_ALLOWED_LOCAL_ROOTS=/data` | the suggested place for local data: a volume, or a host directory writable by uid 10001. A local root anywhere else needs its own entry in `HELIOPUDDLE_ALLOWED_LOCAL_ROOTS` |
 | `/config` | project YAML (an example project ships here) | your own directory of project files, read-only is fine |
 
 ```bash
@@ -546,8 +560,10 @@ images (for example a registry mirror).
 `tests/e2e` builds the image (or uses `HP_E2E_IMAGE`) and runs one container
 with temp host dirs at `/data` and `/config` and a fresh volume at
 `/var/lib/heliopuddle`. The store dir is also mounted at its own host path,
-and the test project's URL is `file://<that path>`, so the client on the host
-writes to the same directory the server verifies. The suite is skipped when
+and the test project's URL is `file://<that path>` (listed in
+`HELIOPUDDLE_ALLOWED_LOCAL_ROOTS`), so the client on the host
+writes to the same directory the server verifies. Integration and unit tests
+allow every local root (`/`) unless a test of STO-24 says otherwise. The suite is skipped when
 Docker is not available. `HP_CHROMIUM` points Playwright at a local Chromium;
 `HP_E2E_BUILD_ARGS` adds `docker build` arguments. The screenshot goes to
 `.reports/screenshots/` and the container log to `.reports/e2e-container.log`.

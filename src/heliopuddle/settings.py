@@ -59,6 +59,12 @@ class Settings(BaseSettings):
 
     config_dir: Path = Path("./config")
     data_dir: Path = Path("./.heliopuddle")
+    allowed_local_roots: str = Field(
+        default="",
+        description="Local directories, comma-separated absolute paths, that local storage "
+        "roots may be in or equal to; any other local root stops startup. The default "
+        "project's own storage under data_dir needs no entry (STO-24)",
+    )
     database_url: str | None = Field(
         default=None, description="SQLAlchemy URL; defaults to SQLite under data_dir"
     )
@@ -241,6 +247,17 @@ class Settings(BaseSettings):
             )
         return " ".join(s for s in sources if s)
 
+    @field_validator("allowed_local_roots")
+    @classmethod
+    def _absolute_roots(cls, value: str) -> str:
+        paths = [p.strip() for p in value.split(",") if p.strip()]
+        relative = [p for p in paths if not Path(p).is_absolute()]
+        if relative:
+            raise ValueError(
+                f"must be absolute paths separated by commas; not absolute: {', '.join(relative)}"
+            )
+        return ",".join(paths)
+
     @field_validator("auth_token_ttl", "login_window")
     @classmethod
     def _ttl_positive(cls, value: timedelta) -> timedelta:
@@ -271,6 +288,11 @@ class Settings(BaseSettings):
         if self.ui_host is None:
             self.ui_host = self.host
         return self
+
+    @property
+    def local_roots_allowed(self) -> tuple[Path, ...]:
+        """The directories of ``allowed_local_roots`` (STO-24)."""
+        return tuple(Path(p) for p in self.allowed_local_roots.split(",") if p)
 
     @property
     def ui_shares_api_port(self) -> bool:

@@ -16,11 +16,12 @@ import contextlib
 import hashlib
 import os
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
+from heliopuddle.storage.hosts import is_this_machine
 from heliopuddle.storage.rclone.errors import RcloneConfigError, RcloneUnavailable
 
 __all__ = [
@@ -32,6 +33,7 @@ __all__ = [
     "changed_keys",
     "load_config",
     "parse_sections",
+    "refused_remotes",
     "render_sections",
     "save_config",
     "source_from_options",
@@ -172,6 +174,77 @@ def parse_sections(text: str, where: str = "config") -> Sections:
             f"rclone {where} is not a valid config ({type(e).__name__})"
         ) from None
     return {name: dict(parser[name]) for name in parser.sections()}
+
+
+def _own_reason(values: Mapping[str, str]) -> str | None:
+    """Why one remote's own settings are refused (STO-25), or None."""
+    if values.get("type", "").strip().lower() != "sftp":
+        return None
+    if values.get("ssh", "").strip():
+        return "sets ssh, an external SSH command, which heliopuddle does not run"
+    host = values.get("host", "").strip()
+    if host and is_this_machine(host):
+        return f"connects to this machine ({host}) over SFTP"
+    return None
+
+
+def _wrapped(values: Mapping[str, str]) -> Iterator[tuple[str | None, dict[str, str]]]:
+    """The remotes a wrapper (alias, crypt, union, ...) uses: ``(name, overrides)``.
+
+    An inline remote (``:sftp,host=x:path``) has no name; its settings are the
+    overrides, with its type.
+    """
+    specs = [values.get("remote", "").strip(), *values.get("upstreams", "").split()]
+    for spec in specs:
+        spec = spec.strip("'\"")
+        head = spec.split(":", 1)[0]
+        if "=" in head and not spec.startswith(":"):
+            spec = spec.split("=", 1)[1]  # combine: dir=remote:path
+        if ":" not in spec:
+            continue
+        inline = spec.startswith(":")
+        name, *params = spec[1 if inline else 0 :].split(":", 1)[0].split(",")
+        overrides = dict(p.split("=", 1) for p in params if "=" in p)
+        overrides = {k.strip(): v.strip().strip("'\"") for k, v in overrides.items()}
+        if inline:
+            yield None, {"type": name, **overrides}
+        else:
+            yield name, overrides
+
+
+def refused_remotes(sections: Sections) -> dict[str, str]:
+    """Remotes heliopuddle refuses to use, with the reason (STO-25).
+
+    An SFTP remote whose host is this machine, or that runs an external
+    ``ssh`` command, and any remote that wraps one, directly or inline.
+    """
+    refused: dict[str, str] = {}
+
+    def reason(name: str) -> str | None:
+        own = _own_reason(sections[name])
+        if own:
+            return own
+        for target, overrides in _wrapped(sections[name]):
+            if target is None:
+                inline = _own_reason(overrides)
+                if inline:
+                    return f"uses an inline remote that {inline}"
+            elif target in refused:
+                return f"uses remote {target!r}, which is refused: {refused[target]}"
+            elif target in sections:
+                merged = _own_reason({**sections[target], **overrides})
+                if merged:
+                    return f"uses remote {target!r} with settings that {merged}"
+        return None
+
+    changed = True
+    while changed:
+        changed = False
+        for name in sections:
+            if name not in refused and (why := reason(name)):
+                refused[name] = f"rclone remote {name!r} {why}"
+                changed = True
+    return refused
 
 
 def render_sections(sections: Sections) -> str:

@@ -99,6 +99,7 @@ ENV PATH="/opt/venv/bin:${PATH}" \
     HOME=/var/lib/heliopuddle \
     HELIOPUDDLE_CONFIG_DIR=/config \
     HELIOPUDDLE_DATA_DIR=/var/lib/heliopuddle \
+    HELIOPUDDLE_ALLOWED_LOCAL_ROOTS=/data \
     PREFECT_UI_STATIC_DIRECTORY=/var/lib/heliopuddle/prefect/ui \
     PREFECT_SERVER_API_HOST=0.0.0.0
 

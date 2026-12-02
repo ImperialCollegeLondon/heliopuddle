@@ -62,6 +62,14 @@ storage_locations:
     accept_external_changes: true
 ```
 
+heliopuddle serves only the local directories you allow, so allow that one
+before starting (comma-separated for several; see
+[Storage locations](storage.md#local-directories)):
+
+```bash
+export HELIOPUDDLE_ALLOWED_LOCAL_ROOTS=/data
+```
+
 `${VAR}` and `${VAR:-default}` are expanded from the environment. Configuration
 is read-only through the API: edit the file and restart. See
 [Configuration](configuration.md) for every option, including versions and rules.

@@ -30,6 +30,17 @@ def _header_auth_mode(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _allow_local_roots(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Allow every local storage root unless a test asks otherwise (STO-24).
+
+    The product default allows none. Tests of the allow-list pass
+    ``allowed_local_roots`` to ``Settings`` explicitly (init values beat the
+    environment).
+    """
+    monkeypatch.setenv("HELIOPUDDLE_ALLOWED_LOCAL_ROOTS", "/")
+
+
+@pytest.fixture(autouse=True)
 def _default_user_header(monkeypatch: pytest.MonkeyPatch) -> None:
     """Give API test clients a user header unless a test passes ``headers=`` itself.
 

@@ -49,7 +49,13 @@ from pathlib import Path
 from typing import Any
 
 from heliopuddle.storage.rclone import binary
-from heliopuddle.storage.rclone.config import BlockStore, ConfigSource, load_config, parse_sections
+from heliopuddle.storage.rclone.config import (
+    BlockStore,
+    ConfigSource,
+    load_config,
+    parse_sections,
+    refused_remotes,
+)
 from heliopuddle.storage.rclone.errors import RcloneBusyError, RcloneConfigError
 from heliopuddle.storage.rclone.process import Rcd, start_rcd
 from heliopuddle.storage.rclone.waits import (
@@ -130,6 +136,7 @@ class Session:
     def __init__(self, source: ConfigSource, owner: SessionManager) -> None:
         self.source = source
         self.remotes: frozenset[str] = frozenset()
+        self.refused: dict[str, str] = {}
         self.directory: Path | None = None
         self.rcd: Rcd | None = None
         self.error: BaseException | None = None
@@ -216,6 +223,7 @@ class Session:
         text = load_config(self.source, store)
         sections = parse_sections(text, self.source.describe())
         self.remotes = frozenset(sections)
+        self.refused = refused_remotes(sections)  # STO-25, from the config just read
         self.directory = Path(tempfile.mkdtemp(prefix="hp-rclone-", dir=self._owner.tmp_dir))
         os.chmod(self.directory, 0o700)
         config = self.directory / "rclone.conf"

@@ -16,6 +16,7 @@ The tables below are generated from the settings models by
 |---|---|---|
 | `HELIOPUDDLE_CONFIG_DIR` | `config` | Directory of project YAML files. Docker image: `/config`. |
 | `HELIOPUDDLE_DATA_DIR` | `.heliopuddle` | State directory (SQLite database, signing key, staging). Docker image: `/var/lib/heliopuddle`. |
+| `HELIOPUDDLE_ALLOWED_LOCAL_ROOTS` |  | Local directories, comma-separated absolute paths, that local storage roots may be in or equal to; any other local root stops startup. The default project's own storage under data_dir needs no entry |
 | `HELIOPUDDLE_DATABASE_URL` |  | SQLAlchemy URL; defaults to SQLite under data_dir |
 | `HELIOPUDDLE_HOST` | `127.0.0.1` | Interface the server binds (`--host` overrides). |
 | `HELIOPUDDLE_PORT` | `8080` | Port the server binds (`--port` overrides). |

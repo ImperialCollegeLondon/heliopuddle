@@ -56,6 +56,7 @@ from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 import fsspec
 from fsspec.core import split_protocol
@@ -84,6 +85,7 @@ __all__ = [
     "path_has_symlink",
     "root_anchor",
     "same_filesystem",
+    "ssh_host",
     "verified_md5",
     "wait_limit",
     "wait_per_call",
@@ -294,6 +296,16 @@ def local_root(url: str, options: Mapping[str, Any]) -> Path | None:
     if (protocol or DEFAULT_PROTOCOL) not in {"file", "local"}:
         return None
     return Path(LocalFileSystem._strip_protocol(url)).resolve()  # pyright: ignore[reportPrivateUsage]
+
+
+def ssh_host(url: str, options: Mapping[str, Any]) -> str | None:
+    """The host an SFTP (``sftp://``, ``ssh://``) root connects to; None for other backends.
+
+    ``storage_options["host"]`` wins over the URL's host, as in fsspec.
+    """
+    if split_protocol(url)[0] not in {"sftp", "ssh"}:
+        return None
+    return str(options.get("host") or urlsplit(url).hostname or "")
 
 
 def is_link(fs: fsspec.AbstractFileSystem, info: Mapping[str, Any]) -> bool:

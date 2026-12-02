@@ -6,7 +6,8 @@ project: reference                       # project name (letters, digits, _ . -)
 
 storage_locations:
   - name: landing                        # name used by rules and the API
-    url: file://${HP_LANDING_ROOT:-/data/landing}  # fsspec URL of the root
+    url: file://${HP_LANDING_ROOT:-/data/landing}  # fsspec URL of the root; a local one
+                                         # must be in HELIOPUDDLE_ALLOWED_LOCAL_ROOTS
     storage_options: {}                  # passed straight to fsspec
     accept_external_changes: true        # tolerate files changed outside hp
     create_root: auto                    # true | false | auto (not on object stores)

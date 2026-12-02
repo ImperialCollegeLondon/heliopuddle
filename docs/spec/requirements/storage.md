@@ -49,7 +49,8 @@ is, or contains, the server's data directory or config directory is refused
 (amended M7): it would serve the signing key, the databases or the project
 files. A literal one stops startup; one resolved from Prefect blocks makes
 the storage location incomplete. A root inside the data directory (the
-default project's) is allowed.
+default project's) is allowed. Which other local roots are allowed at all is
+STO-24.
 *Verify:* unit tests on local/memory (auto creates, false errors, recreated on
 write) and a fake object store (auto does not create); CLI start fails fast;
 Azurite: `auto` does not create a container, `true` does.
@@ -261,6 +262,48 @@ locations' other options.
 memory storage; the overlap refusal at load and at transfer; a rule copying `upload_mirror/**` into a prefixed local and a
 prefixed rclone (stand-in) storage location; index adoption; the 422; the
 config-sync reset; integration test with the real rclone binary over WebDAV.
+
+**STO-24 (M7)** **Local roots are opt-in.** A local storage root (`file://`
+or a bare path) is served only if it is, or is inside, a directory listed in
+`HELIOPUDDLE_ALLOWED_LOCAL_ROOTS` (comma-separated absolute paths, default
+empty) or one of the default project's storage directories
+(`<data dir>/primary-storage`, `<data dir>/archive-storage`). Symbolic links
+are resolved first, so a link inside an allowed directory that points out of
+it is refused, and a link to an allowed directory is allowed. Any other local
+root makes the storage location incomplete: a literal one stops startup
+(exit code 2) with a message naming the root and the setting; one resolved
+from Prefect blocks reports the problem until it is fixed. Starting
+heliopuddle with a project file therefore never exposes a local directory
+nobody opted in to. An allowed directory never overrides STO-08: a root that
+is, or contains, the data or config directory is still refused. The Docker
+image sets `HELIOPUDDLE_ALLOWED_LOCAL_ROOTS=/data`, its data volume. Remote
+roots (object stores, SMB, SFTP, rclone remotes) are not affected.
+*Verify:* unit tests: refused by default (URL and bare path), allowed
+directory and below, several comma-separated entries, a sibling with the same
+prefix refused, symbolic links both ways, the default project with no
+setting, STO-08 still applies, remote roots unaffected, absolute paths only;
+the e2e and integration servers set the variable.
+
+**STO-25 (M7)** **SSH storage never reaches this machine.** An SFTP storage
+location (`sftp://` or `ssh://`; the host from `storage_options.host` when set,
+else the URL) whose host is this machine is incomplete, as in STO-24: a
+literal one stops startup, one resolved from Prefect blocks reports the
+problem. This machine is `localhost` and `*.localhost`, `localhost.localdomain`,
+`ip6-localhost`, the loopback and unspecified addresses (`127.0.0.0/8`,
+`0.0.0.0/8`, `::1`, `::`, IPv4-mapped forms) in any spelling a resolver accepts
+(`127.1`, `2130706433`, `0x7f000001`, `[::1]`), this machine's host name and
+its addresses, and any name that resolves to one of them (resolved once per
+process). An rclone remote is refused the same way when its config is read,
+by the problem check and again when a session starts: an `sftp` remote whose
+`host` is this machine, one that sets `ssh` (an external SSH command, which
+could run anything), and any remote that wraps a refused one (`remote` or
+`upstreams`, including inline `:sftp,host=...:` remotes and connection-string
+overrides). Otherwise SSH would serve the server's own files, bypassing the
+local-root allow-list.
+*Verify:* unit tests: every loopback spelling, this machine's name, other
+hosts and backends unaffected, `storage_options.host` winning, a literal
+root stopping startup, rclone direct, `ssh`, alias, inline, union and combine
+remotes refused by the problem check and by the session.
 
 **STO-22 (M7)** **rcd is private.** rcd listens on a Unix socket in a 0700
 temp directory (loopback TCP only where Unix sockets are unavailable), always

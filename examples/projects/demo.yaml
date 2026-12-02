@@ -1,4 +1,6 @@
-# A minimal project: one local storage location.
+# A minimal project: one local storage location. heliopuddle serves it only if
+# HELIOPUDDLE_ALLOWED_LOCAL_ROOTS lists it or a directory above it (the Docker
+# image allows /data).
 project: demo
 storage_locations:
   - name: primary

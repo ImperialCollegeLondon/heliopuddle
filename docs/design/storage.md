@@ -351,6 +351,13 @@ configured remote's tokens, so:
 - only remotes defined in the storage location's own config can be addressed (the remote
   name is checked; rclone's on-the-fly `:backend:` and local paths are not),
   and a path with an empty, `.` or `..` segment is a `ValueError`;
+- remotes that would reach this machine over SSH are refused (STO-25,
+  `config.refused_remotes`): an `sftp` remote whose `host` is this machine,
+  one with `ssh` set (rclone would run that command), and any remote whose
+  `remote` or `upstreams` uses a refused one, an inline `:sftp,...:` remote or
+  connection-string overrides that do. The problem check reports it (the
+  storage location is incomplete) and the session refuses it again from the
+  config it has just read, so a block changed after the check is caught;
 - hp calls only `operations/{list,stat,about,hashsum,copyfile,movefile,deletefile,mkdir,rmdir,purge}`,
   `config/listremotes`, `core/version`, `core/quit` and `--rc-serve` GETs;
 - rcd runs in its own process group, is stopped (SIGTERM; `core/quit` where
@@ -718,6 +725,22 @@ would create a missing bucket). A missing root raises `StorageRootMissingError`
 yields nothing.
 
 The only backend-specific input is `backends.is_object_store`.
+
+A local root must also be allowed (STO-24): it is, or is inside, a directory in
+`HELIOPUDDLE_ALLOWED_LOCAL_ROOTS` or one of the default project's storage
+directories, and it is not, and does not contain, the data or config directory
+(STO-08). `backends.local_root` says whether a URL is local; the checks are in
+`server/services/protected_roots.py`. See
+[deployment.md](deployment.md#zero-config-start-and-defaults).
+
+An SFTP root must not connect back to this machine (STO-25): that would serve
+the server's files with whatever its SSH account can read, around the
+allow-list. `backends.ssh_host` gives the host (`storage_options.host` wins, as
+in fsspec) and `storage/hosts.is_this_machine` decides: the `localhost` names,
+loopback and unspecified addresses in every spelling `inet_aton`/`inet_pton`
+accept, this machine's host name and addresses, and names resolving to them
+(resolved once per process, so a DNS change later is not seen until restart).
+The same problem-check hook reports it.
 
 ## Hashing
 

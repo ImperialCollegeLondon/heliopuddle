@@ -31,6 +31,40 @@ indexing files that are already there, or both.
 `heliopuddle[all]` installs every backend, as the Docker image does. Any other
 fsspec backend works once its package is installed.
 
+## Local directories
+
+heliopuddle serves every file below a storage location's root to the users
+who may read the project, so local directories are opt-in: list the ones it
+may use in `HELIOPUDDLE_ALLOWED_LOCAL_ROOTS`, as absolute paths separated by
+commas. A local root (`file://...` or a plain path) must be one of them or
+inside one; otherwise heliopuddle does not start and names the root.
+
+```bash
+export HELIOPUDDLE_ALLOWED_LOCAL_ROOTS=/data,/mnt/archive
+```
+
+- Symbolic links are followed first: a root that links out of an allowed
+  directory is refused.
+- The default project's storage (`primary-storage` and `archive-storage` in
+  the data directory) needs no entry, and the Docker image already allows
+  `/data`. Mount local data there, or add the path you mount it at.
+- A root may never be, or contain, heliopuddle's data or config directory,
+  even inside an allowed directory.
+- A root that comes from a Prefect block is checked when the block is read:
+  a disallowed one makes the storage location unusable until it is fixed.
+- Other backends (SMB, SFTP, object stores, rclone) are not affected, except
+  that SSH may not point back at the server (below).
+
+### SSH to this machine is refused
+
+An SFTP storage location, or an rclone `sftp` remote, whose host is the
+server itself (`localhost`, `127.0.0.1` or any other loopback address, the
+server's own name or address) is refused, because it would serve the server's
+files without the allow-list above. Use a local root listed in
+`HELIOPUDDLE_ALLOWED_LOCAL_ROOTS` instead. rclone remotes that set `ssh` (a
+command rclone would run) are refused too, as is any rclone remote that wraps
+a refused one (alias, crypt, union, combine and so on).
+
 ### Examples
 
 ```yaml

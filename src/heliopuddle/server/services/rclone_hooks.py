@@ -33,7 +33,7 @@ from heliopuddle.server.services.concurrency import ensure_concurrency_limit, hp
 from heliopuddle.settings import Settings
 from heliopuddle.storage import backends, rclone
 from heliopuddle.storage.credentials import register_problem_check, unregister_problem_check
-from heliopuddle.storage.rclone.config import load_config, parse_sections
+from heliopuddle.storage.rclone.config import load_config, parse_sections, refused_remotes
 
 logger = logging.getLogger(__name__)
 
@@ -162,10 +162,10 @@ class _ProblemCache:
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.entries: dict[str, tuple[float, set[str] | str]] = {}
+        self.entries: dict[str, tuple[float, dict[str, str | None] | str]] = {}
 
-    def remotes(self, source: rclone.ConfigSource) -> set[str] | str:
-        """The remote names of ``source``, or a problem string."""
+    def remotes(self, source: rclone.ConfigSource) -> dict[str, str | None] | str:
+        """The remotes of ``source`` with why each is refused (None: usable), or a problem."""
         now = time.monotonic()
         with self.lock:
             hit = self.entries.get(source.lock_name)
@@ -173,7 +173,9 @@ class _ProblemCache:
                 return hit[1]
         try:
             text = load_config(source, rclone.manager.block_store)
-            result: set[str] | str = set(parse_sections(text, source.describe()))
+            sections = parse_sections(text, source.describe())
+            refused = refused_remotes(sections)
+            result: dict[str, str | None] | str = {name: refused.get(name) for name in sections}
         except (rclone.RcloneError, ValueError) as e:
             result = str(e)
         with self.lock:
@@ -211,7 +213,8 @@ def rclone_problems(url: str, options: dict[str, Any]) -> list[str]:
         return [remotes]
     if remote not in remotes:
         return [f"rclone remote {remote!r} is not defined in {source.describe()}"]
-    return []
+    refused = remotes[remote]
+    return [refused] if refused else []
 
 
 def _spool_dir(settings: Settings) -> Path:
