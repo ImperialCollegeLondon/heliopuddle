@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from heliopuddle.client import HelioPuddleError
-from tests.unit._ui_helpers import RUN_ID, Factory, ui_client
+from tests.unit._ui_helpers import RUN_ID, UI_DIR, Factory, section, ui_client
 from tests.unit.test_ui_rules import rule
 
 pytestmark = pytest.mark.req("UI-08")
@@ -18,24 +18,23 @@ def two_rules() -> Factory:
     return Factory(rules=[rule(), other])
 
 
-def test_form_has_verify_and_all_rules_selected_by_default() -> None:
+def test_form_has_verify_and_all_rules_ticked_by_default() -> None:
     html = ui_client(two_rules()).get("/projects/demo").text
     assert "/projects/demo/reconcile" in html
     assert 'name="verify"' in html
-    assert 'name="rules"' in html and "multiple" in html
-    assert '<option value="archive" selected>' in html
-    assert '<option value="other" selected>' in html
+    assert "<select" not in html.split("/projects/demo/reconcile")[1].split("</form>")[0]
+    assert '<input type="checkbox" name="rules" value="archive" checked>' in html
+    assert '<input type="checkbox" name="rules" value="other" checked>' in html
     assert "Reconcile now" in html
 
 
-@pytest.mark.req("UI-08")
-def test_a_single_rule_still_shows_a_multi_row_picker() -> None:
-    """With one rule a size-1 multi-select looks like a single-choice dropdown."""
+def test_a_single_rule_is_a_single_checkbox() -> None:
     html = ui_client(Factory(rules=[rule()])).get("/projects/demo").text
-    assert '<select name="rules" multiple size="2">' in html
+    assert html.count('type="checkbox" name="rules"') == 1
+    assert '<input type="checkbox" name="rules" value="archive" checked>' in html
 
 
-def test_form_without_rules_has_no_select() -> None:
+def test_form_without_rules_has_no_rule_checkboxes() -> None:
     html = ui_client(Factory()).get("/projects/demo").text
     assert 'name="verify"' in html
     assert 'name="rules"' not in html
@@ -96,3 +95,13 @@ def test_api_errors_render_the_error_page(status: int) -> None:
 def test_invalid_verify_value_is_a_bad_request() -> None:
     response = ui_client(two_rules()).post("/projects/demo/reconcile", data={"verify": "maybe"})
     assert response.status_code == 400
+
+
+def test_many_rules_sit_in_a_scrolling_list() -> None:
+    """A long rule list scrolls inside the menu instead of overflowing it."""
+    many = [rule().model_copy(update={"name": f"rule-{i:02d}"}) for i in range(30)]
+    html = ui_client(Factory(rules=many)).get("/projects/demo").text
+    box = section(html, '<div class="checks rule-checks">', "</div>")
+    assert box.count('type="checkbox" name="rules"') == 30
+    css = (UI_DIR / "static" / "hp.css").read_text()
+    assert ".rule-checks {" in css and "overflow-y: auto" in section(css, ".rule-checks {", "}")

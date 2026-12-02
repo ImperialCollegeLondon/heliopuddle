@@ -69,11 +69,14 @@
               <label class="check"><input type="checkbox" name="verify" value="true"> Verify (re-hash every available copy)</label>
               {% if actions.rules %}
               <input type="hidden" name="has_rules" value="1">
-              <label class="field">Rules
-                <select name="rules" multiple size="{{ [[actions.rules | length, 2] | max, 5] | min }}">
-                  {% for name in actions.rules %}<option value="{{ name }}" selected>{{ name }}</option>{% endfor %}
-                </select>
-              </label>
+              <fieldset class="checks">
+                <legend class="lbl">Rules</legend>
+                <div class="checks rule-checks">
+                  {% for name in actions.rules %}
+                  <label class="check"><input type="checkbox" name="rules" value="{{ name }}" checked> {{ name }}</label>
+                  {% endfor %}
+                </div>
+              </fieldset>
               {% endif %}
               <button class="btn btn-pri" type="submit">Reconcile now</button>
             </form>

@@ -201,12 +201,12 @@ def test_reconcile_now_submits_a_run_and_links_to_prefect(
     try:
         page.goto(f"{hp_container.base_url}/projects/{hp_container.project}")
         page.locator("summary", has_text="Actions").click()
-        form = page.locator('form:has(select[name="rules"])')
+        form = page.locator('form:has(input[name="rules"])')
         expect(form.get_by_label("Verify", exact=False)).not_to_be_checked()
-        options = form.locator('select[name="rules"] option')
-        assert options.count() >= 1
-        for index in range(options.count()):
-            assert options.nth(index).evaluate("option => option.selected")
+        boxes = form.locator('input[type="checkbox"][name="rules"]')
+        assert boxes.count() >= 1
+        for index in range(boxes.count()):
+            expect(boxes.nth(index)).to_be_checked()
         form.get_by_role("button", name="Reconcile now").click()
         notice = page.get_by_role("status")
         expect(notice).to_contain_text("Reconcile run submitted")

@@ -357,15 +357,22 @@ input[type="text"], input[type="search"], input[type="password"], input[type="da
 }
 textarea { min-height: 72px; resize: vertical; }
 input.mono, textarea.mono { font-family: var(--font-mono); font-size: 12.5px; }
-select[multiple] { padding: 4px; }
-select[multiple] option { padding: 3px 6px; border-radius: 5px; }
-select[multiple] option:checked { background: #E1E6FF linear-gradient(#E1E6FF, #E1E6FF); color: #2B33B8; }
 input:focus, select:focus, textarea:focus { outline: 0; border-color: #8F95E8; box-shadow: 0 0 0 3px rgba(52, 56, 201, .15); }
 .check { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
 .check input { width: 16px; height: 16px; accent-color: var(--ink); margin: 0; }
 fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .checks { display: flex; flex-direction: column; gap: 8px; }
 .checks legend { margin-bottom: 8px; }
+/* Many rules scroll inside the menu; the shadows show there is more above or below. */
+.rule-checks {
+  max-height: 168px; overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere;
+  background:
+    linear-gradient(var(--surface) 50%, transparent) top / 100% 24px no-repeat local,
+    linear-gradient(transparent, var(--surface) 50%) bottom / 100% 24px no-repeat local,
+    radial-gradient(farthest-side at 50% 0, rgba(15, 23, 42, .22), transparent) top / 100% 10px no-repeat scroll,
+    radial-gradient(farthest-side at 50% 100%, rgba(15, 23, 42, .22), transparent) bottom / 100% 10px no-repeat scroll;
+}
+.rule-checks .check input { flex: none; }
 
 .switch {
   position: relative; flex: none;

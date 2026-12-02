@@ -71,8 +71,9 @@ redirects to a notice linking to the submitted Prefect flow run.
 *Verify:* unit tests with stub clients and Docker/Playwright e2e.
 
 **UI-08 (M5, amended M6)** The project Overview's Actions menu has a
-"Reconcile" form: a verify checkbox and a rule multi-select (all selected by
-default). It is a protected POST/redirect/GET form through the HTTP-only
+"Reconcile" form: a verify checkbox and one checkbox per rule (all ticked by
+default; a checkbox list rather than a multi-select, so no modifier keys are
+needed to pick several rules; a long list scrolls inside the menu). It is a protected POST/redirect/GET form through the HTTP-only
 client; on success the page shows a notice linking to the submitted Prefect
 flow run, and API errors (`409` unfinished reconcile, `422`) render the error
 page. The form is shown only to an operator on that project (or an admin);
