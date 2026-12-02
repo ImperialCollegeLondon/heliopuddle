@@ -256,7 +256,14 @@ configured remote's tokens, so:
   `config/listremotes`, `core/version`, `core/quit` and `--rc-serve` GETs;
 - rcd runs in its own process group, is stopped (SIGTERM; `core/quit` where
   there are no signals) with the session and killed if hp exits (atexit, and
-  a parent-death signal on Linux);
+  a parent-death signal on Linux, set between fork and exec with a `prctl`
+  looked up in the parent, since `dlopen` after fork can deadlock); any
+  failure while waiting for it to start stops it, and a reaped rcd is never
+  signalled (its PID may have been reused);
+- every rc call has a finite read timeout (10 minutes; the start-up probe 5s,
+  within the start deadline), so a hung rcd cannot block a caller forever,
+  except calls that move or hash whole objects (`copyfile`, `movefile`,
+  `hashsum`, `purge`, and `stat` with hashes);
 - the credentials and config contents never appear in logs, errors, the API
   or run parameters.
 
@@ -287,6 +294,11 @@ configured remote's tokens, so:
   otherwise unknown (the `quota` setting applies).
 - Listing is `operations/list`; modification time is `ModTime`; there is no
   md5 for Box or OneDrive, so the indexer reads content as for SFTP.
+- An rcd error is a missing object (`FileNotFoundError`) only when rclone
+  answers `404` (its "object not found" and "directory not found") or says
+  "object not found", "directory not found" or "no such file or directory";
+  any other "not found" (a drive, a tenant, a token) is an `RcloneError`, so
+  it is never mistaken for an object that is already gone.
 
 ### Verify
 

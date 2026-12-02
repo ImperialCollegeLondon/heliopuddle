@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -36,11 +37,32 @@ _live: set[subprocess.Popen[bytes]] = set()
 _live_lock = threading.Lock()
 
 
-def _parent_death_signal() -> None:  # pragma: no cover - runs in the child after fork
-    """Ask Linux to kill rcd when the thread that started it dies (best effort)."""
-    with contextlib.suppress(Exception):
-        libc = ctypes.CDLL(None, use_errno=True)
-        libc.prctl(_PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
+def _load_prctl() -> Callable[..., int] | None:
+    """libc's ``prctl`` on Linux (else None), looked up once in the parent.
+
+    The child must not look it up: ``dlopen`` after ``fork`` in a process with
+    other threads can deadlock on a lock another thread held at the fork.
+    """
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        return ctypes.CDLL(None, use_errno=True).prctl
+    except (OSError, AttributeError):  # pragma: no cover - a libc without prctl
+        return None
+
+
+_PRCTL = _load_prctl()
+
+
+def _parent_death_signal() -> None:
+    """Ask Linux to kill rcd when the thread that started it dies (best effort).
+
+    Runs in the child between ``fork`` and ``exec``: only calls the
+    already-resolved ``prctl``.
+    """
+    if _PRCTL is not None:
+        with contextlib.suppress(Exception):
+            _PRCTL(_PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0)
 
 
 def _free_loopback_port() -> int:
@@ -95,6 +117,9 @@ class Rcd:
 
 
 def _signal(process: subprocess.Popen[bytes], sig: int) -> None:
+    """Signal rcd's process group, unless rcd was reaped (its PID may be reused)."""
+    if process.poll() is not None:
+        return
     with contextlib.suppress(OSError):
         if os.name == "posix":
             os.killpg(process.pid, sig)
@@ -153,18 +178,36 @@ def start_rcd(binary: str, config: Path, directory: Path, timeout: float = 30.0)
     with _live_lock:
         _live.add(process)
     rcd = Rcd(process, RcClient(user=user, password=password, socket_path=sock, url=url), log_path)
+    try:
+        _wait_ready(rcd, timeout)
+    except BaseException:  # never leave a running rcd behind, whatever went wrong
+        rcd.stop(0)
+        raise
+    return rcd
+
+
+_PROBE_TIMEOUT = 5.0
+
+
+def _wait_ready(rcd: Rcd, timeout: float) -> None:
+    """Return once rcd answers ``core/version``; every probe is bounded by ``timeout``.
+
+    Raises:
+        RcloneUnavailable: rcd exited or did not answer in time.
+    """
     deadline = time.monotonic() + timeout
     while True:
-        code = process.poll()
+        code = rcd.process.poll()
         if code is not None:
-            rcd.stop(0)
-            raise RcloneUnavailable(f"rclone rcd exited with code {code}: {_log_tail(log_path)}")
+            raise RcloneUnavailable(
+                f"rclone rcd exited with code {code}: {_log_tail(rcd.log_path)}"
+            )
+        left = deadline - time.monotonic()
         try:
-            rcd.client.call("core/version")
-            return rcd
+            rcd.client.probe(max(0.05, min(_PROBE_TIMEOUT, left)))
+            return
         except RcloneError:
             if time.monotonic() > deadline:
-                rcd.stop(0)
                 raise RcloneUnavailable(f"rclone rcd did not answer within {timeout:g}s") from None
             time.sleep(0.02)
 

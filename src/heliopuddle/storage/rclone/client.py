@@ -4,6 +4,11 @@ Only an allowlist of endpoints can be called (:data:`ALLOWED_ENDPOINTS`), plus
 ranged ``GET`` reads from ``--rc-serve``. rcd listens on a Unix socket (or, where
 there are none, on loopback TCP) and always requires the per-session user and
 password, which never appear in ``repr``, errors or logs.
+
+Every call has a finite read timeout (:data:`READ_TIMEOUT`), so a hung rcd
+cannot block a caller forever, except the calls that move or hash whole
+objects (:data:`LONG_CALLS`, and ``operations/stat`` with hashes, which some
+backends compute by reading the object): those take as long as the object needs.
 """
 
 from __future__ import annotations
@@ -43,6 +48,14 @@ ALLOWED_ENDPOINTS: frozenset[str] = frozenset(
     }
 )
 
+#: Calls that move or hash whole objects: no read timeout.
+LONG_CALLS: frozenset[str] = frozenset(
+    {"operations/copyfile", "operations/movefile", "operations/hashsum", "operations/purge"}
+)
+
+READ_TIMEOUT = 600.0
+"""Seconds to wait for rcd's answer to any other call (or to a ranged read)."""
+
 _LOOPBACK_NAMES = frozenset({"localhost"})
 
 
@@ -66,6 +79,11 @@ def _error_text(response: httpx.Response) -> str:
     return response.reason_phrase
 
 
+#: rclone's own missing-object errors (``fs.ErrorObjectNotFound``,
+#: ``fs.ErrorDirNotFound``) and a local path's.
+_MISSING = ("object not found", "directory not found", "no such file or directory")
+
+
 def error_for(status: int, what: str, text: str) -> Exception:
     """Map an rcd error (HTTP status and error text) to a Python exception.
 
@@ -75,9 +93,12 @@ def error_for(status: int, what: str, text: str) -> Exception:
         text: rcd's error text.
 
     Returns:
-        ``FileNotFoundError`` for a missing object or directory,
-        ``FileExistsError``, ``OSError(ENOTEMPTY)``, :class:`RcloneConfigError`
-        for an unknown remote, otherwise :class:`RcloneError`.
+        ``FileNotFoundError`` for a missing object or directory (rclone answers
+        ``404`` for its "object not found" and "directory not found" errors; a
+        local path's "no such file or directory"), ``FileExistsError``,
+        ``OSError(ENOTEMPTY)``, :class:`RcloneConfigError` for an unknown
+        remote, otherwise :class:`RcloneError` (also for other "not found"
+        texts, such as a missing drive or token, which say nothing about the object).
     """
     message = f"rclone {what}: {text}"
     lowered = text.lower()
@@ -85,7 +106,7 @@ def error_for(status: int, what: str, text: str) -> Exception:
         return RcloneError(errno.EACCES, f"rclone {what}: rcd rejected the session credentials")
     if "didn't find section in config file" in lowered:
         return RcloneConfigError(message)
-    if status == 404 or "no such file or directory" in lowered or "not found" in lowered:
+    if status == 404 or any(m in lowered for m in _MISSING):
         return FileNotFoundError(errno.ENOENT, message)
     if "directory not empty" in lowered:
         return OSError(errno.ENOTEMPTY, message)
@@ -103,6 +124,7 @@ class RcClient:
         socket_path: the Unix socket rcd listens on, or
         url: a loopback ``http://127.0.0.1:<port>`` URL where there are no Unix sockets.
         connect_timeout: seconds to wait for a connection.
+        read_timeout: seconds to wait for an answer (not for :data:`LONG_CALLS`).
 
     Raises:
         ValueError: neither or both of ``socket_path`` and ``url``, or a
@@ -117,6 +139,7 @@ class RcClient:
         socket_path: str | None = None,
         url: str | None = None,
         connect_timeout: float = 10.0,
+        read_timeout: float = READ_TIMEOUT,
     ) -> None:
         if (socket_path is None) == (url is None):
             raise ValueError("give exactly one of socket_path and url")
@@ -128,9 +151,12 @@ class RcClient:
             base_url=url or "http://rclone",
             transport=transport,
             auth=httpx.BasicAuth(user, password),
-            timeout=httpx.Timeout(None, connect=connect_timeout),
+            timeout=httpx.Timeout(read_timeout, connect=connect_timeout),
             trust_env=False,
         )
+        self._connect_timeout = connect_timeout
+        self._timeout = httpx.Timeout(read_timeout, connect=connect_timeout)
+        self._unbounded = httpx.Timeout(None, connect=connect_timeout)
 
     def __repr__(self) -> str:
         return f"RcClient({self._where!r})"
@@ -145,8 +171,22 @@ class RcClient:
         """
         if endpoint not in ALLOWED_ENDPOINTS:
             raise PermissionError(f"rclone rc endpoint not allowed: {endpoint!r}")
+        long = endpoint in LONG_CALLS or bool((params.get("opt") or {}).get("showHash"))
+        return self._post(endpoint, params, self._unbounded if long else self._timeout)
+
+    def probe(self, timeout: float) -> dict[str, Any]:
+        """``core/version``, waiting at most ``timeout`` seconds for the answer.
+
+        Raises:
+            RcloneError: rcd did not answer in time, or answered with an error.
+        """
+        return self._post("core/version", {}, httpx.Timeout(timeout, connect=timeout))
+
+    def _post(
+        self, endpoint: str, params: dict[str, Any], timeout: httpx.Timeout
+    ) -> dict[str, Any]:
         try:
-            response = self._http.post(f"/{endpoint}", json=params)
+            response = self._http.post(f"/{endpoint}", json=params, timeout=timeout)
         except httpx.HTTPError as e:
             raise RcloneError(errno.EIO, f"rclone {endpoint}: {type(e).__name__}: {e}") from None
         if response.status_code != 200:
