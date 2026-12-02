@@ -32,6 +32,7 @@ class ClientBase:
     user: str | None
     user_header: str
     busy_retries: int
+    max_busy_wait: float
     _owns_http: bool
     _http: httpx.Client
     _auth: AuthSession
@@ -60,6 +61,7 @@ class ClientBase:
                 method, url, accept=accept, stream=stream, body_factory=body_factory, **kwargs
             ),
             self.busy_retries,
+            self.max_busy_wait,
         )
 
     def _send_once(

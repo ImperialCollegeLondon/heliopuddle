@@ -130,6 +130,7 @@ hp = HelioPuddleClient(
     client_id="...",
     client_secret="...",
     busy_retries=3,  # retry a path another operation owns
+    max_busy_wait=60,  # but raise BusyError at once if asked to wait longer (seconds)
 )
 result = hp.sync_file(
     "/data/reports/r_v001.csv", "reports/r_v001.csv", metadata={"source": "lab"}, in_place=True

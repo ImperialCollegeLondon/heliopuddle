@@ -44,7 +44,11 @@ from pathlib import Path
 from typing import Any
 
 from heliopuddle.client import FileRecord, HelioPuddleError, NotFoundError
-from heliopuddle.client._retry import check_busy_retries
+from heliopuddle.client._retry import (
+    DEFAULT_MAX_BUSY_WAIT,
+    check_busy_retries,
+    check_max_busy_wait,
+)
 from heliopuddle.client._sync import SyncMixin
 from heliopuddle.client.paging import FindAllMixin, Order
 from heliopuddle.server.schemas import (
@@ -69,11 +73,17 @@ class FakeHelioPuddleClient(SyncMixin, ChangesMixin, FindAllMixin):
         storage_locations: names of the project's storage locations; the first
             is the default.
         user: recorded as ``created_by``/``updated_by``.
-        busy_retries: like the client's: how many times a call on a path made
-            busy with :meth:`inject_busy` is tried again (waiting its
-            ``retry_after``) before :class:`BusyError` is raised.
+        busy_retries: like the client's: how many times a call that is busy
+            (a path made busy with :meth:`inject_busy`, or a
+            :class:`BusyError` queued with :meth:`inject_error`) is tried
+            again before :class:`BusyError` is raised.
+        max_busy_wait: like the client's: a ``retry_after`` longer than this
+            raises :class:`BusyError` at once instead of being waited.
 
-    Test helpers: :attr:`calls` (every call in order), :meth:`seed`,
+    The fake never sleeps: each wait before a busy retry is appended to
+    :attr:`busy_waits` instead.
+
+    Test helpers: :attr:`calls` (every call in order), :attr:`busy_waits`, :meth:`seed`,
     :meth:`inject_busy`, :meth:`inject_error`, :meth:`record_at`,
     :meth:`live_paths`, :meth:`methods_called` and :meth:`reset_calls`.
     """
@@ -85,10 +95,13 @@ class FakeHelioPuddleClient(SyncMixin, ChangesMixin, FindAllMixin):
         storage_locations: Sequence[str] = ("primary",),
         user: str | None = None,
         busy_retries: int = 0,
+        max_busy_wait: float = DEFAULT_MAX_BUSY_WAIT,
     ) -> None:
         if not storage_locations:
             raise ValueError("at least one storage location is needed")
         self.busy_retries = check_busy_retries(busy_retries)
+        self.max_busy_wait = check_max_busy_wait(max_busy_wait)
+        self.busy_waits: list[float] = []
         self.project = project
         self.store = Path(store) if store is not None else None
         self.storage_locations = list(storage_locations)
@@ -168,13 +181,22 @@ class FakeHelioPuddleClient(SyncMixin, ChangesMixin, FindAllMixin):
             return self._create(path, hash, size, metadata, content_date, copy, version)
 
     def inject_busy(self, path: str, times: int = 1, retry_after: float | None = 0.0) -> None:
-        """Make the next ``times`` changing calls on ``path`` raise :class:`BusyError`."""
+        """Make the next ``times`` changing calls on ``path`` raise :class:`BusyError`.
+
+        ``retry_after`` is the wait the error carries (None: the server gave
+        none, so a retry waits 1 s). Retries follow ``busy_retries``; the fake
+        records the waits in :attr:`busy_waits` instead of sleeping.
+        """
         self._busy.setdefault(path, []).extend([retry_after] * times)
 
     def inject_error(
         self, method: str, error: BaseException, path: str | None = None, times: int = 1
     ) -> None:
-        """Make the next ``times`` calls of ``method`` (on ``path``, or any) raise ``error``."""
+        """Make the next ``times`` calls of ``method`` (on ``path``, or any) raise ``error``.
+
+        A :class:`BusyError` is retried like the client retries a busy answer
+        (``busy_retries``, ``max_busy_wait``).
+        """
         self._errors.setdefault((method, path), []).extend([error] * times)
 
     def record_at(self, path: str) -> FileRecord | None:

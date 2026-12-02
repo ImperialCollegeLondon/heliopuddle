@@ -127,10 +127,33 @@ def test_the_fake_retries_injected_busy_paths(waits: list[float], tmp_path: Path
     record = fake.register_file("a/x.txt", "1" * 32, 3)
 
     assert record.path == "a/x.txt"
-    assert waits == [3.0, 3.0]
+    assert fake.busy_waits == [3.0, 3.0]
     fake.inject_busy("b/y.txt", times=3)
     with pytest.raises(BusyError):
         fake.register_file("b/y.txt", "1" * 32, 3)
+    assert waits == []  # the fake records its waits and never sleeps
+
+
+@pytest.mark.req("CLI-14", "CLI-17")
+def test_the_fake_retries_injected_busy_errors_like_the_client(waits: list[float]) -> None:
+    fake = FakeHelioPuddleClient(busy_retries=2)
+    fake.inject_error("get_file_by_path", BusyError("busy", None), times=2)
+    fake.seed("a/x.txt", b"x")
+
+    assert fake.get_file_by_path("a/x.txt").path == "a/x.txt"
+    assert fake.busy_waits == [retry_module.DEFAULT_BUSY_WAIT] * 2
+    assert waits == []
+    assert fake.methods_called() == ["get_file_by_path"]
+
+
+@pytest.mark.req("CLI-14", "CLI-17")
+def test_the_fake_does_not_wait_longer_than_max_busy_wait(waits: list[float]) -> None:
+    fake = FakeHelioPuddleClient(busy_retries=3, max_busy_wait=10)
+    fake.inject_busy("a/x.txt", retry_after=3600.0)
+
+    with pytest.raises(BusyError):
+        fake.register_file("a/x.txt", "1" * 32, 3)
+    assert fake.busy_waits == []
 
 
 @pytest.mark.req("CLI-18")
@@ -143,3 +166,61 @@ def test_file_digest_reads_md5_and_size_at_once(tmp_path: Path) -> None:
     assert file_digest(str(path), chunk_size=7) == (hashlib.md5(data).hexdigest(), len(data))
     with pytest.raises(FileNotFoundError):
         file_digest(tmp_path / "missing")
+
+
+@pytest.mark.req("CLI-17")
+def test_a_wait_longer_than_max_busy_wait_raises_at_once(waits: list[float]) -> None:
+    client, sent = _client([_busy("3600"), httpx.Response(201, json=RECORD)], 3)
+    assert client.max_busy_wait == retry_module.DEFAULT_MAX_BUSY_WAIT
+
+    with pytest.raises(BusyError) as busy:
+        client.register_file("a/x.txt", "1" * 32, 3)
+
+    assert busy.value.retry_after == 3600
+    assert len(sent) == 1
+    assert waits == []
+
+
+@pytest.mark.req("CLI-17")
+@pytest.mark.parametrize("header", ["1e300", "1e400", "Fri, 31 Dec 9999 23:59:59 GMT"])
+def test_a_huge_retry_after_never_overflows(waits: list[float], header: str) -> None:
+    client, sent = _client([_busy(header)], 3)
+
+    with pytest.raises(BusyError) as busy:
+        client.register_file("a/x.txt", "1" * 32, 3)
+
+    assert busy.value.retry_after == retry_module.MAX_RETRY_AFTER
+    assert len(sent) == 1
+    assert waits == []
+
+
+@pytest.mark.req("CLI-17")
+def test_max_busy_wait_can_be_raised(waits: list[float]) -> None:
+    client, _ = _client([_busy("120"), httpx.Response(201, json=RECORD)], 1)
+    client.max_busy_wait = 300.0
+
+    assert client.register_file("a/x.txt", "1" * 32, 3).id == 7
+    assert waits == [120.0]
+
+
+@pytest.mark.req("CLI-17")
+@pytest.mark.parametrize("value", [1.5, True, "2", None])
+def test_busy_retries_must_be_an_integer(value: Any) -> None:
+    with pytest.raises(TypeError, match="busy_retries"):
+        HelioPuddleClient("http://hp/api/v1", "demo", busy_retries=value)
+    with pytest.raises(TypeError, match="busy_retries"):
+        FakeHelioPuddleClient(busy_retries=value)
+
+
+@pytest.mark.req("CLI-17")
+@pytest.mark.parametrize(
+    ("value", "error"),
+    [(-1.0, ValueError), (float("nan"), ValueError), (float("inf"), ValueError),
+     (True, TypeError), ("60", TypeError)],
+)  # fmt: skip
+def test_max_busy_wait_must_be_a_finite_number(value: Any, error: type[Exception]) -> None:
+    with pytest.raises(error, match="max_busy_wait"):
+        HelioPuddleClient("http://hp/api/v1", "demo", max_busy_wait=value)
+    with pytest.raises(error, match="max_busy_wait"):
+        FakeHelioPuddleClient(max_busy_wait=value)
+    assert HelioPuddleClient("http://hp/api/v1", "demo", max_busy_wait=0).max_busy_wait == 0.0

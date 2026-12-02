@@ -203,8 +203,10 @@ a different version for a live path); without an override a file is
 unversioned. Simplifications: one project, every path is its own series
 (latest when it has an `available` copy), verification is immediate, only the first storage
 location has a store (copies elsewhere are trusted), nothing is busy unless
-injected. From M7 it takes `busy_retries` like the client (CLI-17): an
-injected busy path is tried again, waiting its `retry_after`.
+injected. From M7 it takes `busy_retries` and `max_busy_wait` like the
+client (CLI-17): an injected busy path, or a `BusyError` queued with
+`inject_error()`, is tried again; the fake never sleeps, it appends each wait
+to `busy_waits` instead.
 *Verify:* contract scenarios run against the fake and against the real
 client with the in-process API (unit) and with real `server start` processes
 on SQLite and Postgres (integration); a test compares every shared method's
@@ -254,17 +256,25 @@ in the path, or none. An unknown or deleted file, or another project's id,
 raises `NotFoundError`.
 *Verify:* unit tests against the in-process API.
 
-**CLI-17 (M7)** **Busy retries.** `HelioPuddleClient(..., busy_retries=0)`
-sends a call again when the API answers `409` with `Retry-After` (the path is
-owned by another operation and nothing was changed, so the same request is
-safe to repeat), waiting the `Retry-After` each time (1 s when it is not
-usable), at most `busy_retries` times; then `BusyError` is raised as before
-(CLI-08). The default 0 keeps raising at once. Other errors are never retried
-this way. A negative value raises `ValueError`.
+**CLI-17 (M7)** **Busy retries.** `HelioPuddleClient(..., busy_retries=0,
+max_busy_wait=60)` sends a call again when the API answers `409` with
+`Retry-After` (the path is owned by another operation and nothing was
+changed, so the same request is safe to repeat), waiting the `Retry-After`
+each time (1 s when it is not usable), at most `busy_retries` times; then
+`BusyError` is raised as before (CLI-08). A wait longer than `max_busy_wait`
+seconds is not taken: the server's `Retry-After` runs up to the owner's
+deadline (the operation lease, 1 h by default), so `BusyError` is raised at
+once. A parsed `Retry-After` is clamped to 0 .. one week, so a huge value never
+overflows a wait. The default `busy_retries=0` keeps raising at once. Other
+errors are never retried this way. A negative `busy_retries` raises
+`ValueError` and a non-integer one (also a `bool`) `TypeError`; a negative,
+infinite or NaN `max_busy_wait` raises `ValueError` and a non-number
+`TypeError`.
 *Verify:* tests against a mock transport at the client's dependency floors
 (retry then success with the waits taken from `Retry-After`, exhaustion,
-default, other errors not retried, negative value refused) and the fake with
-injected busy paths.
+default, other errors not retried, a wait over `max_busy_wait` raised at once,
+huge `Retry-After` values, invalid values refused) and the fake with injected
+busy paths and injected `BusyError`s.
 
 **CLI-18 (M7)** **Keeping a path in step with a local file.**
 `sync_file(local_path, path, storage_location=None, metadata=None, *,

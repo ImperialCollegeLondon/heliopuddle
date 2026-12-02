@@ -12,7 +12,11 @@ import httpx
 
 from heliopuddle.client._base import ClientBase
 from heliopuddle.client._content import ContentMixin
-from heliopuddle.client._retry import check_busy_retries
+from heliopuddle.client._retry import (
+    DEFAULT_MAX_BUSY_WAIT,
+    check_busy_retries,
+    check_max_busy_wait,
+)
 from heliopuddle.client._rules import RulesMixin
 from heliopuddle.client._sync import SyncMixin
 from heliopuddle.client._uploads import UploadsMixin
@@ -77,6 +81,10 @@ class HelioPuddleClient(SyncMixin, UsersMixin, RulesMixin, UploadsMixin, Content
             (``409`` with ``Retry-After``: another operation owns it and nothing
             was changed), waiting the ``Retry-After`` each time (CLI-17). 0 (the
             default) raises :class:`BusyError` at once.
+        max_busy_wait: the longest wait, in seconds, before one busy retry
+            (default 60). When the server asks to wait longer (its
+            ``Retry-After`` can be up to the operation lease, an hour by
+            default), :class:`BusyError` is raised at once instead.
 
     At most one credential kind is allowed: ``token``, ``username`` with
     ``password``, or ``client_id`` with ``client_secret``. A token is fetched
@@ -84,8 +92,10 @@ class HelioPuddleClient(SyncMixin, UsersMixin, RulesMixin, UploadsMixin, Content
     until shortly before it expires, and renewed once after a ``401``.
 
     Raises:
-        ValueError: conflicting or incomplete credentials, or a negative
-            ``busy_retries``.
+        ValueError: conflicting or incomplete credentials, a negative
+            ``busy_retries``, or a negative or non-finite ``max_busy_wait``.
+        TypeError: ``busy_retries`` is not an integer, or ``max_busy_wait``
+            not a number.
     """
 
     def __init__(
@@ -103,10 +113,12 @@ class HelioPuddleClient(SyncMixin, UsersMixin, RulesMixin, UploadsMixin, Content
         client_id: str | None = None,
         client_secret: str | None = None,
         busy_retries: int = 0,
+        max_busy_wait: float = DEFAULT_MAX_BUSY_WAIT,
     ) -> None:
         credentials = Credentials(token, username, password, client_id, client_secret)
         credentials.validate()
         self.busy_retries = check_busy_retries(busy_retries)
+        self.max_busy_wait = check_max_busy_wait(max_busy_wait)
         self.api_url = api_url
         self.project = project
         self.user = user

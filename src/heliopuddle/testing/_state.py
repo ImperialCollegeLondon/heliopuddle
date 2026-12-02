@@ -31,6 +31,8 @@ class FakeState:
     storage_locations: list[str]
     user: str | None
     busy_retries: int
+    max_busy_wait: float
+    busy_waits: list[float]
     calls: list[Call]
     closed: bool
     _files: dict[int, FileRecord]
@@ -41,18 +43,23 @@ class FakeState:
     _lock: threading.RLock
 
     def _enter(self, method: str, target: str | int | None, changes: bool = False) -> None:
+        """Record a call and raise what was injected for it, retrying busy like the client."""
         self.calls.append(Call(method, target))
+        call_with_busy_retries(
+            lambda: self._raise_injected(method, target, changes),
+            self.busy_retries,
+            self.max_busy_wait,
+            wait=self.busy_waits.append,
+        )
+
+    def _raise_injected(self, method: str, target: str | int | None, changes: bool) -> None:
         key_path = target if isinstance(target, str) else None
         for key in ((method, key_path), (method, None)):
             queued = self._errors.get(key)
             if queued:
                 raise queued.pop(0)
-        if changes and isinstance(target, str):
-            call_with_busy_retries(lambda: self._check_busy(target), self.busy_retries)
-
-    def _check_busy(self, path: str) -> None:
-        if self._busy.get(path):
-            raise BusyError(f"{path!r} is owned by another operation", self._busy[path].pop(0))
+        if changes and isinstance(target, str) and self._busy.get(target):
+            raise BusyError(f"{target!r} is owned by another operation", self._busy[target].pop(0))
 
     def _live(self, path: str) -> FileRecord | None:
         for record in self._files.values():
