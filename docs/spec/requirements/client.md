@@ -320,6 +320,9 @@ else the project's first, the API's default, matched by name):
 The record must then have the local hash and an `available` copy in the
 storage location, or `SyncError` is raised with the record; `metadata`, when
 given, replaces the record's metadata, and `content_date`, when given, is set.
+`metadata` is sent and compared in the form the server keeps on a replace
+(top-level `None` values dropped, JSON types: a tuple is a list), so a second
+sync with the same metadata changes nothing.
 `sync_removed(path, *, current=<look up>,
 dry_run=False) -> SyncResult` removes a live file at `path`; nothing live is
 `unchanged`, and a file still live after the delete (failed store delete, or
@@ -338,7 +341,7 @@ in-process API (unit) and real `server start` processes (integration),
 including same-hash copies that are not `available`, different-hash `unknown`
 copies (object present or gone), a copy in another storage location, the
 `ConflictError` race, identical content added meanwhile, stale `current`
-records and a busy path; unit tests on the fake and the
+records, metadata with `None` values and tuples, and a busy path; unit tests on the fake and the
 in-process API with a `missing` copy; mock-transport tests at the dependency
 floors that the local file is hashed once and the default storage location is
 matched by name; a test of `file_digest`.

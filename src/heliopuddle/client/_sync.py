@@ -20,7 +20,9 @@ from heliopuddle.client._sync_state import (
     check_synced,
     copy_state,
     needs_record_changes,
+    normalised_metadata,
     refuse_other_copies,
+    same_metadata,
     utc,
 )
 from heliopuddle.client.errors import ConflictError, HelioPuddleError, NotFoundError, SyncError
@@ -125,7 +127,9 @@ class SyncMixin:
             local_path: the local file with the wanted content.
             path: relative, ``/``-separated path in the store.
             storage_location: storage location name; None means the project's first.
-            metadata: the file's whole metadata; None leaves it as it is.
+            metadata: the file's whole metadata; None leaves it as it is. It is
+                sent and compared as the server stores it on a replace:
+                top-level ``None`` values dropped, as JSON (a tuple is a list).
             in_place: the content is already at ``path`` in the storage location.
             content_date: the file's content date; None leaves it as it is.
             current: the live record at ``path`` when the caller already has it
@@ -154,6 +158,8 @@ class SyncMixin:
         elif current is not None and current.deleted_at is not None:
             current = None  # stale: nothing of it is live any more
         location = storage_location or self._default_storage_location()
+        if metadata is not None:
+            metadata = normalised_metadata(metadata)
         put = Put(source, path, digest, size, location, metadata, content_date, in_place)
 
         if current is not None and _in_step(current, put):
@@ -320,7 +326,7 @@ class SyncMixin:
     def _apply_record_changes(
         self, record: FileRead, metadata: dict[str, Any] | None, content_date: datetime | None
     ) -> FileRead:
-        if metadata is not None and record.metadata != metadata:
+        if metadata is not None and not same_metadata(record.metadata, metadata):
             record = self.update_metadata(record.id, metadata, replace=True)
         if content_date is not None and utc(record.content_date) != utc(content_date):
             record = self.set_content_date(record.id, content_date)

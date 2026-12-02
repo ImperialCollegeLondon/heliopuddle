@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -105,9 +106,32 @@ def needs_record_changes(
     record: FileRead, metadata: dict[str, Any] | None, content_date: datetime | None
 ) -> bool:
     """Whether the record's metadata or content date differ from the wanted ones."""
-    if metadata is not None and record.metadata != metadata:
+    if metadata is not None and not same_metadata(record.metadata, metadata):
         return True
     return content_date is not None and utc(record.content_date) != utc(content_date)
+
+
+def same_metadata(stored: dict[str, Any] | None, wanted: dict[str, Any]) -> bool:
+    """Whether ``stored`` is what replacing the metadata with ``wanted`` leaves.
+
+    The server drops top-level ``None`` values on a replace and returns JSON
+    (a tuple comes back as a list), so ``wanted`` is compared in that form;
+    no metadata and an empty object are the same.
+    """
+    return as_json(stored or {}) == normalised_metadata(wanted)
+
+
+def normalised_metadata(metadata: dict[str, Any]) -> Any:
+    """``metadata`` without top-level ``None`` values, as JSON gives it back."""
+    return as_json({k: v for k, v in metadata.items() if v is not None})
+
+
+def as_json(value: dict[str, Any]) -> Any:
+    """``value`` after a JSON round trip; as it is if it is not JSON."""
+    try:
+        return json.loads(json.dumps(value))
+    except (TypeError, ValueError):  # not JSON: the server would refuse it anyway
+        return value
 
 
 def utc(value: datetime | None) -> datetime | None:

@@ -315,6 +315,18 @@ def sync_removed_looks_again_when_current_is_stale(h: Harness) -> None:
 
 
 @sync_scenario
+def sync_file_metadata_with_none_values_and_tuples_converges(h: Harness) -> None:
+    path = h.p("s/none.txt")
+    local = h.local("none.txt", b"x")
+    wanted = {"a": 1, "b": None, "t": (1, 2), "nested": {"n": None}}
+
+    first = h.client.sync_file(local, path, metadata=wanted)
+    assert first.file is not None
+    assert first.file.metadata == {"a": 1, "t": [1, 2], "nested": {"n": None}}
+    assert h.client.sync_file(local, path, metadata=wanted).action == SyncAction.UNCHANGED
+
+
+@sync_scenario
 def sync_file_adds_a_copy_in_another_storage_location(h: Harness) -> None:
     secondary = h.needs_secondary()
     path = h.p("s/two.txt")
