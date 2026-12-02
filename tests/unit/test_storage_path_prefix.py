@@ -159,3 +159,20 @@ def test_temp_files_of_a_path_in_a_parent_of_a_nested_prefix_are_none(tmp_path: 
     loc.write_staged("data/mirror/x.csv", str(uuid.uuid4()), io.BytesIO(b"new"))
     assert temp_files(loc, "data/x.csv") == ([], [])
     assert len(temp_files(loc, "data/mirror/x.csv")[0]) == 1
+
+
+def test_names_starting_with_two_dots_are_ordinary(tmp_path: Path) -> None:
+    # Only a whole ".." segment escapes; "..data" or "..x" is a legal name.
+    loc = StorageLocation(f"file://{tmp_path}", path_prefix="..data")
+    assert loc.full_path("..data/..x/y.csv") == f"{tmp_path}/..x/y.csv"
+    assert loc.covers("..data/x.csv")
+    loc.write("..data/..x/y.csv", io.BytesIO(b"y"))
+    assert loc.dir_path("..data/..x") == f"{tmp_path}/..x"
+    assert [e.path for e in loc.list_files("..data/..x")] == ["..data/..x/y.csv"]
+    plain = StorageLocation(f"file://{tmp_path}")
+    assert plain.full_path("..data/x.csv") == f"{tmp_path}/..data/x.csv"
+    for escaping in ("../x", "..", "a/../../x"):
+        with pytest.raises(ValueError, match="escapes"):
+            plain.full_path(escaping)
+        with pytest.raises(ValueError, match="escapes"):
+            list(plain.list_files(escaping))

@@ -382,7 +382,9 @@ The mapping lives only in `StorageLocation` (helpers in
   gone (the index marks it, a delete completes, a read tries the next copy),
   and `exists` answers False; `covers(path)` asks without raising, and
   `dir_path(folder)` maps a project folder (the prefix folder itself and its
-  parents map to the root);
+  parents map to the root; `list_files` lists from it). Both validate paths
+  the same way: only a whole `..` segment escapes the root, so names such as
+  `..x` (in a path or a prefix) are ordinary;
 - `list_files(prefix)` takes a project listing prefix and yields project
   paths (`<prefix>/<rel>`); a listing prefix that is the folder or one of its
   parents lists the whole root (`listing_scope`), one outside it lists
