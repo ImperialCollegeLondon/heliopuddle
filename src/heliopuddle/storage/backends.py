@@ -29,6 +29,9 @@ needs a change anywhere else (at most a line here):
 9. **An md5 the backend vouches for** (:func:`verified_md5`): hp's ``rclone``
    filesystem remembers the md5 of objects it wrote and verified with the
    provider's own hash, so reading them back can be skipped.
+10. **Which options pick the store** a path is in (:func:`endpoint`), so two
+    storage locations naming one object are told apart from two stores
+    (:mod:`heliopuddle.storage.identity`).
 
 hp's own ``rclone`` filesystem (``heliopuddle/storage/rclone/``) is a backend
 package like the others; it answers the free-space and verified-md5 questions
@@ -55,10 +58,12 @@ from fsspec.registry import known_implementations
 from fsspec.spec import AbstractBufferedFile
 
 __all__ = [
+    "DEFAULT_PROTOCOL",
     "NON_REPLACING_MOVE_PROTOCOLS",
     "OBJECT_STORE_PROTOCOLS",
     "abort_write",
     "begin_write",
+    "endpoint",
     "finish_write",
     "free_space",
     "info_mtime",
@@ -284,6 +289,39 @@ def same_filesystem(
         return True
     identity = getattr(source_fs, "_fs_token_", None)
     return identity is not None and identity == getattr(destination_fs, "_fs_token_", None)
+
+
+#: Storage options that pick the server, account or rclone config a path is
+#: resolved on (SFTP/SMB host and port, S3 endpoint, Azure account, rclone
+#: config). Every other option (credentials, caching, ``auto_mkdir``) leaves
+#: a path naming the same object.
+_ENDPOINT_OPTIONS = (
+    "host",
+    "port",
+    "endpoint_url",
+    "account_name",
+    "account_url",
+    "connection_string",
+    "config_file",
+    "config_block",
+)
+
+#: fsspec's protocol for a URL without one (a bare local path).
+DEFAULT_PROTOCOL = "file"
+
+
+def endpoint(storage_args: tuple[Any, ...], options: Mapping[str, Any]) -> tuple[str, ...]:
+    """The part of a filesystem's arguments that picks which store a path is in.
+
+    Args:
+        storage_args: positional filesystem arguments (``fs.storage_args``).
+        options: storage options, with any taken from the URL
+            (``fs.storage_options``).
+    """
+    nested = options.get("client_kwargs")
+    nested = nested if isinstance(nested, Mapping) else {}
+    picked = (options.get(k, cast(Mapping[str, Any], nested).get(k)) for k in _ENDPOINT_OPTIONS)
+    return tuple(repr(v) for v in (*storage_args, *picked))
 
 
 def begin_write(fs: fsspec.AbstractFileSystem, full_path: str) -> IO[bytes]:

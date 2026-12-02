@@ -395,6 +395,12 @@ Around it:
 
 - **Rules** pass the destination's prefix to `select_candidates`
   (`within`), so a file outside it is never selected, counted or retried.
+- **Same object:** a transfer whose source and destination paths are one
+  physical object is refused (`transfer_io._refuse_same_object`). It compares
+  `identity.same_object` keys (store and normalised path), not fsspec
+  instance equality, which differs whenever the two storage locations' options
+  differ (e.g. `auto_mkdir`); otherwise a move between nested roots would
+  delete the only copy.
 - **Uploads and registration** refuse a path outside the target storage
   location's prefix with `422` before anything is written
   (`api.errors.require_covered`).
@@ -445,6 +451,12 @@ otherwise):
    compatible connections use generic `fs.copy`; all other transfers stream.
 8. **An md5 the backend vouches for** (`verified_md5`): the filesystem's own
    `hp_verified_md5` (rclone, see [Verify](#verify)), else None.
+9. **Which storage options pick the store** a path is in (`endpoint`: host
+   and port, S3 endpoint, Azure account, rclone config). `storage/identity.py`
+   keys a path by filesystem class, those options and the normalised path, so
+   two storage locations that reach one object through differently configured
+   fsspec instances are still recognised as one object (`same_object`,
+   `root_key`).
 
 It also registers the `rclone` protocol by import path (besides the
 `fsspec.specs` entry point), so it resolves without a reinstall. hp's
