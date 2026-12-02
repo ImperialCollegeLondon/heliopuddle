@@ -79,8 +79,9 @@ A storage location's credentials can come from four places; they can be mixed.
    supplies a whole mapping.
 4. **Prefect RemoteFileSystem block.** `block: <name>` (instead of `url`)
    loads a `RemoteFileSystem` block: `basepath` becomes the `url` and
-   `settings` the `storage_options`; inline `storage_options` are merged over
-   them, then placeholders are expanded. Prefect stores `settings` as plain
+   `settings` the `storage_options`; placeholders in the block's values and
+   in the inline `storage_options` are expanded, then the inline options are
+   merged over the settings. Prefect stores `settings` as plain
    text, so keep secrets in Secret blocks and reference them from the
    settings with placeholders.
 
@@ -119,7 +120,10 @@ without placeholders is stored in the DB exactly as it resolves. A
 storage location configured with `block:` shows as `prefect-block:<name>` in
 logs, messages and the DB `storage_location.url` column; a `url` with
 placeholders is stored unresolved. Inline options are merged over the block's
-settings key by key (nested mappings merge recursively).
+settings key by key (nested mappings merge recursively). Each source (the
+`url`, the inline options, the block's `basepath` and `settings`) is expanded
+exactly once, so a placeholder inside a Secret's value is literal text; a
+string naming several missing blocks reports every one of them.
 
 Because that configured `url` does not change when a block's base path (or a
 whole-URL Secret) does, a moved root is detected on open instead:

@@ -142,3 +142,51 @@ def test_doubled_braces_in_yaml_are_literal_braces(tmp_path: Path, blocks: FakeR
     )
     assert not cfg.uses_blocks
     assert resolve(cfg) == ("memory://x", {"template": "a{{ prefect.blocks.secret.pw }}b"})
+
+
+# --- each source is expanded once; every missing block is reported --------------
+
+
+@pytest.mark.req("STO-18")
+def test_secret_content_is_not_expanded_again(blocks: FakeResolver) -> None:
+    blocks.secrets["opts"] = '{"password": "{{ prefect.blocks.secret.other }}", "x": "}}}}"}'
+    blocks.secrets["pw"] = "a{{ prefect.blocks.secret.other }}"
+    blocks.secrets["other"] = "must-not-be-used"
+    whole = _cfg(url="memory://x", storage_options="{{ prefect.blocks.secret.opts }}")
+    assert resolve(whole) == (
+        "memory://x",
+        {"password": "{{ prefect.blocks.secret.other }}", "x": "}}}}"},
+    )
+    part = _cfg(url="memory://x", storage_options={"key": "k-{{ prefect.blocks.secret.pw }}"})
+    assert resolve(part) == ("memory://x", {"key": "k-a{{ prefect.blocks.secret.other }}"})
+    assert ("secret", "other") not in blocks.calls
+
+
+@pytest.mark.req("STO-19")
+def test_block_values_are_expanded_once(blocks: FakeResolver) -> None:
+    blocks.secrets["inner"] = '{"k": "{{ prefect.blocks.secret.other }}"}'
+    blocks.filesystems["fs"] = (
+        "memory://{{ prefect.blocks.secret.bucket }}",
+        {"options": "{{ prefect.blocks.secret.inner }}"},
+    )
+    blocks.secrets["bucket"] = "b1"
+    cfg = _cfg(block="fs", storage_options={"extra": "{{ prefect.blocks.secret.bucket }}"})
+    assert resolve(cfg) == (
+        "memory://b1",
+        {"options": {"k": "{{ prefect.blocks.secret.other }}"}, "extra": "b1"},
+    )
+    assert ("secret", "other") not in blocks.calls
+
+
+@pytest.mark.req("STO-18")
+def test_every_missing_secret_in_one_value_is_reported(blocks: FakeResolver) -> None:
+    cfg = _cfg(
+        url="sftp://{{ prefect.blocks.secret.user }}:{{ prefect.blocks.secret.pw }}@h/"
+        "{{ prefect.blocks.secret.pw }}"
+    )
+    with pytest.raises(creds.StorageLocationIncomplete) as error:
+        resolve(cfg)
+    assert error.value.problems == [
+        "storage location 'remote'.url: Prefect Secret block 'user' not found",
+        "storage location 'remote'.url: Prefect Secret block 'pw' not found",
+    ]

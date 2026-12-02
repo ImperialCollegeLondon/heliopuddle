@@ -213,23 +213,40 @@ def _as_text(secret: Any) -> str:
     return secret if isinstance(secret, str) else json.dumps(secret)
 
 
+def _expand_text(value: str, where: str, problems: list[str]) -> Any:
+    """Expand one string; every missing block is reported and the string is kept."""
+    missing: list[str] = []
+
+    def secret(name: str) -> Any:
+        try:
+            return _secret(name, where)
+        except _MissingBlock as e:
+            if e.problem not in missing:
+                missing.append(e.problem)
+            return ""
+
+    if is_whole_placeholder(value):
+        match = PLACEHOLDER.search(value)
+        assert match is not None
+        expanded = _whole_value(secret(match.group(1)))
+    else:
+        expanded = substitute(value, lambda name: _as_text(secret(name)))
+    problems.extend(missing)
+    return value if missing else expanded
+
+
 def _expand(value: Any, where: str, problems: list[str]) -> Any:
-    """Expand the placeholders in a nested value, collecting problems."""
+    """Expand the placeholders in a nested value, collecting problems.
+
+    Each string is expanded once: a secret's value is never expanded again.
+    """
     if isinstance(value, dict):
         return {k: _expand(v, f"{where}.{k}", problems) for k, v in value.items()}
     if isinstance(value, list):
         return [_expand(v, f"{where}.{i}", problems) for i, v in enumerate(value)]
     if not isinstance(value, str) or ("{{" not in value and "}}" not in value):
         return value
-    try:
-        if is_whole_placeholder(value):
-            match = PLACEHOLDER.search(value)
-            assert match is not None
-            return _whole_value(_secret(match.group(1), where))
-        return substitute(value, lambda name: _as_text(_secret(name, where)))
-    except _MissingBlock as e:
-        problems.append(e.problem)
-        return value
+    return _expand_text(value, where, problems)
 
 
 def _merge(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
@@ -244,11 +261,9 @@ def _merge(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
 
 
 def _options(cfg: StorageLocationConfig, problems: list[str]) -> dict[str, Any]:
-    """The inline ``storage_options`` as a mapping (a whole placeholder expanded)."""
+    """The inline ``storage_options`` as a mapping, placeholders expanded."""
     where = f"{cfg.origin}.storage_options"
     options = cfg.storage_options
-    if isinstance(options, dict):
-        return options
     expanded = _expand(options, where, problems)
     if isinstance(expanded, dict):
         return expanded
@@ -257,12 +272,24 @@ def _options(cfg: StorageLocationConfig, problems: list[str]) -> dict[str, Any]:
     return {}
 
 
+def _block(name: str, where: str, problems: list[str]) -> tuple[Any, dict[str, Any]]:
+    """A RemoteFileSystem block's ``basepath`` and ``settings``, placeholders expanded."""
+    try:
+        basepath, settings = _lookup("fs", name, "RemoteFileSystem", where)
+    except _MissingBlock as e:
+        problems.append(e.problem)
+        return "", {}
+    url = _expand(basepath, f"{where}.basepath", problems)
+    return url, _expand(dict(settings or {}), f"{where}.settings", problems)
+
+
 def resolve(cfg: StorageLocationConfig) -> tuple[str, dict[str, Any]]:
     """Resolve a storage location's URL and storage options from its blocks.
 
     The RemoteFileSystem block (``block:``) gives the URL and base options;
-    the inline ``storage_options`` are merged over them; then every Secret
-    placeholder is expanded. Block lookups are cached for :data:`CACHE_TTL`.
+    the inline ``storage_options`` are merged over them. Every Secret
+    placeholder in each source is expanded once (a secret's own value is
+    never expanded). Block lookups are cached for :data:`CACHE_TTL`.
 
     Args:
         cfg: the storage location config.
@@ -274,17 +301,11 @@ def resolve(cfg: StorageLocationConfig) -> tuple[str, dict[str, Any]]:
         StorageLocationIncomplete: a block is missing or cannot be loaded.
     """
     problems: list[str] = []
-    url = cfg.url or ""
-    base: dict[str, Any] = {}
     if cfg.block is not None:
-        try:
-            url, settings = _lookup("fs", cfg.block, "RemoteFileSystem", f"{cfg.origin}.block")
-            base = dict(settings or {})
-        except _MissingBlock as e:
-            problems.append(e.problem)
+        url, base = _block(cfg.block, f"{cfg.origin}.block", problems)
+    else:
+        url, base = _expand(cfg.url or "", f"{cfg.origin}.url", problems), {}
     options = _merge(base, _options(cfg, problems))
-    url = _expand(url, f"{cfg.origin}.url", problems)
-    options = _expand(options, f"{cfg.origin}.storage_options", problems)
     if not problems and not (isinstance(url, str) and url):
         problems.append(f"{cfg.origin}.url: resolves to an empty URL")
     if not problems and cfg.is_first and server_only(url):

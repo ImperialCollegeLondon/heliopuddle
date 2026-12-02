@@ -180,8 +180,9 @@ without a restart.
 
 **STO-19 (M7)** **Prefect RemoteFileSystem blocks.** `block: <name>` on a storage
 location loads a Prefect `RemoteFileSystem` block: `basepath` is the `url` and
-`settings` the `storage_options`. Inline `storage_options` are merged over the
-block's settings and placeholders are then expanded. `block` with `url` is a
+`settings` the `storage_options`. Placeholders in the block's values and in
+the inline `storage_options` are expanded (each once: a secret's own value is
+never expanded), then the inline options are merged over the block's settings. `block` with `url` is a
 config error. A missing block marks the storage location `incomplete`
 (STO-18). When the root a block (or a whole-URL Secret) resolves to changes,
 even after startup, the storage location is reset as for a changed `url`
