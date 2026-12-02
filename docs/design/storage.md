@@ -108,10 +108,12 @@ settings key by key (nested mappings merge recursively).
 
 Because that configured `url` does not change when a block's base path (or a
 whole-URL Secret) does, a moved root is detected on open instead:
-`stores.note_resolved_root` (called by `store_for` and the index's
-`resolve_location`) compares the credential-free resolved root
-(`credentials.root_identity`: scheme, host, port and path) with
-`storage_location.resolved_root`. The first one is recorded; a different one
+`stores.note_root` (called by `store_for` with the root of the store it
+opened, and by the index's `resolve_location`) compares the credential-free
+resolved root (`credentials.root_identity`: scheme, host, port and path)
+with `storage_location.resolved_root`, read under the row lock the reset
+takes, so processes that see the same move reset once. The first one is
+recorded; a different one
 resets the storage location exactly as a changed `url` does
 (`models.storage_location_moved`: copies pending re-check, generations
 bumped, index progress dropped). A per-process cache skips the database while

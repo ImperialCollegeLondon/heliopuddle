@@ -133,9 +133,11 @@ DB checkpoint is authoritative. A stale scheduled continuation cannot
 restart an already-completed or replaced chain. With retrigger disabled,
 the next manual run reads the same saved checkpoint.
 Checkpoint and completion writes also check the active storage location's
-URL under a row lock. An old in-flight chain cannot resurrect progress that
-a concurrent storage URL change reset; it fails clearly and leaves the new
-root to adoption.
+URL, and its `resolved_root` as noted when the run started (a block's base
+path can move without the URL changing, STO-19), under a row lock. An old
+in-flight chain cannot resurrect progress that a concurrent storage URL
+change or root move reset; it fails clearly and leaves the new root to
+adoption.
 
 Committed batches that add or change files best-effort trigger matching rules;
 indexing continues to track files marked ignored from rules.

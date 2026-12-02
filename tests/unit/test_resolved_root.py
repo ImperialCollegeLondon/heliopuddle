@@ -154,12 +154,9 @@ def test_nothing_is_noted_while_the_block_is_missing(ctx: AppContext, blocks: Fa
     assert _row(ctx).resolved_root is None
 
 
-@pytest.mark.req("STO-19", "SVC-12")
-def test_a_changed_url_forgets_the_resolved_root(
-    ctx: AppContext, blocks: FakeResolver, tmp_path: Path
-) -> None:
-    """A changed configured ``url`` resets once; the first open after it only records."""
-    (tmp_path / "a").mkdir()
+def _offsite_file(ctx: AppContext, tmp_path: Path) -> tuple[int, int]:
+    """A copy in ``offsite`` (root ``a``): its storage location id and generation."""
+    (tmp_path / "a").mkdir(exist_ok=True)
     data = b"offsite data"
     (tmp_path / "a" / "x.dat").write_bytes(data)
     with TestClient(create_api(ctx)) as client:
@@ -175,6 +172,15 @@ def test_a_changed_url_forgets_the_resolved_root(
     assert created.status_code == 201, created.text
     row = _row(ctx)
     [(_, generation)] = _copies(ctx, row.id)
+    return row.id, generation
+
+
+@pytest.mark.req("STO-19", "SVC-12")
+def test_a_changed_url_forgets_the_resolved_root(
+    ctx: AppContext, blocks: FakeResolver, tmp_path: Path
+) -> None:
+    """A changed configured ``url`` resets once; the first open after it only records."""
+    sl_id, generation = _offsite_file(ctx, tmp_path)
 
     blocks.filesystems["other-fs"] = (f"file://{tmp_path / 'b'}", {})
     cfg = ctx.storage_location_config("demo", "offsite")
@@ -182,9 +188,94 @@ def test_a_changed_url_forgets_the_resolved_root(
     cfg.block = "other-fs"
     ctx.sync_config()  # the configured url changed: one reset
     assert _row(ctx).resolved_root is None
-    assert _copies(ctx, row.id) == [("pending", generation + 1)]
+    assert _copies(ctx, sl_id) == [("pending", generation + 1)]
 
     stores._seen_roots.clear()  # pyright: ignore[reportPrivateUsage]
     stores.store_for(ctx, "demo", "offsite")
     assert _row(ctx).resolved_root == f"file://{tmp_path / 'b'}"
-    assert _copies(ctx, row.id) == [("pending", generation + 1)]  # not reset again
+    assert _copies(ctx, sl_id) == [("pending", generation + 1)]  # not reset again
+
+
+@pytest.mark.req("STO-19", "SVC-12")
+def test_a_move_already_recorded_by_another_process_is_not_reset_again(
+    ctx: AppContext,
+    blocks: FakeResolver,
+    clock: Clock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The row is compared after it is locked, not as read before the lock."""
+    from sqlalchemy.orm.attributes import set_committed_value
+
+    sl_id, generation = _offsite_file(ctx, tmp_path)
+    blocks.filesystems["offsite-fs"] = (f"file://{tmp_path / 'b'}", {})
+    clock.now += creds.CACHE_TTL + 1
+    stores.store_for(ctx, "demo", "offsite")  # "another process" resets and records b
+    assert _copies(ctx, sl_id) == [("pending", generation + 1)]
+
+    stores._seen_roots.clear()  # pyright: ignore[reportPrivateUsage]  # this process
+    real = models.get_storage_location
+
+    def stale(session, project, name):  # type: ignore[no-untyped-def]
+        row = real(session, project, name)
+        if row is not None:  # read before the other process committed its move
+            set_committed_value(row, "resolved_root", f"file://{tmp_path / 'a'}")
+        return row
+
+    monkeypatch.setattr(models, "get_storage_location", stale)
+    stores.store_for(ctx, "demo", "offsite")
+    assert _copies(ctx, sl_id) == [("pending", generation + 1)]  # not reset twice
+
+
+@pytest.mark.req("STO-19")
+def test_the_recorded_root_is_that_of_the_store_returned(
+    ctx: AppContext, blocks: FakeResolver, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``store_for`` resolves once: the root recorded is the one it opened."""
+
+    def other(cfg):  # type: ignore[no-untyped-def]
+        return f"file://{tmp_path / 'elsewhere'}", {}
+
+    monkeypatch.setattr(stores, "resolve", other, raising=False)
+    store = stores.store_for(ctx, "demo", "offsite")
+    assert _row(ctx).resolved_root == root_identity(store.url) == f"file://{tmp_path / 'a'}"
+
+
+@pytest.mark.req("STO-19", "SVC-12")
+def test_index_progress_is_not_recorded_over_a_move(
+    ctx: AppContext, blocks: FakeResolver, clock: Clock, tmp_path: Path
+) -> None:
+    """An index run that started before the block's root moved records no progress."""
+    from datetime import UTC, datetime
+
+    from heliopuddle.server.models import index as index_db
+    from heliopuddle.server.services.index_diff import resolve_location
+
+    sl_id, _ = _offsite_file(ctx, tmp_path)
+    loc = resolve_location(ctx, "demo", "offsite")
+    assert loc.resolved_root == f"file://{tmp_path / 'a'}"
+    checkpoint = index_db.IndexCheckpoint(started_at=datetime.now(UTC))
+
+    blocks.filesystems["offsite-fs"] = (f"file://{tmp_path / 'b'}", {})
+    clock.now += creds.CACHE_TTL + 1
+    stores.store_for(ctx, "demo", "offsite")  # the move resets progress
+
+    guard = {"expected_url": loc.config.display_url, "expected_root": loc.resolved_root}
+    changed = pytest.raises(RuntimeError, match="changed while indexing")
+    with changed, ctx.write_session() as session:
+        index_db.save_index_checkpoint(session, sl_id, "full", checkpoint, **guard)
+    with changed, ctx.write_session() as session:
+        index_db.record_index_progress(session, sl_id, "full", checkpoint.started_at, **guard)
+    with ctx.sessionmaker() as session:
+        assert models.get_index_progress(session, [sl_id]) == {}
+    # a run that started after the move records as usual
+    fresh = resolve_location(ctx, "demo", "offsite")
+    with ctx.write_session() as session:
+        index_db.record_index_progress(
+            session,
+            sl_id,
+            "full",
+            checkpoint.started_at,
+            expected_url=fresh.config.display_url,
+            expected_root=fresh.resolved_root,
+        )

@@ -29,6 +29,9 @@ from heliopuddle.storage.credentials import (
 def store_for(ctx: AppContext, project: str, storage_location: str) -> StorageLocation:
     """Open a configured storage location.
 
+    A block-configured storage location's root is noted from the store
+    opened here (:func:`note_root`), so the root recorded is the one returned.
+
     Args:
         ctx: the app context.
         project: project name.
@@ -42,7 +45,8 @@ def store_for(ctx: AppContext, project: str, storage_location: str) -> StorageLo
     if cfg is None:
         raise LookupError(f"storage location {project}/{storage_location} is not in config")
     store = open_location(cfg)
-    note_resolved_root(ctx, project, cfg)
+    if cfg.uses_blocks:
+        note_root(ctx, project, cfg.name, root_identity(store.url))
     return store
 
 
@@ -51,17 +55,10 @@ _seen_lock = threading.Lock()
 
 
 def note_resolved_root(ctx: AppContext, project: str, cfg: StorageLocationConfig) -> None:
-    """Reset a block-configured storage location whose resolved root changed (STO-19, SVC-12).
+    """Resolve a block-configured storage location and note its root (:func:`note_root`).
 
-    A storage location configured through Prefect blocks keeps its configured
-    ``url`` (``prefect-block:<name>`` or a placeholder) when the block's base
-    path changes, so the move is detected here instead, on every open: the
-    credential-free root (:func:`root_identity`) is compared with the one
-    stored in ``storage_location.resolved_root``. The first one is recorded; a
-    different one resets the copies exactly as a changed ``url`` does. A
-    per-process cache skips the database while the root is unchanged. Nothing
-    happens for storage locations without blocks (``sync_config`` covers them)
-    or while the blocks cannot be resolved.
+    Nothing happens for storage locations without blocks (``sync_config``
+    covers them) or while the blocks cannot be resolved.
 
     Args:
         ctx: the app context.
@@ -74,15 +71,37 @@ def note_resolved_root(ctx: AppContext, project: str, cfg: StorageLocationConfig
         url, _options = resolve(cfg)
     except StorageLocationIncomplete:
         return
-    identity = root_identity(url)
-    key = (project, cfg.name)
+    note_root(ctx, project, cfg.name, root_identity(url))
+
+
+def note_root(ctx: AppContext, project: str, storage_location: str, identity: str) -> None:
+    """Reset a block-configured storage location whose resolved root changed (STO-19, SVC-12).
+
+    A storage location configured through Prefect blocks keeps its configured
+    ``url`` (``prefect-block:<name>`` or a placeholder) when the block's base
+    path changes, so the move is detected here instead, on every open: the
+    credential-free root (:func:`root_identity`) is compared with the one
+    stored in ``storage_location.resolved_root``, read under a row lock so
+    that two processes seeing the same move reset once. The first one is
+    recorded; a different one resets the copies exactly as a changed ``url``
+    does. A per-process cache skips the database while the root is unchanged.
+
+    Args:
+        ctx: the app context.
+        project: project name.
+        storage_location: storage location name.
+        identity: the credential-free root it resolves to now.
+    """
+    key = (project, storage_location)
     with _seen_lock:
         if _seen_roots.get(key) == identity:
             return
     with ctx.write_session() as session:
-        row = models.get_storage_location(session, project, cfg.name)
+        row = models.get_storage_location(session, project, storage_location)
         if row is None:
             return
+        # Compare what is committed now, under the lock the reset takes.
+        session.refresh(row, with_for_update={"key_share": True})
         if row.resolved_root is not None and row.resolved_root != identity:
             models.storage_location_moved(session, row, project, row.resolved_root, identity)
         row.resolved_root = identity
@@ -131,4 +150,11 @@ def observe(store: StorageLocation, path: str) -> Observation | None:
     return Observation(size=after.size, mtime=after.mtime, hash=digest)
 
 
-__all__ = ["Observation", "ObservationChanged", "note_resolved_root", "observe", "store_for"]
+__all__ = [
+    "Observation",
+    "ObservationChanged",
+    "note_resolved_root",
+    "note_root",
+    "observe",
+    "store_for",
+]
