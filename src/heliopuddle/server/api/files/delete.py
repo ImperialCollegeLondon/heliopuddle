@@ -14,16 +14,17 @@ from heliopuddle.server.api.deps import (
     file_project,
     requires,
 )
-from heliopuddle.server.api.errors import busy
+from heliopuddle.server.api.errors import BUSY, INCOMPLETE, busy
 from heliopuddle.server.api.files._shared import read_file
 from heliopuddle.server.auth.roles import ROLE_DELETER
 from heliopuddle.server.schemas import (
     Busy,
     FileRead,
+    StorageLocationIncompleteError,
 )
 from heliopuddle.server.services.delete import delete_file
+from heliopuddle.storage import StorageBusyError
 from heliopuddle.storage.credentials import StorageLocationIncomplete
-from heliopuddle.storage.rclone import RcloneBusyError
 
 router = APIRouter()
 
@@ -35,8 +36,13 @@ logger = logging.getLogger(__name__)
     dependencies=[Depends(requires(ROLE_DELETER, project_of=file_project))],
     response_model=FileRead,
     responses={
-        409: {"model": Busy, "description": "Another operation owns a copy (Retry-After)"},
+        409: {
+            "model": Busy | StorageLocationIncompleteError,
+            "description": f"Another operation owns a copy (Retry-After); or {INCOMPLETE} "
+            "(the other copies are deleted; retry later)",
+        },
         500: {"description": "The delete failed unexpectedly"},
+        503: {"description": f"The delete could not wait any longer: {BUSY}"},
     },
 )
 def remove_file(file_id: int, ctx: Ctx, user: User) -> FileRead | JSONResponse:
@@ -60,7 +66,7 @@ def remove_file(file_id: int, ctx: Ctx, user: User) -> FileRead | JSONResponse:
         raise HTTPException(status_code=404, detail=f"file {file_id} not found") from None
     except models.CopyBusy as e:
         return busy(e.copy_id, e.deadline)
-    except (RcloneBusyError, StorageLocationIncomplete):
+    except (StorageBusyError, StorageLocationIncomplete):
         raise  # global handlers: 503 with Retry-After, 409 storage_location_incomplete
     except Exception as e:
         logger.error("delete_file(%s) failed (%s)", file_id, type(e).__name__)

@@ -6,9 +6,11 @@ from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
 
 from heliopuddle.server.api.deps import requires, upload_project
+from heliopuddle.server.api.errors import INCOMPLETE
 from heliopuddle.server.api.uploads._shared import not_current
 from heliopuddle.server.auth.roles import ROLE_WRITER
 from heliopuddle.server.models import uploads as uploads_db
+from heliopuddle.server.schemas import StorageLocationIncompleteError
 from heliopuddle.server.services.upload import (
     RepairResult,
     abort_upload,
@@ -22,7 +24,10 @@ router = APIRouter()
     dependencies=[Depends(requires(ROLE_WRITER, project_of=upload_project))],
     status_code=204,
     responses={
-        409: {"description": "The token is not current"},
+        409: {
+            "model": StorageLocationIncompleteError,
+            "description": f"The token is not current; or {INCOMPLETE} (retry abort)",
+        },
         503: {"description": "The abort did not finish; the reservation will be repaired"},
     },
 )

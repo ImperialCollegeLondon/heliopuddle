@@ -168,3 +168,18 @@ def test_storage_location_page_warns_without_javascript() -> None:
     assert "/blocks" not in banner  # no Prefect UI URL known: no link
     ok = ui_client(_incomplete_factory()).get("/projects/demo/storage/ingest").text
     assert "sl-incomplete" not in ok
+
+
+@pytest.mark.req("STO-18", "STO-20")
+def test_openapi_documents_incomplete_and_busy_storage(ctx: AppContext) -> None:
+    paths = create_api(ctx).openapi()["paths"]
+    for path, method in [
+        ("/files/{file_id}", "delete"),
+        ("/files/{file_id}/content", "get"),
+        ("/files/{file_id}/preview", "get"),
+        ("/uploads/{token}/complete", "post"),
+        ("/uploads/{token}/content", "put"),
+    ]:
+        responses = paths[path][method]["responses"]
+        assert "storage_location_incomplete" in responses["409"]["description"], path
+        assert "rclone_busy" in responses["503"]["description"], path

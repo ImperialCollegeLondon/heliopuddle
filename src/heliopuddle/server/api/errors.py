@@ -28,9 +28,18 @@ from heliopuddle.server.services.rule_control import (
 )
 from heliopuddle.server.services.runs import RunSubmitError
 from heliopuddle.settings import Settings
+from heliopuddle.storage import StorageBusyError, wait_limit
 from heliopuddle.storage.credentials import StorageLocationIncomplete
-from heliopuddle.storage.rclone import RcloneBusyError, wait_limit
 from heliopuddle.versioning import InvalidVersionError
+
+INCOMPLETE = (
+    "a storage location it needs is incomplete: a Prefect block is missing "
+    "(reason storage_location_incomplete, STO-18)"
+)
+"""OpenAPI description of a ``409 storage_location_incomplete`` answer."""
+
+BUSY = "a storage location's backend is busy (reason rclone_busy, Retry-After, STO-20)"
+"""OpenAPI description of a ``503`` answer for a busy storage backend."""
 
 
 def check_upload_size(settings: Settings, size: int) -> None:
@@ -155,11 +164,11 @@ def install_storage_location_incomplete(app: FastAPI) -> None:
     app.add_exception_handler(StorageLocationIncomplete, _storage_location_incomplete)
 
 
-def _rclone_busy(request: Request, exc: Exception) -> JSONResponse:
+def _storage_busy(request: Request, exc: Exception) -> JSONResponse:
     wait = request.app.state.rclone_wait()
     return JSONResponse(
         status_code=503,
-        content={"detail": f"rclone storage location busy: {exc}", "reason": "rclone_busy"},
+        content={"detail": f"storage location busy: {exc}", "reason": "rclone_busy"},
         headers={"Retry-After": str(max(1, math.ceil(wait)))},
     )
 
@@ -187,4 +196,4 @@ def install_rclone_busy(app: FastAPI, wait: Callable[[], float]) -> None:
     """Bound rclone config waits per request and answer ``503`` when one is busy."""
     app.state.rclone_wait = wait
     app.add_middleware(RcloneWaitMiddleware, wait=wait)
-    app.add_exception_handler(RcloneBusyError, _rclone_busy)
+    app.add_exception_handler(StorageBusyError, _storage_busy)

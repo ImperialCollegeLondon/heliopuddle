@@ -122,6 +122,11 @@ def test_problems_for_config_sources_and_remotes(installed: Settings, tmp_path: 
     assert check("rclone://other/p", {"config_file": str(conf)}) == [
         f"rclone remote 'other' is not defined in config file {str(conf)!r}"
     ]
+    # parsed by the filesystem itself: its remote names and its options
+    assert (
+        "not an rclone remote name" in check("rclone://bad$name/p", {"config_file": str(conf)})[0]
+    )
+    assert "verify" in check("rclone://archive/p", {"config_file": str(conf), "verify": "x"})[0]
 
 
 @pytest.mark.req("STO-20")

@@ -224,9 +224,16 @@ budget), and one nobody holds any more releases its slots without starting
 rcd, or closes when idle.
 Services wait for slots without limit; API requests wait at most
 `HELIOPUDDLE_RCLONE_API_WAIT` (default `30s`) and then answer `503` with
-`reason: rclone_busy` and `Retry-After`. `RcloneBusyError` is a `TimeoutError`
-(an `OSError`), so the content, preview and upload services and routers
-re-raise it before their generic storage-failure handlers. Throughput on one
+`reason: rclone_busy` and `Retry-After`. `RcloneBusyError` derives from the
+generic `heliopuddle.storage.StorageBusyError` (`storage/busy.py`), a
+`TimeoutError` (an `OSError`), so the content, preview, upload and delete
+services and routers re-raise it before their generic storage-failure
+handlers. The server names only the generic `StorageBusyError` and
+`heliopuddle.storage.wait_limit` (in `backends.py`, wrapping the rclone
+package's); apart from its wiring module `server/services/rclone_hooks.py`
+it never imports the rclone package (a unit test checks this). The
+wiring's problem check parses an rclone URL and its options with the
+filesystem itself (`url_to_fs`, `RcloneFileSystem.split`). Throughput on one
 config is serialised cluster-wide.
 
 The lock and the block store are hooks the server registers

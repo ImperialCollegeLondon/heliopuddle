@@ -7,9 +7,7 @@ from fastapi.responses import JSONResponse
 
 from heliopuddle.server import models
 from heliopuddle.server.api.deps import Ctx, User, require_project, requires
-from heliopuddle.server.api.errors import (
-    check_upload_size,
-)
+from heliopuddle.server.api.errors import INCOMPLETE, check_upload_size
 from heliopuddle.server.api.repair import attempt_write
 from heliopuddle.server.api.uploads._shared import read_file
 from heliopuddle.server.auth.roles import ROLE_WRITER
@@ -17,6 +15,7 @@ from heliopuddle.server.models import uploads as uploads_db
 from heliopuddle.server.schemas import (
     Busy,
     FileConflict,
+    StorageLocationIncompleteError,
     UploadRequest,
     UploadReservation,
 )
@@ -33,9 +32,9 @@ router = APIRouter()
     response_model=UploadReservation,
     responses={
         409: {
-            "model": FileConflict | Busy,
+            "model": FileConflict | Busy | StorageLocationIncompleteError,
             "description": "A different file exists at the path, a version override "
-            "differs from its version, or the path is busy",
+            f"differs from its version, or the path is busy; or {INCOMPLETE}",
         },
         404: {"description": "Unknown project or storage location"},
         413: {"description": "The declared size exceeds max_upload_size"},

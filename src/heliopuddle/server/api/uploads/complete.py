@@ -6,13 +6,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 
 from heliopuddle.server.api.deps import Ctx, User, requires, upload_project
-from heliopuddle.server.api.errors import conflict
+from heliopuddle.server.api.errors import BUSY, INCOMPLETE, conflict
 from heliopuddle.server.api.uploads._shared import not_current, read_file
 from heliopuddle.server.auth.roles import ROLE_WRITER
 from heliopuddle.server.models import uploads as uploads_db
 from heliopuddle.server.schemas import (
     FileConflict,
     FileRead,
+    StorageLocationIncompleteError,
 )
 from heliopuddle.server.services.rule_control import notify_file_changes
 from heliopuddle.server.services.upload import (
@@ -30,10 +31,14 @@ router = APIRouter()
     response_model=FileRead,
     responses={
         409: {
-            "model": FileConflict,
-            "description": "The token is not current, or the overwrite did not publish",
+            "model": FileConflict | StorageLocationIncompleteError,
+            "description": "The token is not current, or the overwrite did not publish; "
+            f"or {INCOMPLETE} (the upload is kept, retry complete)",
         },
-        503: {"description": "The object could not be read; the upload is kept, retry complete"},
+        503: {
+            "description": "The object could not be read (the upload is kept, retry "
+            f"complete), or {BUSY}"
+        },
     },
 )
 def complete(token: str, ctx: Ctx, user: User) -> FileRead | JSONResponse:

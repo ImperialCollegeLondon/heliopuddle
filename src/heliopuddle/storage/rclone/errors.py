@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from heliopuddle.storage.busy import StorageBusyError
+
 __all__ = [
     "RcloneBusyError",
     "RcloneConfigError",
@@ -23,7 +25,7 @@ class RcloneConfigError(ValueError):
     """An rclone config is invalid, e.g. two configs of one session define the same remote."""
 
 
-class RcloneBusyError(TimeoutError):
+class RcloneBusyError(StorageBusyError):
     """The lock of an rclone config was not free within the allowed wait (STO-20)."""
 
 
