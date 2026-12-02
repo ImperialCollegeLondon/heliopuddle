@@ -193,10 +193,12 @@ def reconcile_rule(
 
     Full mode, batch by batch with ``options.pause_between_runs`` between
     batches, holding the rule's concurrency limit. Unlike :func:`run_rule` it
-    never schedules a successor, never stores a checkpoint on the calling
-    flow run and never records rule progress, so a file that failed is never
-    passed by the rule's incremental watermark. A disabled rule does nothing.
-    See docs/design/rules.md#reconcile-m5.
+    never schedules a successor and never stores a checkpoint on the calling
+    flow run. Like it, it records rule progress (watermark, and last success
+    once no work remains) after each batch, but only until a file fails, so
+    a failed file is never passed by the rule's incremental watermark. A dry
+    run records nothing. A disabled rule does nothing. See
+    docs/design/rules.md#reconcile-m5.
 
     Args:
         project: project name.
@@ -229,6 +231,13 @@ def reconcile_rule(
         spec_hash=rule_spec_hash(resolved),
     )
     pause = config.options.pause_between_runs.total_seconds()
+    failures: list[rule_db.RuleCandidate] = []
+
+    def failure(candidate: rule_db.RuleCandidate, error: Exception) -> None:
+        failures.append(candidate)
+        if on_failure is not None:
+            on_failure(candidate, error)
+
     while True:
         # Hold the rule's slot per batch, not across pauses, so scheduled and
         # triggered runs interleave; re-check enablement before every batch so
@@ -236,13 +245,22 @@ def reconcile_rule(
         with hp_concurrency(lock):
             if not _enabled(ctx, resolved):
                 return summaries or disabled
-            summary, failed = _process(
-                ctx, resolved, checkpoint, dry_run=config.options.dry_run, on_failure=on_failure
+            summary, _ = _process(
+                ctx, resolved, checkpoint, dry_run=config.options.dry_run, on_failure=failure
             )
-            if failed:
+            if failures and on_failure is None:
                 raise RuntimeError(f"rule {rule} failed: {summary.outcomes}")
             summary.remaining = bool(_candidates(ctx, resolved, checkpoint, 1))
             summaries.append(summary)
+            if not failures and not config.options.dry_run:
+                with ctx.write_session() as session:
+                    rule_db.record_progress(
+                        session,
+                        resolved.project_id,
+                        rule,
+                        checkpoint.watermark,
+                        completed_at=None if summary.remaining else checkpoint.selected_at,
+                    )
         if not summary.remaining:
             return summaries
         if pause:
