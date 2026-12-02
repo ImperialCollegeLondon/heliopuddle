@@ -126,13 +126,19 @@ placeholders is stored unresolved. Inline options are merged over the block's
 settings key by key (nested mappings merge recursively). Each source (the
 `url`, the inline options, the block's `basepath` and `settings`) is expanded
 exactly once, so a placeholder inside a Secret's value is literal text; a
-string naming several missing blocks reports every one of them.
+string naming several missing blocks reports every one of them. Secrets are
+substituted into a URL verbatim, so one holding `/`, `?`, `#`, `@` or `[` can
+break it; a URL that resolves from blocks but cannot be parsed (`urlsplit`
+and its port) makes the storage location incomplete with a message, which
+quotes neither the URL nor the error, saying to move the credential into
+`storage_options` or percent-encode it.
 
 Because that configured `url` does not change when a block's base path (or a
 whole-URL Secret) does, a moved root is detected on open instead:
 `stores.note_resolved_root` (called by `store_for` and the index's
 `resolve_location`) compares the credential-free resolved root
-(`credentials.root_identity`: scheme, host, port and path) with
+(`credentials.root_identity`: scheme, host, port and path; it never raises,
+and gives `unparseable:<scheme>` for a URL that cannot be parsed) with
 `storage_location.resolved_root`. The first one is recorded; a different one
 resets the storage location exactly as a changed `url` does
 (`models.storage_location_moved`: copies pending re-check, generations

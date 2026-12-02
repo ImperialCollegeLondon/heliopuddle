@@ -299,3 +299,32 @@ def test_secret_looking_block_settings_and_basepath_password_are_redacted(
     text = "basepw-123 settings-pw nested-sk AccountName=x;AccountKey=abc sv=2020&sig=zzz"
     assert redact_text(text) == "*** *** *** *** ***"
     assert redact_text("public-value eu-west-9") == "public-value eu-west-9"
+
+
+# --- reserved characters in a URL credential ------------------------------------
+
+
+@pytest.mark.req("STO-18", "STO-19")
+@pytest.mark.parametrize("password", ["p/ss", "p#ss", "p?ss", "a[b"])
+def test_a_secret_that_breaks_the_url_makes_the_location_incomplete(
+    blocks: FakeResolver, password: str
+) -> None:
+    blocks.secrets["pw"] = password
+    cfg = _cfg(url="sftp://u:{{ prefect.blocks.secret.pw }}@host:22/data")
+    with pytest.raises(creds.StorageLocationIncomplete) as error:
+        creds.open_location(cfg)
+    (problem,) = error.value.problems
+    assert problem.startswith("storage location 'remote'.url: the resolved URL cannot be parsed")
+    assert "percent-encode" in problem and "storage_options" in problem
+    assert password not in problem
+    assert creds.location_problems(cfg) == [problem]
+
+
+@pytest.mark.req("STO-19")
+@pytest.mark.parametrize(
+    "url", ["sftp://u:p/ss@host/data", "sftp://u:p#ss@host/x", "sftp://[bad/x", "s://h:99999/x"]
+)
+def test_root_identity_never_raises_or_leaks(url: str) -> None:
+    identity = creds.root_identity(url)
+    assert "ss" not in identity and "p#" not in identity
+    assert creds.root_identity("u://a:p[ss@host/x") == "unparseable:u"

@@ -116,6 +116,12 @@ holds a JSON object (or array), so one Secret block can supply a whole mapping:
     storage_options: "{{ prefect.blocks.secret.azure-archive }}"   # {"connection_string": "..."}
 ```
 
+A secret is put into a URL as it is. If it holds a character with a meaning in
+URLs (`/`, `?`, `#`, `@`, `[`, ...), the URL breaks: the storage location is
+then incomplete, with a message saying so. Put such a password in
+`storage_options` instead (`password: "{{ prefect.blocks.secret.<name> }}"`),
+or store it percent-encoded (`/` as `%2F`) in the Secret.
+
 Placeholders and `${VAR}` can be mixed in one value, for example
 `url: "sftp://${SFTP_USER}:{{ prefect.blocks.secret.sftp-password }}@host/data"`.
 To write a literal `{{` or `}}` in the file in `url` or `storage_options` (or in

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -351,6 +352,9 @@ def resolve(cfg: StorageLocationConfig) -> tuple[str, dict[str, Any]]:
     else:
         url, base = _expand(cfg.url or "", f"{cfg.origin}.url", problems), {}
     options = _merge(base, _options(cfg, problems))
+    if not problems and cfg.uses_blocks:
+        field = f"{cfg.origin}.block" if cfg.block is not None else f"{cfg.origin}.url"
+        problems.extend(_url_problems(url, field))
     if not problems and not (isinstance(url, str) and url):
         problems.append(f"{cfg.origin}.url: resolves to an empty URL")
     if not problems and cfg.is_first and server_only(url):
@@ -363,6 +367,34 @@ def resolve(cfg: StorageLocationConfig) -> tuple[str, dict[str, Any]]:
     if problems:
         raise StorageLocationIncomplete(problems)
     return url, options
+
+
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}(?=:)")
+
+
+def _parse(url: str) -> tuple[str, str, str]:
+    """``(scheme, host[:port], path)`` of ``url``; raises ValueError if it cannot be parsed."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    if parts.port is not None:
+        host = f"{host}:{parts.port}"
+    return parts.scheme, host, parts.path
+
+
+def _url_problems(url: Any, field: str) -> list[str]:
+    """A URL resolved from blocks that cannot be parsed (a credential broke it)."""
+    if not isinstance(url, str):
+        return [f"{field}: resolves to a {type(url).__name__}, not a URL"]
+    try:
+        _parse(url)
+    except ValueError:
+        # Never quote the URL or the error: either may hold the credential.
+        return [
+            f"{field}: the resolved URL cannot be parsed, probably because a credential "
+            "in it holds a reserved character such as '/', '?', '#', '@' or '['; put the "
+            "credential in storage_options instead, or percent-encode it in the Secret"
+        ]
+    return []
 
 
 def _check(url: str, options: dict[str, Any]) -> list[str]:
@@ -411,13 +443,18 @@ def root_identity(url: str) -> str:
     """A storage location root without credentials: scheme, host, port and path.
 
     User info (and any password), query and fragment are dropped, so the value
-    is safe to store and compare (STO-19).
+    is safe to store and compare (STO-19). Never raises: a URL that cannot be
+    parsed (a credential with a reserved character broke it) gives
+    ``unparseable:<scheme>``, since any other part might hold the credential.
+    :func:`resolve` reports such a URL as a problem, so it is not normally
+    recorded.
 
     Args:
         url: a resolved storage URL.
     """
-    parts = urlsplit(url)
-    host = parts.hostname or ""
-    if parts.port is not None:
-        host = f"{host}:{parts.port}"
-    return urlunsplit((parts.scheme, host, parts.path.rstrip("/"), "", ""))
+    try:
+        scheme, host, path = _parse(url)
+    except ValueError:
+        scheme = _SCHEME.match(url)
+        return "unparseable:" + (scheme.group(0) if scheme else "")
+    return urlunsplit((scheme, host, path.rstrip("/"), "", ""))
