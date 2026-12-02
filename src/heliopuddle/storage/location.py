@@ -7,6 +7,7 @@ per backend is in :mod:`heliopuddle.storage.backends`.
 from __future__ import annotations
 
 import contextlib
+import logging
 import posixpath
 import shutil
 from collections.abc import Callable, Iterator, Mapping
@@ -35,6 +36,8 @@ from heliopuddle.storage.paths import (
     staging_path,
     strip_path_prefix,
 )
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "TEMP_SUFFIX",
@@ -445,7 +448,11 @@ class StorageLocation:
         if info.get("type") == "directory" or not name or name.endswith("/"):
             return None
         stripped = str(self.fs._strip_protocol(name))  # pyright: ignore[reportPrivateUsage]
-        rel = stripped[len(root) :] if stripped.startswith(root) else stripped
+        if not stripped.startswith(root):
+            # Not addressable as a path below the root: never guess one.
+            logger.warning("skipping listed object outside the root %r: %r", self.root, stripped)
+            return None
+        rel = stripped[len(root) :]
         if not rel:
             return None
         return ListEntry(

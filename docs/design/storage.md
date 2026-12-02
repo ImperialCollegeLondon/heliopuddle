@@ -389,7 +389,9 @@ The mapping lives only in `StorageLocation` (helpers in
   paths (`<prefix>/<rel>`); a listing prefix that is the folder or one of its
   parents lists the whole root (`listing_scope`), one outside it lists
   nothing, so the index adopts what it finds as `upload_mirror/...` and
-  `index.incremental_prefixes` keep working;
+  `index.incremental_prefixes` keep working. A listed name that is not below
+  the root cannot be mapped to a path, so it is skipped with a warning rather
+  than guessed;
 - staging names (`<path>.<token>.hp-tmp`) are project paths too, so they land
   next to the file inside the root.
 

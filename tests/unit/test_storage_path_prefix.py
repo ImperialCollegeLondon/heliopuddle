@@ -176,3 +176,19 @@ def test_names_starting_with_two_dots_are_ordinary(tmp_path: Path) -> None:
             plain.full_path(escaping)
         with pytest.raises(ValueError, match="escapes"):
             list(plain.list_files(escaping))
+
+
+def test_a_listed_name_outside_the_root_is_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    loc = StorageLocation(f"file://{tmp_path}", path_prefix="upload_mirror")
+    loc.write("upload_mirror/x.csv", io.BytesIO(b"x"))
+    real_ls = loc.fs.ls
+
+    def ls(path: str, detail: bool = True, **kwargs: object) -> object:
+        entries = real_ls(path, detail=detail, **kwargs)
+        return [*entries, {"name": "/elsewhere/y.csv", "type": "file", "size": 1}]
+
+    monkeypatch.setattr(loc.fs, "ls", ls)
+    assert [e.path for e in loc.list_files()] == ["upload_mirror/x.csv"]
+    assert "/elsewhere/y.csv" in caplog.text
