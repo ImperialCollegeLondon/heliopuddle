@@ -174,52 +174,84 @@ refresh token, whereas an OAuth refresh token "can be used ... only once".
 
 ### Sessions: one rcd per config, started locally
 
-Every rclone call runs in an **rclone session**
+Every rclone call runs in the **rclone session** of its config
 (`heliopuddle/storage/rclone/session.py`):
 
 1. take one slot of the Prefect global concurrency limit `rclone:<config>`
    (limit 1, created on first use; `<config>` is the block name or
-   `file:<first 12 hex of the sha256 of the absolute path>`, since limit names cannot contain `/`) for every config the session needs;
-2. write the configs into a private temp config (0600 in a 0700 directory;
-   duplicate remote names are a config error) and start
-   `rclone rcd --rc-serve` on a Unix socket in that directory, with a random
-   user and password;
-3. run the calls;
-4. stop rcd, save each config whose contents changed (a refreshed OAuth
-   token) back to its block or file, even after a failure, delete the temp
-   directory and release the slots.
+   `file:<first 12 hex of the sha256 of the absolute path>`, since limit names cannot contain `/`);
+2. copy the config into a private temp config (0600 in a 0700 directory) and
+   start `rclone rcd --rc-serve` on a Unix socket in that directory, with a
+   random user and password;
+3. run the calls, saving what rclone changes in the temp config (a refreshed
+   OAuth token) back to the block or file as soon as it changes;
+4. stop rcd, save rclone's changes once more, even after a failure, delete
+   the temp directory and release the slot.
 
 So across every process and node, at most one rcd uses a given config, and
-refreshed tokens are never lost or raced (a Box OAuth refresh token is single
-use). Different configs, normally different projects, run in parallel.
+refreshed tokens are never raced (a Box OAuth refresh token is single use).
+Different configs, normally different projects, run in parallel.
 
-A process can hold several sessions, each over exactly the configs its first
-caller asked for (never merged with other callers' configs, so two configs
-that both define a remote such as `archive` never collide unless one caller
-uses both). A session is shared by every caller in the process that needs a
-subset of its configs (reference counted) and closed `HELIOPUDDLE_RCLONE_IDLE`
-(default `2s`) after its last use, so a batch of calls pays for one rcd start.
-A caller whose configs overlap no session opens its own, in parallel with the
-others. Only overlapping configs wait: a caller needing a config that an
-overlapping session lacks marks that session draining (no new callers join
-it), waits for it to close and tries again. A thread already holding a
-session that lacks a config it now needs gets an error at once instead of
-waiting for itself. The slots are held by a session thread for the session's
-life; Prefect renews their lease, and a dead holder's lease expires.
+A session has exactly one config (every storage location names one; nothing
+uses several configs at once, so there is no merging of configs and no
+duplicate-remote rule). A process has at most one session per config, shared
+by every caller in the process (reference counted) and closed
+`HELIOPUDDLE_RCLONE_IDLE` (default `2s`) after its last use, so a batch of
+calls pays for one rcd start. A thread that uses two configs at once (a copy
+between them) has two sessions and never waits for itself. The slot is held
+by a session thread for the session's life; Prefect renews its lease, and a
+dead holder's lease expires.
 
-One deadline bounds every wait of a call: for an overlapping session to close,
-for the slots (a new session's thread gets the caller's remaining time) and
-for rcd to be ready. A caller out of time drops only its own reference: a
-session other callers hold or are starting keeps going (a caller with a longer
-budget whose shared session gave up on its slots tries again within its own
-budget), and one nobody holds any more releases its slots without starting
-rcd, or closes when idle.
-Services wait for slots without limit; API requests wait at most
-`HELIOPUDDLE_RCLONE_API_WAIT` (default `30s`) and then answer `503` with
-`reason: rclone_busy` and `Retry-After`. `RcloneBusyError` is a `TimeoutError`
-(an `OSError`), so the content, preview and upload services and routers
-re-raise it before their generic storage-failure handlers. Throughput on one
-config is serialised cluster-wide.
+The session thread wakes every second (`poll`) and:
+
+- **saves refreshed tokens promptly.** When the temp config's modification
+  time or size changes it saves rclone's changes at once
+  (`writeback.ConfigSync`), so a process killed later (SIGKILL, out of
+  memory) does not lose a single-use refresh token. A save reloads the block
+  or file and applies only the keys rclone changed, per remote and key; a key
+  that was also edited in the source since the session read it keeps the
+  source's value (logged as a warning), and other edits made meanwhile are
+  kept. A failure to read the temp config or to save is logged and recorded
+  in the session's `writeback_errors`; stopping rcd and saving are
+  independent, so a failed stop never skips the final save.
+- **replaces a dead rcd.** If rcd has exited, the session closes at once
+  (releasing the slot) even while callers hold it; their calls fail, and the
+  next call starts a new session. A call that could not connect to rcd
+  (`RcdUnreachable`: it never reached rcd, so repeating it is safe) closes a
+  session whose rcd has exited and is retried once in a new session.
+- **gives the lock up after `HELIOPUDDLE_RCLONE_MAX_HOLD`** (default `5m`).
+  Otherwise calls arriving within `idle` of each other would keep the slot
+  forever and starve every other node. After `max_hold` the session drains:
+  no new caller joins it (except threads already inside it, so a nested use
+  never waits for itself), the calls inside finish, it closes and releases
+  the slot, and the next caller starts a new session and waits for the slot
+  again. A session closed this way leaves a handover of 10s
+  (`rclone_hooks.HANDOVER`) before this process asks for the slot again;
+  Prefect waiters poll the limit (`Retry-After` up to 30s), so another
+  node's turn is likely, not guaranteed. A caller arriving while a session
+  drains waits for its calls to finish (a long copy included).
+
+One deadline bounds every wait of a call: for a draining or closing session,
+the handover, the slot (a new session's thread gets the caller's remaining
+time) and rcd to be ready. A caller out of time drops only its own
+reference: a session other callers hold or are starting keeps going (a caller
+with a longer budget whose shared session gave up on its slot tries again
+within its own budget), and one nobody holds any more releases its slot
+without starting rcd, or closes when idle.
+Services wait for slots without limit; an API request waits at most
+`HELIOPUDDLE_RCLONE_API_WAIT` (default `30s`) **in all**: the deadline is set
+when the request starts (`wait_limit`, in `waits.py`) and shared by every
+rclone call of the request (a delete touching several copies, a register
+followed by its verify), and then it answers `503` with
+`reason: rclone_busy` and `Retry-After`. Once a response has started
+streaming, a `503` is no longer possible, so the middleware switches the
+request to a fresh limit per call (`wait_per_call`): a download whose client
+pauses longer than `idle`, or that outlives `max_hold`, re-acquires the slot
+at its next read and may wait for it. `RcloneBusyError` is a `TimeoutError`
+(an `OSError`), so the content, preview, upload and delete services and
+routers re-raise it before their generic storage-failure handlers (a busy
+delete leaves its copies owned until the operation lease expires, as any
+interrupted delete). Throughput on one config is serialised cluster-wide.
 
 The lock and the block store are hooks the server registers
 (`set_session_hooks`); without them (unit tests) a process-local lock and the
@@ -271,7 +303,10 @@ configured remote's tokens, so:
 ### Reads and writes
 
 - Reads stream from `--rc-serve` (`GET /[remote:path]/file` with `Range`).
-- Writes spool to a local file in a private (0700) temp directory while
+- Writes spool to a local file in a private (0700) directory under
+  `<data dir>/rclone-spool` (not the system temp directory; the session
+  directories, which hold rcd's Unix socket, stay in the system temp
+  directory because the socket path is limited to about 100 bytes) while
   hashing it (md5); commit is `operations/copyfile` from the spool (rcd runs
   on the same machine), so the size is known and backends without streamed
   uploads (OneDrive/SharePoint) use their normal chunked upload with rclone's
@@ -280,12 +315,13 @@ configured remote's tokens, so:
   source never reaches the remote, abort deletes the spool, and `close()`
   after an abort cannot commit. If the copy or the verification fails, a
   destination the commit created is deleted.
-- Neither a reader nor a writer holds a session between calls: each range
-  read and each commit runs in its own session use (sessions stay open
-  `idle` seconds), so streaming a large source does not hold the config lock,
-  and a copy between two rclone configs in one thread cannot deadlock. A
-  thread that already uses a session and then needs a config it lacks gets an
-  error at once instead of waiting for itself.
+- Neither a reader nor a writer pins a session: each range read and each
+  commit runs in its own session use. The session, and with it the
+  cluster-wide slot, stays open while calls keep arriving within `idle` of
+  each other, for at most `max_hold`; a reader whose client pauses longer
+  than `idle`, or that outlives `max_hold`, starts a new session at its next
+  read and waits for the slot again. A copy between two rclone configs in
+  one thread uses one session per config and cannot deadlock.
 - Copies and moves pass `IgnoreTimes`: rclone otherwise treats an existing
   destination of the same size and modification time as already transferred
   (a move then just deletes the source).

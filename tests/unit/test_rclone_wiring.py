@@ -5,12 +5,14 @@ from __future__ import annotations
 import contextlib
 import shutil
 import stat
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
 from fastapi import FastAPI
+from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 
 from heliopuddle.config import ConfigError, load_project
@@ -21,7 +23,7 @@ from heliopuddle.server.services import rclone_hooks
 from heliopuddle.settings import Settings
 from heliopuddle.storage import backends, rclone
 from heliopuddle.storage import credentials as creds
-from heliopuddle.storage.rclone import session as rclone_session
+from heliopuddle.storage.rclone import waits
 
 REMOTE_CONF = "[archive]\ntype = memory\n"
 
@@ -43,7 +45,7 @@ def installed(settings: Settings, fake_rclone: Path) -> Iterator[Settings]:
     yield configured
     creds.unregister_problem_check(rclone_hooks.rclone_problems)
     rclone.set_session_hooks(None, None)
-    rclone.configure(binary=None, auto_download=True)
+    rclone.configure(binary=None, auto_download=True, max_hold=300, handover=0, spool_dir=None)
     rclone_hooks._installed = False  # pyright: ignore[reportPrivateUsage]
 
 
@@ -163,6 +165,11 @@ def test_install_configures_hooks_and_settings(installed: Settings) -> None:
     assert isinstance(rclone.manager.block_store, rclone_hooks.PrefectConfigBlockStore)
     assert rclone.manager.lock_factory is rclone_hooks.prefect_lock
     assert rclone.find_rclone() == installed.rclone_binary
+    assert rclone.manager.max_hold == 300 and rclone.manager.handover == rclone_hooks.HANDOVER
+    # Uploads spool under the data dir, not /tmp; rcd's socket dir stays short.
+    spool = installed.data_dir / "rclone-spool"
+    assert rclone.manager.spool_dir == str(spool) and rclone.manager.tmp_dir is None
+    assert stat.S_IMODE(spool.stat().st_mode) == 0o700
     # replace=False keeps an earlier install (a flow-run process, or a test's hooks).
     rclone.set_session_hooks(None, None)
     rclone_hooks.install_rclone(installed, replace=False)
@@ -231,7 +238,17 @@ def _busy_app(wait: float) -> FastAPI:
 
     @app.get("/wait")
     def current_wait() -> dict[str, float | None]:
-        return {"wait": rclone_session._WAIT.get()}  # pyright: ignore[reportPrivateUsage]
+        return {"wait": waits.remaining(waits.current_deadline())}
+
+    @app.get("/stream")
+    def stream() -> StreamingResponse:
+        time.sleep(0.6)  # before the response starts: counts against the deadline
+        before = waits.remaining(waits.current_deadline())
+
+        def body() -> Iterator[bytes]:
+            yield f"{before:.2f} {waits.remaining(waits.current_deadline()):.2f}".encode()
+
+        return StreamingResponse(body())
 
     @app.get("/busy")
     def busy() -> None:
@@ -243,11 +260,33 @@ def _busy_app(wait: float) -> FastAPI:
 @pytest.mark.req("STO-20")
 def test_api_requests_wait_a_bounded_time_and_answer_503() -> None:
     with TestClient(_busy_app(7.5)) as client:
-        assert client.get("/wait").json() == {"wait": 7.5}
+        assert 7.0 < client.get("/wait").json()["wait"] <= 7.5
         response = client.get("/busy")
     assert response.status_code == 503
     assert response.headers["Retry-After"] == "8"
     assert response.json()["reason"] == "rclone_busy"
+
+
+@pytest.mark.req("STO-20")
+def test_a_request_shares_one_deadline_until_its_response_streams() -> None:
+    with TestClient(_busy_app(2.0)) as client:
+        before, streaming = map(float, client.get("/stream").text.split())
+    assert before < 1.5  # the time spent in the handler counted
+    assert streaming > 1.8  # once streaming, each read waits the limit afresh
+
+
+@pytest.mark.req("STO-20")
+def test_every_wait_of_a_request_shares_one_deadline() -> None:
+    from heliopuddle.storage.rclone import ConfigSource, RcloneBusyError, manager, wait_limit
+
+    source = ConfigSource("file", "/nowhere/rclone.conf")
+    with manager.lock_factory([source.lock_name], None):  # held "elsewhere"
+        started = time.monotonic()
+        with wait_limit(0.4):
+            for _ in range(3):  # e.g. a delete touching three copies
+                with pytest.raises(RcloneBusyError), manager.use(source):
+                    pass
+        assert time.monotonic() - started < 0.9  # not 3 x 0.4s
 
 
 @pytest.mark.req("STO-05")

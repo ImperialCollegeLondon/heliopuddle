@@ -20,7 +20,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
-from heliopuddle.storage.rclone.errors import RcloneConfigError, RcloneError
+from heliopuddle.storage.rclone.errors import RcdUnreachable, RcloneConfigError, RcloneError
 
 __all__ = ["ALLOWED_ENDPOINTS", "RcClient"]
 
@@ -166,6 +166,7 @@ class RcClient:
 
         Raises:
             PermissionError: ``endpoint`` is not in :data:`ALLOWED_ENDPOINTS`.
+            RcdUnreachable: rcd did not accept the connection (the call never reached it).
             FileNotFoundError, FileExistsError, OSError, RcloneConfigError,
             RcloneError: rcd reported an error (see :func:`error_for`).
         """
@@ -187,6 +188,10 @@ class RcClient:
     ) -> dict[str, Any]:
         try:
             response = self._http.post(f"/{endpoint}", json=params, timeout=timeout)
+        except httpx.ConnectError as e:
+            raise RcdUnreachable(
+                errno.ECONNREFUSED, f"rclone {endpoint}: rcd not reachable: {e}"
+            ) from None
         except httpx.HTTPError as e:
             raise RcloneError(errno.EIO, f"rclone {endpoint}: {type(e).__name__}: {e}") from None
         if response.status_code != 200:
@@ -213,6 +218,10 @@ class RcClient:
         what = f"read {fs}{remote}"
         try:
             response = self._http.get(url, headers={"Range": f"bytes={start}-{end - 1}"})
+        except httpx.ConnectError as e:
+            raise RcdUnreachable(
+                errno.ECONNREFUSED, f"rclone {what}: rcd not reachable: {e}"
+            ) from None
         except httpx.HTTPError as e:
             raise RcloneError(errno.EIO, f"rclone {what}: {type(e).__name__}: {e}") from None
         if response.status_code == 416:

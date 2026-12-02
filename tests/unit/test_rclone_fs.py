@@ -15,7 +15,7 @@ import pytest
 
 from heliopuddle.storage import StorageLocation, backends
 from heliopuddle.storage.location import CreateRoot
-from heliopuddle.storage.rclone import RcloneConfigError, RcloneVerifyError, manager
+from heliopuddle.storage.rclone import RcloneConfigError, RcloneVerifyError, configure, manager
 from heliopuddle.storage.rclone.fs import RcloneFileSystem
 from tests.storage_conformance import LocationFactory, MissingRootFactory, StorageConformance
 from tests.unit._rclone_helpers import (  # noqa: F401 - fixtures
@@ -213,14 +213,21 @@ def test_aborted_write_never_reaches_the_remote(make_remote: RemoteFactory) -> N
 
 
 @pytest.mark.req("STO-05")
-def test_spool_is_private_and_removed(make_remote: RemoteFactory) -> None:
+def test_spool_is_private_and_removed(make_remote: RemoteFactory, short_tmp: Path) -> None:
+    spools = short_tmp / "spools"
+    spools.mkdir()
+    configure(spool_dir=spools)
     loc = _loc(make_remote())
     loc.ensure_root()
     out: Any
-    with loc.fs.open(loc.full_path("f.txt"), "wb") as out:
-        out.write(b"data")
-        spool = out.spool  # type: ignore[attr-defined]
-        assert oct(spool.parent.stat().st_mode & 0o777) == "0o700"
+    try:
+        with loc.fs.open(loc.full_path("f.txt"), "wb") as out:
+            out.write(b"data")
+            spool = out.spool  # type: ignore[attr-defined]
+            assert spool.parent.parent == spools
+            assert oct(spool.parent.stat().st_mode & 0o777) == "0o700"
+    finally:
+        configure(spool_dir=None)
     assert not spool.exists()
     assert loc.md5("f.txt") == _md5(b"data")
 
@@ -317,7 +324,7 @@ def test_verified_md5_of_size_mode_checks_the_size(make_remote: RemoteFactory) -
 @pytest.mark.req("STO-05")
 def test_calls_share_one_session(make_remote: RemoteFactory) -> None:
     loc = _loc(make_remote())
-    with manager.use([loc.fs.source]) as session:  # type: ignore[attr-defined]
+    with manager.use(loc.fs.source) as session:  # type: ignore[attr-defined]
         loc.write("a.txt", io.BytesIO(b"a"))
         assert loc.exists("a.txt")
         assert manager.sessions == (session,)

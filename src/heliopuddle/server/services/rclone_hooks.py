@@ -19,10 +19,12 @@ See docs/design/storage.md ("rclone").
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from heliopuddle.server.services.concurrency import ensure_concurrency_limit, hp_concurrency
@@ -34,6 +36,7 @@ from heliopuddle.storage.rclone.config import load_config, parse_sections
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "HANDOVER",
     "PROBLEM_CACHE_TTL",
     "PrefectConfigBlockStore",
     "close_rclone_sessions",
@@ -46,6 +49,11 @@ __all__ = [
 
 PROBLEM_CACHE_TTL = 60.0
 """Seconds a config block lookup made by the problem check is reused."""
+
+HANDOVER = 10.0
+"""Seconds a session that reached ``HELIOPUDDLE_RCLONE_MAX_HOLD`` leaves before
+this process asks for the config lock again, so a node waiting for it (Prefect
+waiters poll every few seconds, up to 30s) can take it."""
 
 _installed = False
 _install_lock = threading.Lock()
@@ -202,11 +210,24 @@ def rclone_problems(url: str, options: dict[str, Any]) -> list[str]:
     return []
 
 
+def _spool_dir(settings: Settings) -> Path:
+    """``<data dir>/rclone-spool`` (0700): uploads spool next to the data, not in /tmp.
+
+    Only spools move there; session directories hold rcd's Unix socket, whose
+    path must stay short, and remain in the system temp directory.
+    """
+    path = settings.data_dir / "rclone-spool"
+    path.mkdir(parents=True, exist_ok=True)
+    os.chmod(path, 0o700)
+    return path
+
+
 def install_rclone(settings: Settings, *, replace: bool = True) -> None:
     """Configure the rclone backend for this process.
 
     Args:
-        settings: process settings (binary, download, idle).
+        settings: process settings (binary, download, idle, max hold; spools
+            go to ``<data dir>/rclone-spool``).
         replace: re-install over an earlier install (False keeps it, e.g. in a
             flow-run process that already has it, or a test's hooks).
     """
@@ -219,6 +240,9 @@ def install_rclone(settings: Settings, *, replace: bool = True) -> None:
             download_dir=settings.data_dir / "bin",
             auto_download=settings.rclone_auto_download,
             idle=settings.rclone_idle.total_seconds(),
+            max_hold=settings.rclone_max_hold.total_seconds(),
+            handover=HANDOVER,
+            spool_dir=_spool_dir(settings),
         )
         rclone.set_session_hooks(prefect_lock, PrefectConfigBlockStore())
         unregister_problem_check(rclone_problems)

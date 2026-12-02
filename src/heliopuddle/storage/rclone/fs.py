@@ -3,9 +3,11 @@
 The remote name is the first path segment (``rclone://box-archive/a b/c.txt``
 is ``box-archive:a b/c.txt``). ``storage_options`` give exactly one config
 source (``config_block`` or ``config_file``) and optionally ``verify``
-(``auto``, ``native``, ``content`` or ``size``). Every call runs in an rclone
-session for that config (:mod:`heliopuddle.storage.rclone.session`); only
-remotes defined in the config can be addressed.
+(``auto``, ``native``, ``content`` or ``size``). Every call runs in the rclone
+session of that config (:mod:`heliopuddle.storage.rclone.session`); only
+remotes defined in that config can be addressed. A call that cannot reach
+rcd because it has died is retried once in a new session (it never reached
+rcd, so it is safe to repeat).
 """
 
 from __future__ import annotations
@@ -13,17 +15,18 @@ from __future__ import annotations
 import contextlib
 import errno
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from fsspec import AbstractFileSystem
 
 from heliopuddle.storage.rclone import verify as verifying
 from heliopuddle.storage.rclone.config import source_from_options
-from heliopuddle.storage.rclone.errors import RcloneConfigError, RcloneError
+from heliopuddle.storage.rclone.errors import RcdUnreachable, RcloneConfigError, RcloneError
 from heliopuddle.storage.rclone.files import RcloneReadFile, RcloneWriteFile
-from heliopuddle.storage.rclone.session import manager
+from heliopuddle.storage.rclone.session import Session, manager
 
 __all__ = ["RcloneFileSystem"]
 
@@ -31,6 +34,8 @@ __all__ = ["RcloneFileSystem"]
 # modification time (within the backend's precision) and, for a move, just
 # deletes the source: hp's writes and overwrites must always transfer.
 _ALWAYS_TRANSFER = {"_config": {"IgnoreTimes": True}}
+
+_T = TypeVar("_T")
 
 _REMOTE_NAME = re.compile(r"^[\w.+@-][\w.+@ -]*$")
 _FRACTION = re.compile(r"\.(\d{6})\d+")
@@ -109,17 +114,29 @@ class RcloneFileSystem(AbstractFileSystem):
         return f"{remote}:", rel
 
     @contextlib.contextmanager
-    def _session(self, fs: str) -> Any:
-        with manager.use([self.source]) as session:
-            if fs[:-1] not in session.remotes:
-                raise RcloneConfigError(
-                    f"rclone remote {fs[:-1]!r} is not defined in {self.source.describe()}"
-                )
+    def _session(self, *fss: str) -> Any:
+        """The session of this filesystem's config, checking it defines every remote of ``fss``."""
+        with manager.use(self.source) as session:
+            for fs in fss:
+                if fs[:-1] not in session.remotes:
+                    raise RcloneConfigError(
+                        f"rclone remote {fs[:-1]!r} is not defined in {self.source.describe()}"
+                    )
             yield session
 
+    def _run(self, fss: tuple[str, ...], work: Callable[[Session], _T]) -> _T:
+        """``work(session)``, retried once in a new session if rcd had died."""
+        for attempt in (1, 2):
+            with self._session(*fss) as session:
+                try:
+                    return work(session)
+                except RcdUnreachable:
+                    if attempt == 2 or not manager.discard_if_dead(session):
+                        raise
+        raise AssertionError("unreachable")  # pragma: no cover
+
     def _call(self, endpoint: str, fs: str, **params: Any) -> dict[str, Any]:
-        with self._session(fs) as session:
-            return session.client.call(endpoint, fs=fs, **params)
+        return self._run((fs,), lambda s: s.client.call(endpoint, fs=fs, **params))
 
     def _key(self, path: str) -> tuple[str, str, str]:
         fs, rel = self.split(path)
@@ -175,8 +192,7 @@ class RcloneFileSystem(AbstractFileSystem):
     def read_range(self, path: str, start: int, end: int) -> bytes:
         """Bytes ``[start, end)`` of ``path``, streamed from ``--rc-serve``."""
         fs, rel = self.split(path)
-        with self._session(fs) as session:
-            return session.client.read_range(fs, rel, start, end)
+        return self._run((fs,), lambda s: s.client.read_range(fs, rel, start, end))
 
     def modified(self, path: str) -> datetime:
         mtime = self.info(path)["mtime"]
@@ -277,15 +293,8 @@ class RcloneFileSystem(AbstractFileSystem):
     def _transfer(self, endpoint: str, path1: str, path2: str) -> None:
         src, src_rel = self.split(path1)
         dst, dst_rel = self.split(path2)
-        with self._session(src), self._session(dst) as session:
-            session.client.call(
-                endpoint,
-                srcFs=src,
-                srcRemote=src_rel,
-                dstFs=dst,
-                dstRemote=dst_rel,
-                **_ALWAYS_TRANSFER,
-            )
+        params = {"srcFs": src, "srcRemote": src_rel, "dstFs": dst, "dstRemote": dst_rel}
+        self._run((src, dst), lambda s: s.client.call(endpoint, **params, **_ALWAYS_TRANSFER))
 
     def mkdir(self, path: str, create_parents: bool = True, **kwargs: Any) -> None:
         fs, rel = self.split(path)
@@ -317,5 +326,4 @@ class RcloneFileSystem(AbstractFileSystem):
     def hp_verified_md5(self, path: str) -> str | None:
         """The md5 of an object hp wrote here, if the provider still vouches for it (else None)."""
         key = self._key(path)
-        with self._session(key[1]) as session:
-            return verifying.verified_md5(session.client, key, self.verify)
+        return self._run((key[1],), lambda s: verifying.verified_md5(s.client, key, self.verify))

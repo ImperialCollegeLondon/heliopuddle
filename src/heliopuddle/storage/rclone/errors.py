@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 __all__ = [
+    "RcdUnreachable",
     "RcloneBusyError",
     "RcloneConfigError",
     "RcloneError",
@@ -13,6 +14,10 @@ __all__ = [
 
 class RcloneError(OSError):
     """An rclone remote control call failed (any error rcd reports that has no better match)."""
+
+
+class RcdUnreachable(RcloneError):
+    """rcd did not accept the connection (it has exited): the call never reached it."""
 
 
 class RcloneUnavailable(RcloneError):

@@ -11,7 +11,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from heliopuddle.server import models
 from heliopuddle.server.database.orm import utcnow
@@ -29,7 +29,7 @@ from heliopuddle.server.services.rule_control import (
 from heliopuddle.server.services.runs import RunSubmitError
 from heliopuddle.settings import Settings
 from heliopuddle.storage.credentials import StorageLocationIncomplete
-from heliopuddle.storage.rclone import RcloneBusyError, wait_limit
+from heliopuddle.storage.rclone import RcloneBusyError, wait_limit, wait_per_call
 from heliopuddle.versioning import InvalidVersionError
 
 
@@ -168,7 +168,10 @@ class RcloneWaitMiddleware:
     """Bound how long a request waits for a busy rclone config (STO-20).
 
     Services wait without limit; a request waits ``HELIOPUDDLE_RCLONE_API_WAIT``
-    and then gets ``503`` with ``Retry-After`` (:func:`install_rclone_busy`).
+    in all (one deadline for every rclone call it makes) and then gets ``503``
+    with ``Retry-After`` (:func:`install_rclone_busy`). Once the response has
+    started (a streamed download), a ``503`` is no longer possible, so each
+    later read waits up to the limit afresh.
     """
 
     def __init__(self, app: ASGIApp, wait: Callable[[], float]) -> None:
@@ -179,8 +182,14 @@ class RcloneWaitMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+
+        async def sending(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                wait_per_call()
+            await send(message)
+
         with wait_limit(self.wait()):
-            await self.app(scope, receive, send)
+            await self.app(scope, receive, sending)
 
 
 def install_rclone_busy(app: FastAPI, wait: Callable[[], float]) -> None:

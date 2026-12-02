@@ -1,11 +1,12 @@
-"""rclone config sources and the session's merged temp config (STO-20).
+"""rclone config sources, and merging rclone's changes back into them (STO-20).
 
 A storage location's ``storage_options`` name exactly one config source:
 ``config_block`` (a stored block, read and written through the registered
 block store) or ``config_file`` (an ``rclone.conf`` on this machine). A
-session concatenates the configs it needs into one private temp config and,
-when it ends, writes each config whose sections rclone changed (a refreshed
-OAuth token) back to where it came from.
+session copies its config into a private temp config; the keys rclone changes
+there (a refreshed OAuth token) are merged back into the source as it is
+then (:func:`changed_keys`, :func:`apply_changes`), so edits made to the
+source meanwhile are kept.
 """
 
 from __future__ import annotations
@@ -24,17 +25,21 @@ from heliopuddle.storage.rclone.errors import RcloneConfigError, RcloneUnavailab
 
 __all__ = [
     "BlockStore",
+    "Changes",
     "ConfigSource",
     "Sections",
-    "changed_configs",
+    "apply_changes",
+    "changed_keys",
     "load_config",
-    "merge_configs",
     "parse_sections",
+    "render_sections",
     "save_config",
     "source_from_options",
 ]
 
 Sections = dict[str, dict[str, str]]
+#: ``{remote: {key: new value, or None when rclone removed the key}}``.
+Changes = dict[str, dict[str, str | None]]
 
 VERIFY_MODES = ("auto", "native", "content", "size")
 
@@ -169,32 +174,8 @@ def parse_sections(text: str, where: str = "config") -> Sections:
     return {name: dict(parser[name]) for name in parser.sections()}
 
 
-def merge_configs(texts: Mapping[ConfigSource, str]) -> tuple[str, dict[ConfigSource, Sections]]:
-    """Concatenate configs into one, checking that no remote is defined twice.
-
-    Returns:
-        The merged config text and each source's parsed sections.
-
-    Raises:
-        RcloneConfigError: a remote name is defined by more than one config.
-    """
-    owners: dict[str, ConfigSource] = {}
-    parsed: dict[ConfigSource, Sections] = {}
-    for source, text in texts.items():
-        sections = parse_sections(text, source.describe())
-        for name in sections:
-            if name in owners:
-                raise RcloneConfigError(
-                    f"rclone remote {name!r} is defined by both {owners[name].describe()} "
-                    f"and {source.describe()}"
-                )
-            owners[name] = source
-        parsed[source] = sections
-    merged = "\n".join(text.rstrip("\n") + "\n" for text in texts.values())
-    return merged, parsed
-
-
-def _render(sections: Sections) -> str:
+def render_sections(sections: Sections) -> str:
+    """Config text for ``sections`` (comments of the original are not kept)."""
     blocks = []
     for name, values in sections.items():
         lines = [f"[{name}]", *(f"{k} = {v}" for k, v in values.items())]
@@ -202,17 +183,50 @@ def _render(sections: Sections) -> str:
     return "\n".join(blocks)
 
 
-def changed_configs(
-    originals: Mapping[ConfigSource, Sections], final_text: str
-) -> dict[ConfigSource, str]:
-    """Return the new text of every config whose sections rclone changed in ``final_text``.
+def changed_keys(base: Sections, final: Sections) -> Changes:
+    """The keys rclone set, changed or removed in each remote of ``base``.
 
-    A remote that vanished from the temp config keeps its original section.
+    A remote that vanished from ``final``, or one rclone added, is ignored.
     """
-    final = parse_sections(final_text, "session config")
-    changed: dict[ConfigSource, str] = {}
-    for source, sections in originals.items():
-        updated = {name: final.get(name, values) for name, values in sections.items()}
-        if updated != sections:
-            changed[source] = _render(updated)
-    return changed
+    changes: Changes = {}
+    for name, values in base.items():
+        new = final.get(name)
+        if new is None:
+            continue
+        diff: dict[str, str | None] = {k: v for k, v in new.items() if values.get(k) != v}
+        diff |= {k: None for k in values if k not in new}
+        if diff:
+            changes[name] = diff
+    return changes
+
+
+def apply_changes(
+    base: Sections, changes: Changes, current: Sections
+) -> tuple[Sections, list[str]]:
+    """Apply rclone's ``changes`` (made from ``base``) to the source as it is now.
+
+    A key is changed only where ``current`` still has ``base``'s value: a key
+    also edited in the source since ``base`` keeps the source's value, and a
+    remote removed from the source stays removed.
+
+    Returns:
+        The merged sections, and the ``remote.key`` names (or remotes) whose
+        change was not applied because the source changed them too.
+    """
+    merged = {name: dict(values) for name, values in current.items()}
+    conflicts: list[str] = []
+    for name, diff in changes.items():
+        if name not in merged:
+            conflicts.append(name)
+            continue
+        section = merged[name]
+        for key, value in diff.items():
+            if section.get(key) != base[name].get(key):
+                if section.get(key) != value:
+                    conflicts.append(f"{name}.{key}")
+                continue
+            if value is None:
+                section.pop(key, None)
+            else:
+                section[key] = value
+    return merged, conflicts

@@ -189,29 +189,32 @@ dropped. The comparison uses the credential-free root stored in
 copies); integration test with a real block.
 
 **STO-20 (M7)** **One rcd per rclone config, started locally.** Every
-interaction with an rclone storage location runs inside an rclone session:
-hold one slot of the Prefect global concurrency limit `rclone:<config>`
-(limit 1; `<config>` is the config block name or `file:<first 12 hex of the sha256 of the absolute path>`, since limit names cannot contain `/`) for every
-config it uses, start `rclone rcd` on this machine with a private temp config
-assembled from those configs, use it, stop it, save changed config back and
-release. So across all processes and nodes only one rcd uses a given config
-at a time, and different configs (normally different projects) run in
-parallel. The config comes from `storage_options.config_block` (a
-prefect-managedfiletransfer `RCloneConfigFileBlock` document: `remote_name`,
-`config_file_contents`) or `storage_options.config_file`; after every session,
-including failed ones, a config whose contents changed (a refreshed token) is
-saved back to its block or file. Sessions are re-entrant within a process.
-A process can run several sessions at once, each over exactly the configs
-its caller asked for (unrelated configs are never merged); only a caller
-whose configs overlap an open session lacking some of them waits for that
-session to close. Flow tasks hold a session per batch; API requests wait at
-most `HELIOPUDDLE_RCLONE_API_WAIT` (default `30s`), one deadline for every
-wait (another session, the lock and rcd start), and then return `503` with
-`Retry-After`; a request that gives up never stops a session other callers
-use. A missing config block marks the storage location `incomplete`.
-*Verify:* unit tests (session lifecycle, write-back on failure, re-entrancy,
-config assembly, duplicate remote names, parallel sessions, one deadline);
-integration test with two processes
+interaction with an rclone storage location runs inside the rclone session of
+its config: hold one slot of the Prefect global concurrency limit
+`rclone:<config>` (limit 1; `<config>` is the config block name or `file:<first 12 hex of the sha256 of the absolute path>`, since limit names cannot contain `/`),
+start `rclone rcd` on this machine with a private temp copy of the config,
+use it, stop it, save changed config back and release. So across all
+processes and nodes only one rcd uses a given config at a time, and
+different configs (normally different projects) run in parallel. The config
+comes from `storage_options.config_block` (a prefect-managedfiletransfer
+`RCloneConfigFileBlock` document: `remote_name`, `config_file_contents`) or
+`storage_options.config_file`. A config rclone changed (a refreshed token) is
+saved back to its block or file as soon as the change appears and again
+after every session, including failed ones, merging only the keys rclone
+changed into the source as it is then (a key also edited in the source
+meanwhile keeps the source's value). Sessions are shared within a process and
+re-entrant. A session whose rcd died closes and the next call starts a new
+one. A session gives up its slot after `HELIOPUDDLE_RCLONE_MAX_HOLD` (default
+`5m`): its calls in progress finish, and later calls wait for the slot again,
+so other nodes get a turn. Flow tasks wait without limit; API requests wait
+at most `HELIOPUDDLE_RCLONE_API_WAIT` (default `30s`) in all, one deadline for
+every wait of the request (another session, the lock and rcd start) until
+its response starts, and then return `503` with `Retry-After`; a request
+that gives up never stops a session other callers use. A missing config
+block marks the storage location `incomplete`.
+*Verify:* unit tests (session lifecycle, write-back on failure, prompt and
+merged write-back, re-entrancy, parallel sessions, a dead rcd, max hold, one
+deadline per request); integration test with two processes
 on one external Prefect: rcd lifetimes on one config never overlap, on two
 configs they can.
 

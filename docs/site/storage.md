@@ -185,8 +185,11 @@ it is in the Prefect UI's block catalogue even on a fresh Prefect server.
 
 On a single machine you can use a file instead: `config_file: /config/rclone.conf`.
 
-When rclone refreshes an OAuth token, heliopuddle writes the new config back
-to the block (or file) after every session, including failed ones.
+When rclone refreshes an OAuth token, heliopuddle writes the new token back
+to the block (or file) within about a second, and again after every session,
+including failed ones. Only the keys rclone changed are written: edits you
+make to the block meanwhile are kept, and if you changed the same key (say,
+pasted a new token) your value wins.
 
 !!! warning "The block holds your tokens in plain text"
     `config_file_contents` is an ordinary text field. Anyone who can read
@@ -221,13 +224,18 @@ as long as it is needed:
   never refresh the same token. Storage locations with different config
   blocks, normally different projects, run in parallel. Work on one config is
   therefore serialised: plan rule schedules and batch sizes with that in mind.
+- **Taking turns.** One heliopuddle process keeps a config while work keeps
+  arriving, for at most `HELIOPUDDLE_RCLONE_MAX_HOLD` (default `5m`); then it
+  finishes what it is doing and lets go, so other machines get a turn. If
+  rclone stops unexpectedly, the next operation starts a new one.
 - **Private.** rclone listens on a Unix socket in a private temporary
   directory with a new random password each time, and is stopped (and its
   temporary config deleted) `HELIOPUDDLE_RCLONE_IDLE` (default `2s`) after the
-  work is done, or when heliopuddle exits.
+  work is done, or when heliopuddle exits. Uploads are staged in
+  `<data dir>/rclone-spool`.
 - **Requests.** A web request that needs an rclone storage location waits up
-  to `HELIOPUDDLE_RCLONE_API_WAIT` for the config to be free, then answers
-  `503` with `Retry-After`.
+  to `HELIOPUDDLE_RCLONE_API_WAIT` in all for the config to be free, then
+  answers `503` with `Retry-After`.
 
 Restrictions:
 
