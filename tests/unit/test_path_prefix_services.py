@@ -378,11 +378,11 @@ def test_a_running_index_stops_when_the_prefix_changed(ctx: AppContext) -> None:
     with ctx.write_session() as session:
         row = models.get_storage_location(session, "demo", "mirror")
         assert row is not None
-        _check_progress_storage(session, row.id, cfg.identity)  # unchanged: fine
+        _check_progress_storage(session, row.id, cfg.identity, row.resolved_root)  # unchanged: fine
         row.path_prefix = "other"
         session.flush()
         with pytest.raises(RuntimeError, match="changed while indexing"):
-            _check_progress_storage(session, row.id, cfg.identity)
+            _check_progress_storage(session, row.id, cfg.identity, row.resolved_root)
         session.rollback()
 
 

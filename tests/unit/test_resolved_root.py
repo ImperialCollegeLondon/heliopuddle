@@ -268,7 +268,7 @@ def test_index_progress_is_not_recorded_over_a_move(
     clock.now += creds.CACHE_TTL + 1
     stores.store_for(ctx, "demo", "offsite")  # the move resets progress
 
-    guard = {"expected_url": loc.config.display_url, "expected_root": loc.resolved_root}
+    guard = {"expected_identity": loc.config.identity, "expected_root": loc.resolved_root}
     changed = pytest.raises(RuntimeError, match="changed while indexing")
     with changed, ctx.write_session() as session:
         index_db.save_index_checkpoint(session, sl_id, "full", checkpoint, **guard)
@@ -284,7 +284,7 @@ def test_index_progress_is_not_recorded_over_a_move(
             sl_id,
             "full",
             checkpoint.started_at,
-            expected_url=fresh.config.display_url,
+            expected_identity=fresh.config.identity,
             expected_root=fresh.resolved_root,
         )
 

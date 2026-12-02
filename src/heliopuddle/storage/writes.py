@@ -21,7 +21,7 @@ def begin_write(fs: fsspec.AbstractFileSystem, full_path: str) -> IO[bytes]:
     A buffered writer (``AbstractBufferedFile``: the object-store writers) has
     its ``autocommit`` turned off before any byte is written, so the object
     appears only when :func:`finish_write` commits it. Any other file object
-    (local, memory, SFTP, SMB) writes in place at ``full_path``; it is not
+    (local, memory and file-share backends) writes in place at ``full_path``; it is not
     opened with ``autocommit=False`` because those backends would then write
     to a temporary name of their own choosing, outside hp's ``.hp-tmp``
     convention.
