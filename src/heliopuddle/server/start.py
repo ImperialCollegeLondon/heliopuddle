@@ -2,7 +2,9 @@
 
 Startup order: settings → project config (the generated default config file if
 there are no project files) and database (migrate or check) → config sync →
-storage location roots checked or created → Prefect (external check or embedded server) → index
+storage location roots checked or created → Prefect (external check or embedded server) →
+Prefect block resolver installed and the roots of storage locations that use
+blocks or rclone checked (a failing one is skipped with a warning) → index
 concurrency limits and stale index deployments removed → served deployments →
 adoption runs for storage locations never fully indexed → uvicorn. Shutdown
 (SIGINT/SIGTERM) runs in reverse: uvicorn, the served deployments, then the
@@ -23,6 +25,7 @@ from typing import Any
 from pydantic import ValidationError
 from sqlalchemy import make_url
 
+from heliopuddle.config import StorageLocationConfig
 from heliopuddle.config.loader import ConfigError, default_config_path, has_project_files
 from heliopuddle.server.app import create_app, normalize_root_path, wrap_root_path
 from heliopuddle.server.auth.secret import SecretKeyError
@@ -35,6 +38,7 @@ from heliopuddle.server.database.migrate import (
     is_at_head,
     upgrade_to_head,
 )
+from heliopuddle.server.services.blocks import install_block_resolver
 from heliopuddle.server.services.deploy import (
     ServicesRunner,
     build_deployments,
@@ -45,6 +49,11 @@ from heliopuddle.server.services.deploy import (
     rule_enablement,
     storage_location_ids,
     submit_adoption_runs,
+)
+from heliopuddle.server.services.rclone_hooks import (
+    close_rclone_sessions,
+    install_rclone,
+    register_rclone_block_type,
 )
 from heliopuddle.server.services.runtime import (
     PrefectRuntime,
@@ -60,7 +69,9 @@ from heliopuddle.server.serving import (
     wait_for_shutdown,
 )
 from heliopuddle.settings import Settings
-from heliopuddle.storage import StorageLocation, StorageRootMissingError
+from heliopuddle.storage import StorageLocation, StorageRootMissingError, wait_limit
+from heliopuddle.storage.backends import server_only
+from heliopuddle.storage.credentials import StorageLocationIncomplete, open_location
 from heliopuddle.storage.redact import redact_text, redact_url
 
 logger = logging.getLogger(__name__)
@@ -113,14 +124,73 @@ def load_settings(host: str | None = None, port: int | None = None) -> Settings:
         raise StartupError(format_settings_error(e), EXIT_CONFIG) from None
 
 
-def ensure_storage_roots(ctx: AppContext) -> None:
+def _deferred(cfg: StorageLocationConfig, error: Exception) -> bool:
+    """Whether a failed root check is a warning rather than a startup error.
+
+    A storage location configured through Prefect blocks is fixed in the
+    Prefect UI, which needs the server running, so nothing about it stops
+    startup (STO-18, STO-19). For an rclone one, only a missing root does: a
+    busy config lock or an unreachable remote is a warning (STO-20).
+    """
+    if cfg.uses_blocks:
+        return True
+    return server_only(cfg.url) and not isinstance(error, StorageRootMissingError)
+
+
+def _ensure_root(project: str, cfg: StorageLocationConfig, wait: float | None) -> None:
+    """Check (or create) one storage location's root; see :func:`ensure_storage_roots`."""
+    try:
+        with wait_limit(wait):
+            open_location(cfg).ensure_root()
+    except StorageLocationIncomplete as e:
+        logger.warning(
+            "Storage location %r of project %r is incomplete and is not checked; "
+            "it cannot be used until this is fixed (no restart needed): %s",
+            cfg.name,
+            project,
+            "; ".join(e.problems),
+        )
+    except Exception as e:
+        detail = redact_text(
+            str(e) if isinstance(e, StorageRootMissingError) else f"{type(e).__name__}: {e}"
+        )
+        if _deferred(cfg, e):
+            logger.warning(
+                "Storage location %r of project %r (%s) could not be checked; it cannot "
+                "be used until this is fixed (no restart needed): %s",
+                cfg.name,
+                project,
+                redact_url(cfg.display_url),
+                detail,
+            )
+            return
+        raise StartupError(
+            f"Cannot use storage location {cfg.name!r} of project {project!r} "
+            f"({redact_url(cfg.display_url)}): {detail}",
+            EXIT_CONFIG,
+        ) from None
+
+
+def ensure_storage_roots(
+    ctx: AppContext, *, blocks: bool = False, rclone_wait: float | None = None
+) -> None:
     """Check, and create where ``create_root`` allows, every storage location root (STO-08).
 
     Every storage location in the project config is active, so each one is
-    checked.
+    checked. Storage locations that need Prefect, for blocks (STO-18, STO-19)
+    or an rclone config lock (STO-20), are checked in a second pass
+    (``blocks=True``) once Prefect is up. In that pass one that is incomplete
+    (a block is missing or Prefect cannot be reached) is skipped with a
+    warning naming the problems, and so is any other failure of one that
+    uses blocks (the user fixes the block in the Prefect UI, which needs the
+    server running) or of an rclone one, except a missing rclone root.
 
     Args:
         ctx: the app context.
+        blocks: check the storage locations that need Prefect (True) or the
+            others (False).
+        rclone_wait: the longest an rclone check waits for its config lock,
+            in seconds (None: no limit); another node may hold it.
 
     Raises:
         StartupError: (exit code 2) naming the project, storage location and
@@ -128,17 +198,8 @@ def ensure_storage_roots(ctx: AppContext) -> None:
     """
     for project in ctx.projects.values():
         for cfg in project.storage_locations:
-            try:
-                StorageLocation(cfg.url, cfg.storage_options, cfg.create_root).ensure_root()
-            except Exception as e:
-                detail = redact_text(
-                    str(e) if isinstance(e, StorageRootMissingError) else f"{type(e).__name__}: {e}"
-                )
-                raise StartupError(
-                    f"Cannot use storage location {cfg.name!r} of project {project.project!r} "
-                    f"({redact_url(cfg.url)}): {detail}",
-                    EXIT_CONFIG,
-                ) from None
+            if cfg.needs_services == blocks:
+                _ensure_root(project.project, cfg, rclone_wait if blocks else None)
 
 
 def prepare_database(settings: Settings, migrate: bool = True) -> AppContext:
@@ -169,7 +230,7 @@ def prepare_database(settings: Settings, migrate: bool = True) -> AppContext:
             "directory of project YAML files to configure your own",
             settings.config_dir.resolve(),
             default_config_path(settings.data_dir).resolve(),
-            StorageLocation(store.url).root,
+            StorageLocation(store.display_url).root,
         )
 
     db = describe_db_url(settings.resolved_database_url)
@@ -365,6 +426,15 @@ def run(options: StartOptions) -> None:
                 prefect = start_prefect(settings)
             except PrefectStartupError as e:
                 raise StartupError(str(e)) from None
+            # Blocks resolve lazily through Prefect, so only now (STO-18, STO-19),
+            # and rclone sessions lock their config through it (STO-20).
+            install_block_resolver()
+            install_rclone(settings)
+            register_rclone_block_type()
+            assert ctx is not None
+            ensure_storage_roots(
+                ctx, blocks=True, rclone_wait=settings.rclone_api_wait.total_seconds()
+            )
         if shutdown.event.is_set():
             return
         if options.services:
@@ -397,6 +467,8 @@ def run(options: StartOptions) -> None:
     finally:
         if services is not None:
             services.stop()
+        # Saves refreshed rclone tokens to their blocks: needs Prefect (STO-20).
+        close_rclone_sessions()
         if prefect is not None:
             prefect.stop()
         if ctx is not None:

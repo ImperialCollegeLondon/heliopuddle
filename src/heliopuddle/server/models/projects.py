@@ -22,9 +22,9 @@ def sync_config(session: Session, projects: Mapping[str, ProjectConfig]) -> None
     ``accept_external_changes`` follow the config. Projects missing from config
     are left as they are.
 
-    A changed ``url`` logs a warning and resets the storage location's copies
+    A changed ``url`` logs a warning, resets the storage location's copies
     for a re-check (:func:`heliopuddle.server.models.index.reset_observations`,
-    SVC-12).
+    SVC-12) and clears its ``resolved_root``.
 
     Args:
         session: an open session; the caller commits.
@@ -44,9 +44,9 @@ def sync_config(session: Session, projects: Mapping[str, ProjectConfig]) -> None
             if row is None:
                 row = StorageLocation(project_id=project.id, name=loc_cfg.name)
                 session.add(row)
-            elif row.url.rstrip("/") != loc_cfg.url.rstrip("/"):
-                _url_changed(session, row, name, loc_cfg.url)
-            row.url = loc_cfg.url
+            elif row.url.rstrip("/") != loc_cfg.display_url.rstrip("/"):
+                _url_changed(session, row, name, loc_cfg.display_url)
+            row.url = loc_cfg.display_url
             row.accept_external_changes = loc_cfg.accept_external_changes
             row.active = True
         for loc_name, row in existing.items():
@@ -56,7 +56,32 @@ def sync_config(session: Session, projects: Mapping[str, ProjectConfig]) -> None
 
 
 def _url_changed(session: Session, row: StorageLocation, project: str, new_url: str) -> None:
-    """Treat a storage location's new URL as "the disk moved, with its data" (SVC-12)."""
+    """Treat a storage location's new URL as "the disk moved, with its data" (SVC-12).
+
+    The resolved root recorded for the old URL is forgotten, so the first
+    open under the new one records its root instead of resetting again.
+    """
+    storage_location_moved(session, row, project, row.url, new_url)
+    row.resolved_root = None
+
+
+def storage_location_moved(
+    session: Session, row: StorageLocation, project: str, old: str, new: str
+) -> None:
+    """Reset a storage location whose root moved from ``old`` to ``new`` (SVC-12, STO-19).
+
+    Used for a changed configured ``url`` and for a block-configured storage
+    location whose resolved root changed. Copies become pending re-check
+    (hash and size kept, observations cleared, generation bumped) and index
+    progress is dropped. ``old`` and ``new`` carry no credentials.
+
+    Args:
+        session: a session in a write transaction; the caller commits.
+        row: the storage location row.
+        project: project name, for the log.
+        old: the previous root, for the log.
+        new: the new root, for the log.
+    """
     from heliopuddle.server.models.index import reset_observations
 
     # Match the index checkpoint lock, without blocking new FK references on
@@ -66,13 +91,14 @@ def _url_changed(session: Session, row: StorageLocation, project: str, new_url: 
     logger.warning(
         "The URL of storage location %r of project %r changed from %s to %s. hp assumes the "
         "data moved with it: %d copies are now pending re-check (hash and size kept, "
-        "observations cleared) and index progress is reset, so the next full index (the "
-        "adoption run on start) re-checks every copy against the new root: same content "
-        "becomes available, different content unknown, absent copies deleted or missing.",
+        "observations cleared) and index progress is reset, so the next full index (an "
+        "adoption run, submitted on start for a changed url and at once for a moved block "
+        "root) re-checks every copy against the new root: same content becomes available, "
+        "different content unknown, absent copies deleted or missing.",
         row.name,
         project,
-        row.url,
-        new_url,
+        old,
+        new,
         count,
     )
 

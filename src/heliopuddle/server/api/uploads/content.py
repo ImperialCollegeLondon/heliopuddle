@@ -12,14 +12,16 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from heliopuddle.server.api.deps import Ctx, requires, upload_project
-from heliopuddle.server.api.errors import busy
+from heliopuddle.server.api.errors import BUSY, INCOMPLETE, busy
 from heliopuddle.server.api.uploads._shared import not_current
 from heliopuddle.server.auth.roles import ROLE_WRITER
 from heliopuddle.server.models import transitions as tr
 from heliopuddle.server.models import uploads as uploads_db
+from heliopuddle.server.schemas import StorageLocationIncompleteError
 from heliopuddle.server.services.upload import (
     write_upload_content,
 )
+from heliopuddle.storage import StorageBusyError
 
 router = APIRouter()
 
@@ -31,10 +33,13 @@ logger = logging.getLogger(__name__)
     dependencies=[Depends(requires(ROLE_WRITER, project_of=upload_project))],
     status_code=204,
     responses={
-        409: {"description": "The upload is no longer current"},
+        409: {
+            "model": StorageLocationIncompleteError,
+            "description": f"The upload is no longer current; or {INCOMPLETE}",
+        },
         413: {"description": "Content exceeds the reserved size"},
         422: {"description": "Content does not match the reserved hash and size"},
-        503: {"description": "Content could not be written to the backing store"},
+        503: {"description": f"Content could not be written to the backing store, or {BUSY}"},
     },
 )
 async def upload_content(token: str, request: Request, ctx: Ctx) -> Response:
@@ -70,8 +75,8 @@ async def upload_content(token: str, request: Request, ctx: Ctx) -> Response:
         return not_current(error)
     except tr.CopyBusy as error:
         return busy(error.copy_id, error.deadline)
-    except HTTPException:
-        raise
+    except (HTTPException, StorageBusyError):
+        raise  # StorageBusyError: the global handler answers 503 with Retry-After
     except OSError as error:
         logger.error("API upload write failed (%s)", type(error).__name__)
         return JSONResponse(

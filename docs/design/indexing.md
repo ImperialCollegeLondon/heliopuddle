@@ -133,9 +133,11 @@ DB checkpoint is authoritative. A stale scheduled continuation cannot
 restart an already-completed or replaced chain. With retrigger disabled,
 the next manual run reads the same saved checkpoint.
 Checkpoint and completion writes also check the active storage location's
-URL under a row lock. An old in-flight chain cannot resurrect progress that
-a concurrent storage URL change reset; it fails clearly and leaves the new
-root to adoption.
+URL, and its `resolved_root` as noted when the run started (a block's base
+path can move without the URL changing, STO-19), under a row lock. An old
+in-flight chain cannot resurrect progress that a concurrent storage URL
+change or root move reset; it fails clearly and leaves the new root to
+adoption.
 
 Committed batches that add or change files best-effort trigger matching rules;
 indexing continues to track files marked ignored from rules.
@@ -308,7 +310,10 @@ services are serving, hp submits an `index_full` run (tag
 `adopt-sl<sl id>-g<n>`) for each active storage location that has never been
 fully indexed: this adopts an existing folder or bucket without any client.
 An unfinished adoption run's key is reused; otherwise `n` is one more than the
-highest earlier one, so processes starting together create one run. Details in
+highest earlier one, so processes starting together create one run. A
+block-configured storage location whose resolved root moves while serving
+(STO-19) gets the same adoption run at once, submitted by the process that
+noticed the move. Details in
 [deployment](deployment.md#index-deployments-m3-svc-09).
 
 On demand: `POST /projects/{p}/runs {kind: "index", storage_location, mode}`,

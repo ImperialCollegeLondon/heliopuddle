@@ -15,6 +15,9 @@ from heliopuddle.storage import StorageLocation, backends
 SRC = Path(__file__).resolve().parents[2] / "src" / "heliopuddle"
 ROOT = SRC.parents[1]
 BACKENDS = SRC / "storage" / "backends.py"
+# hp's own rclone:// filesystem is a backend package (like s3fs), not hp code
+# that uses storage, so it may name what it implements.
+BACKEND_PACKAGES = (SRC / "storage" / "rclone",)
 
 # Protocol names, URL forms, backend packages and backend metadata keys that
 # may only appear in storage/backends.py.
@@ -50,7 +53,7 @@ _PATTERN = re.compile("|".join(f"(?:{t})" for t in FORBIDDEN_TOKENS), re.IGNOREC
 SCANNED_SUFFIXES = {".py", ".html", ".css", ".js", ".mako", ".yaml", ".toml"}
 
 # The target protocols of STO-06, per extra (DEP-08).
-TARGET_PROTOCOLS = ["file", "smb", "sftp", "s3", "az", "abfs", "gs", "gcs"]
+TARGET_PROTOCOLS = ["file", "smb", "sftp", "s3", "az", "abfs", "gs", "gcs", "rclone"]
 
 
 @pytest.mark.req("STO-06")
@@ -58,6 +61,8 @@ def test_no_backend_knowledge_outside_backends_module() -> None:
     offenders: list[str] = []
     for path in sorted(SRC.rglob("*")):
         if path == BACKENDS or not path.is_file() or path.suffix not in SCANNED_SUFFIXES:
+            continue
+        if any(package in path.parents for package in BACKEND_PACKAGES):
             continue
         for lineno, line in enumerate(path.read_text().splitlines(), 1):
             match = _PATTERN.search(line)
@@ -191,3 +196,45 @@ _T = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 )
 def test_info_mtime(info: dict[str, object], expected: datetime | None) -> None:
     assert backends.info_mtime(info) == expected
+
+
+# The server's wiring of the rclone backend; nothing else in the server imports it.
+BACKEND_WIRING = (SRC / "server" / "services" / "rclone_hooks.py",)
+
+
+@pytest.mark.req("STO-06", "STO-20")
+def test_server_uses_backend_packages_only_through_storage() -> None:
+    """Routers and services use the generic ``heliopuddle.storage`` names (busy, wait limit)."""
+    import ast
+
+    offenders: list[str] = []
+    for path in sorted((SRC / "server").rglob("*.py")):
+        if path in BACKEND_WIRING:
+            continue
+        for node in ast.walk(ast.parse(path.read_text())):
+            names = (
+                [node.module or ""]
+                if isinstance(node, ast.ImportFrom)
+                else [a.name for a in node.names]
+                if isinstance(node, ast.Import)
+                else []
+            )
+            if isinstance(node, ast.ImportFrom) and node.module == "heliopuddle.storage":
+                names += [f"heliopuddle.storage.{a.name}" for a in node.names]
+            offenders += [
+                f"{path.relative_to(SRC)}:{node.lineno}: {name}"  # type: ignore[attr-defined]
+                for name in names
+                if name.startswith("heliopuddle.storage.rclone")
+            ]
+    assert not offenders, "backend package imported by the server:\n" + "\n".join(offenders)
+
+
+@pytest.mark.req("STO-20")
+def test_a_busy_backend_is_a_generic_storage_busy_error() -> None:
+    from heliopuddle.storage import StorageBusyError, wait_limit
+    from heliopuddle.storage.rclone import RcloneBusyError
+
+    assert issubclass(RcloneBusyError, StorageBusyError)
+    assert issubclass(StorageBusyError, TimeoutError)
+    with wait_limit(1.0):
+        pass

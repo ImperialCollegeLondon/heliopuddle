@@ -286,7 +286,9 @@ On `server start` with services, after Prefect is up (`deploy.py`):
    `n` is one more than the highest `n` of earlier adoption runs of that
    storage location (1 if none). Several processes starting together compute
    the same key, so Prefect creates one run; after a failed adoption, or a
-   URL change, the next start gets a new key. A failed submission is logged
+   URL change, the next start gets a new key. A block root that moves while
+   serving (STO-19) submits the same run at once
+   (`deploy_adopt.submit_adoption_run`), with a key chosen the same way. A failed submission is logged
    and does not stop startup; the next start tries again. The log ends with
    `Adoption runs submitted: <n>` (new runs only).
 

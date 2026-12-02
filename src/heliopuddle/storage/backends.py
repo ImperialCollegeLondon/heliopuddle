@@ -26,6 +26,17 @@ needs a change anywhere else (at most a line here):
    connection identity and an implemented generic copy operation.
 8. **Whether a path is a local file path** (:func:`local_path`), for readers
    that need a real file (file previews of CDF files).
+9. **An md5 the backend vouches for** (:func:`verified_md5`): hp's ``rclone``
+   filesystem remembers the md5 of objects it wrote and verified with the
+   provider's own hash, so reading them back can be skipped.
+10. **How long to wait for a busy backend** (:func:`wait_limit`): only the
+    rclone backend waits (for a config's lock); the server bounds that wait
+    per API request and answers ``503`` on
+    :class:`~heliopuddle.storage.busy.StorageBusyError`.
+
+hp's own ``rclone`` filesystem (``heliopuddle/storage/rclone/``) is a backend
+package like the others; it answers the free-space and verified-md5 questions
+itself through the ``hp_free_space`` and ``hp_verified_md5`` methods.
 
 No other module in ``heliopuddle`` may name a protocol, a backend package or a
 backend's metadata key; ``tests/unit/test_backends.py`` scans the source tree
@@ -38,12 +49,13 @@ import base64
 import binascii
 import contextlib
 import shutil
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, Any, cast
 
 import fsspec
+from fsspec.registry import known_implementations
 from fsspec.spec import AbstractBufferedFile
 
 __all__ = [
@@ -63,7 +75,51 @@ __all__ = [
     "path_has_symlink",
     "root_anchor",
     "same_filesystem",
+    "verified_md5",
+    "wait_limit",
+    "wait_per_call",
 ]
+
+# hp's rclone:// filesystem. Also declared as an ``fsspec.specs`` entry point;
+# registered here by import path (nothing is imported until it is used) so it
+# resolves even in an environment installed before the entry point existed.
+# Older fsspec releases already list entry points in known_implementations and
+# refuse a second registration, so register only when the name is unknown.
+if "rclone" not in known_implementations:
+    fsspec.register_implementation(
+        "rclone", "heliopuddle.storage.rclone.fs.RcloneFileSystem", clobber=False
+    )
+
+
+@contextlib.contextmanager
+def wait_limit(seconds: float | None) -> Iterator[None]:
+    """Within this block, wait at most ``seconds`` for a busy backend (None: no limit).
+
+    Only hp's rclone backend waits (for an rclone config's cluster-wide lock,
+    STO-20); past the limit it raises
+    :class:`~heliopuddle.storage.busy.StorageBusyError`. API requests use a
+    limit; services wait without one.
+
+    Args:
+        seconds: the longest wait.
+    """
+    from heliopuddle.storage.rclone import wait_limit as rclone_wait_limit
+
+    with rclone_wait_limit(seconds):
+        yield
+
+
+def wait_per_call() -> None:
+    """From now on in this request, give each later wait the full limit again.
+
+    Called once a response has started streaming: a 503 is no longer
+    possible, and a long download must be able to re-acquire a busy backend
+    between reads instead of failing on the request's spent deadline.
+    """
+    from heliopuddle.storage.rclone import wait_per_call as rclone_wait_per_call
+
+    rclone_wait_per_call()
+
 
 #: fsspec protocols of object stores (S3 and S3-compatible, GCS, Azure Blob and
 #: ADLS, Alibaba OSS, Cloudflare R2).
@@ -92,16 +148,44 @@ def is_object_store(protocols: str | tuple[str, ...] | list[str]) -> bool:
     return any(p.lower() in OBJECT_STORE_PROTOCOLS for p in _protocols(protocols))
 
 
-NON_REPLACING_MOVE_PROTOCOLS: frozenset[str] = frozenset({"smb", "sftp", "ssh"})
-"""Backends whose rename does not replace an existing destination."""
+SERVER_ONLY_PROTOCOLS: frozenset[str] = frozenset({"rclone"})
+"""Backends only the server reaches (STO-05): never a project's first storage
+location, and clients transfer through the API (``direct_access: false``)."""
+
+
+FIRST_LOCATION_SERVER_ONLY = (
+    "the first storage location receives uploads and cannot be an rclone storage "
+    "location; list it after another storage location (STO-05)"
+)
+"""Why a project's first storage location cannot be :func:`server_only`."""
+
+
+def server_only(url: str | None) -> bool:
+    """Whether the storage location at ``url`` is reached only by the server.
+
+    Args:
+        url: the storage location URL (None for one not yet resolved).
+    """
+    if not url or "://" not in url:
+        return False
+    return url.split("://", 1)[0].lower() in SERVER_ONLY_PROTOCOLS
+
+
+NON_REPLACING_MOVE_PROTOCOLS: frozenset[str] = frozenset({"smb"})
+"""Backends whose rename does not replace an existing destination.
+
+fsspec's SFTP (``sftp``/``ssh``) is not one: its ``mv`` is OpenSSH's
+``posix-rename``, which replaces the destination atomically.
+"""
 
 
 def move_replaces(protocols: str | tuple[str, ...] | list[str]) -> bool:
     """Whether ``fs.mv(src, dst)`` replaces an existing ``dst`` on this backend.
 
-    Object stores (a move is copy then delete) and local/memory filesystems
-    replace; SMB and SFTP renames fail when the destination exists, so the
-    overwrite publish step backs up the original first (docs/design/operations.md).
+    Object stores (a move is copy then delete), local/memory filesystems and
+    fsspec's SFTP (``posix-rename@openssh.com``) replace; SMB renames fail
+    when the destination exists, so the overwrite publish step backs up the
+    original first (docs/design/operations.md).
     """
     return not any(p in NON_REPLACING_MOVE_PROTOCOLS for p in _protocols(protocols))
 
@@ -119,6 +203,9 @@ def free_space(fs: fsspec.AbstractFileSystem, path: str) -> int | None:
         fs: the connected filesystem.
         path: a filesystem path (normally the storage location root).
     """
+    own_answer = getattr(fs, "hp_free_space", None)
+    if callable(own_answer):  # the rclone filesystem: operations/about, or None
+        return cast(int | None, own_answer(path))
     protocols = set(_protocols(fs.protocol))
     if protocols & {"file", "local"}:
         current = Path(path).absolute()
@@ -149,6 +236,24 @@ def free_space(fs: fsspec.AbstractFileSystem, path: str) -> int | None:
         )
         return int((fragment_size or block_size) * available)
     return None
+
+
+def verified_md5(fs: fsspec.AbstractFileSystem, path: str) -> str | None:
+    """Return an md5 of ``path`` the filesystem vouches for without a read, else None.
+
+    Only a filesystem with ``hp_verified_md5`` (the rclone one) has any: the
+    md5 hp computed while writing an object it then verified with the
+    provider's own hash (or size, per its ``verify`` setting), still matching.
+    Anything else returns None and the caller reads the content.
+
+    Args:
+        fs: the connected filesystem.
+        path: a filesystem path on ``fs``.
+    """
+    own_answer = getattr(fs, "hp_verified_md5", None)
+    if not callable(own_answer):
+        return None
+    return cast(str | None, own_answer(path))
 
 
 def local_path(fs: fsspec.AbstractFileSystem, path: str) -> str | None:
