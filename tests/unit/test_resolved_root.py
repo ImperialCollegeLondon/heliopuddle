@@ -152,3 +152,39 @@ def test_nothing_is_noted_while_the_block_is_missing(ctx: AppContext, blocks: Fa
     assert cfg is not None
     stores.note_resolved_root(ctx, "demo", cfg)
     assert _row(ctx).resolved_root is None
+
+
+@pytest.mark.req("STO-19", "SVC-12")
+def test_a_changed_url_forgets_the_resolved_root(
+    ctx: AppContext, blocks: FakeResolver, tmp_path: Path
+) -> None:
+    """A changed configured ``url`` resets once; the first open after it only records."""
+    (tmp_path / "a").mkdir()
+    data = b"offsite data"
+    (tmp_path / "a" / "x.dat").write_bytes(data)
+    with TestClient(create_api(ctx)) as client:
+        created = client.post(
+            "/projects/demo/files",
+            json={
+                "path": "x.dat",
+                "hash": hashlib.md5(data).hexdigest(),
+                "size": len(data),
+                "storage_location": "offsite",
+            },
+        )
+    assert created.status_code == 201, created.text
+    row = _row(ctx)
+    [(_, generation)] = _copies(ctx, row.id)
+
+    blocks.filesystems["other-fs"] = (f"file://{tmp_path / 'b'}", {})
+    cfg = ctx.storage_location_config("demo", "offsite")
+    assert cfg is not None
+    cfg.block = "other-fs"
+    ctx.sync_config()  # the configured url changed: one reset
+    assert _row(ctx).resolved_root is None
+    assert _copies(ctx, row.id) == [("pending", generation + 1)]
+
+    stores._seen_roots.clear()  # pyright: ignore[reportPrivateUsage]
+    stores.store_for(ctx, "demo", "offsite")
+    assert _row(ctx).resolved_root == f"file://{tmp_path / 'b'}"
+    assert _copies(ctx, row.id) == [("pending", generation + 1)]  # not reset again

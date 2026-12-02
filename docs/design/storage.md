@@ -116,7 +116,9 @@ resets the storage location exactly as a changed `url` does
 (`models.storage_location_moved`: copies pending re-check, generations
 bumped, index progress dropped). A per-process cache skips the database while
 the root is unchanged, and nothing is recorded while the blocks cannot be
-resolved.
+resolved. A changed configured `url` (reset by `sync_config`) clears
+`resolved_root`, so the first open afterwards records the new root instead of
+resetting a second time.
 
 **A missing block never stops startup**, because the user needs the server
 running to create it. The storage location is **incomplete** instead:
