@@ -151,7 +151,9 @@ running to create the block. Until the block exists, the storage location is
 **incomplete**:
 
 - its storage page and the storage list show a warning saying what is
-  missing, with a link to Prefect's blocks page;
+  missing, with a link to Prefect's blocks page (file paths on the server
+  are shortened to file names except for `hp-admin`; the server log has them
+  in full);
 - runs and requests that need it fail with the same message (the API answers
   `409` with `reason: storage_location_incomplete`); nothing is left half
   done, so the same request (a delete, an upload's complete) works once the

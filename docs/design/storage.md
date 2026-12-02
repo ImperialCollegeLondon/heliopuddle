@@ -141,6 +141,11 @@ running to create it. The storage location is **incomplete** instead:
   `problems: [str]`, and the UI's storage pages show a warning with the
   problems and a link to the Prefect blocks page.
 
+Problems in API answers (both of the above) name absolute server paths (the
+project file, an rclone `config_file`) by file name only, except for
+`hp-admin` (`server/api/problems.py`); the server log keeps the full text.
+Block names are shown, since the user needs them to create the block.
+
 A missing rclone config block, a Prefect server that cannot be reached and an
 rclone binary that cannot be found or downloaded make a storage location
 incomplete in the same way.

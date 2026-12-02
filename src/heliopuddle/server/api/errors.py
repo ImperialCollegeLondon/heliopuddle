@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -14,6 +15,7 @@ from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from heliopuddle.server import models
+from heliopuddle.server.api.problems import request_principal, shown_problems
 from heliopuddle.server.database.orm import utcnow
 from heliopuddle.server.schemas import (
     Busy,
@@ -40,6 +42,9 @@ INCOMPLETE = (
 
 BUSY = "a storage location's backend is busy (reason rclone_busy, Retry-After, STO-20)"
 """OpenAPI description of a ``503`` answer for a busy storage backend."""
+
+
+logger = logging.getLogger(__name__)
 
 
 def check_upload_size(settings: Settings, size: int) -> None:
@@ -149,8 +154,10 @@ def install_validation_scrub(app: FastAPI) -> None:
 
 def _storage_location_incomplete(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, StorageLocationIncomplete)
+    logger.warning("%s %s: storage location incomplete: %s", request.method, request.url.path, exc)
+    problems = shown_problems(exc.problems, request_principal(request))
     body = StorageLocationIncompleteError(
-        detail=f"storage location incomplete: {exc}", problems=exc.problems
+        detail=f"storage location incomplete: {'; '.join(problems)}", problems=problems
     )
     return JSONResponse(status_code=409, content=body.model_dump(mode="json"))
 
@@ -159,7 +166,9 @@ def install_storage_location_incomplete(app: FastAPI) -> None:
     """Make :class:`StorageLocationIncomplete` answer ``409 storage_location_incomplete``.
 
     The body is :class:`StorageLocationIncompleteError`: ``detail``,
-    ``reason: "storage_location_incomplete"`` and the ``problems`` (STO-18).
+    ``reason: "storage_location_incomplete"`` and the ``problems`` (STO-18),
+    with server paths shortened to file names for callers other than
+    ``hp-admin`` (the full problems are logged).
     """
     app.add_exception_handler(StorageLocationIncomplete, _storage_location_incomplete)
 
