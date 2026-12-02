@@ -234,7 +234,11 @@ def _refuse_overlapping_roots(locations: list[StorageLocationConfig]) -> None:
     """
     roots: list[tuple[str, ObjectKey]] = []
     for location in locations:
-        if location.url is None or location.uses_blocks:
+        if (
+            location.url is None
+            or location.uses_blocks
+            or not isinstance(location.storage_options, dict)
+        ):
             continue
         key = root_key(location.url, location.storage_options)
         if key is None:

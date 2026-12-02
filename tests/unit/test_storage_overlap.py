@@ -97,7 +97,7 @@ def _project(*locations: dict[str, Any]) -> ProjectConfig:
     ],
 )
 def test_overlapping_roots_are_refused_at_load(second: dict[str, Any]) -> None:
-    with pytest.raises(ValidationError, match="'primary' and 'mirror'.*overlap"):
+    with pytest.raises(ValidationError, match=r"'primary' and 'mirror'.*overlap"):
         _project({"name": "primary", "url": "file:///data"}, {"name": "mirror", **second})
 
 
