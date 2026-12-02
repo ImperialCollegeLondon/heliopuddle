@@ -199,6 +199,26 @@ def test_api_reports_the_prefix(api: TestClient) -> None:
     assert rows["primary"]["path_prefix"] == ""
 
 
+def test_an_inactive_location_reports_its_stored_prefix(
+    ctx: AppContext, config_dir: Path, mirror: Path
+) -> None:
+    yaml = (config_dir / "demo.yaml").read_text()
+    yaml = yaml.split("  - name: mirror")[0] + "rules: []\n"  # mirror removed from config
+    (config_dir / "demo.yaml").write_text(yaml)
+    moved = AppContext.from_settings(ctx.settings)
+    try:
+        moved.sync_config()
+        with TestClient(create_api(moved)) as client:
+            rows = {r["name"]: r for r in client.get("/projects/demo/storage-locations").json()}
+            detail = client.get("/projects/demo/storage-locations/mirror").json()
+    finally:
+        moved.dispose()
+    for row in (rows["mirror"], detail):
+        assert row["active"] is False
+        assert row["path_prefix"] == "upload_mirror"
+        assert row["direct_access"] is False
+
+
 def test_the_client_adds_and_reads_through_the_server(
     api: TestClient, mirror: Path, tmp_path: Path
 ) -> None:
