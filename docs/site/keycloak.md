@@ -116,6 +116,11 @@ heliopuddle refuses to be shown in a frame by default
 `'self'` (with the quotes) for a portal on the same origin, or
 `https://portal.example.org`. heliopuddle refuses to start with `*`, a
 scheme-only source such as `https:` (both would let any site frame it) or a
-non-ASCII host (write it in punycode). Serve heliopuddle under a sub-path of the portal
+non-ASCII host (write it in punycode). The portal must be on the same site as
+heliopuddle (the same scheme and registrable domain, e.g.
+`https://portal.example.org` and `https://files.example.org`, or a sub-path of
+the portal as below): the UI's session cookie is `SameSite=Lax`, so browsers do
+not send it inside a frame from another site, and the framed UI could never
+sign in. Serve heliopuddle under a sub-path of the portal
 with `HELIOPUDDLE_API_ROOT_PATH` and `HELIOPUDDLE_UI_ROOT_PATH` (e.g. `/files`),
 and allow `https://portal.example.org/files/*` as a redirect URI of the client.

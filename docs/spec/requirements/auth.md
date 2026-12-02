@@ -275,7 +275,9 @@ origin); `X-Frame-Options` is then `SAMEORIGIN` for `'self'` and left out for
 values it cannot express. Values with other directives (`;`), commas, control
 or non-ASCII characters, unquoted `self`/`none`, `'none'` with other sources,
 or sources that allow any site (`*`, scheme-only such as `https:`,
-`https://*`) stop startup; quoted keywords are case-insensitive.
+`https://*`) stop startup; quoted keywords are case-insensitive. Framing
+works only for a portal on the same site as hp, since the session cookie is
+`SameSite=Lax` (documented).
 *Verify:* unit tests on UI pages, errors, API responses and the image route,
 with the default and with the setting; the refused values each stop startup.
 

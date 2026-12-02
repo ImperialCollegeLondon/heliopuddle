@@ -453,7 +453,13 @@ hidden.
   `https:` or `data:`, `https://*`) stop startup, so the setting cannot add
   other directives or open the UI to every site. Quoted keywords are
   case-insensitive and kept in lower case. Only allow origins you trust:
-  framing enables clickjacking by those pages.
+  framing enables clickjacking by those pages. The portal must be
+  **same-site** with hp (same registrable domain and scheme, e.g.
+  `portal.example.org` and `files.example.org`, or one origin with a
+  sub-path): the session cookie is `SameSite=Lax`, which browsers do not send
+  in a cross-site frame, so a cross-site portal's frame never gets a UI
+  session (every page redirects to the login, which fails there). Lax stays,
+  since it is the CSRF defence of the UI's forms.
 - Local tokens cannot be revoked individually; effective roles, `is_active`
   and `credentials_changed_at` are re-read from the DB per request, and the
   lifetime is bounded.
