@@ -108,7 +108,11 @@ when the upload is abandoned.
    be read (a transient store error), nothing is recorded: the claim is handed
    back, so the reservation stays owned by the client's token with its
    generation unchanged, and the answer is `503` (`Retry-After`); the client
-   can retry complete, otherwise repair settles it after the deadline. An
+   can retry complete, otherwise repair settles it after the deadline. A
+   storage location that became incomplete (a Prefect block is missing,
+   STO-18) hands the claim back the same way and answers `409
+   storage_location_incomplete`, so the same complete (or abort) works once
+   the block exists. An
    object that does not exist is observed (`unknown`), not an error.
    A complete whose token is no longer current gets `409`, except when a
    repair published exactly this reservation's content (the copy is now

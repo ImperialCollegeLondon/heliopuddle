@@ -178,6 +178,33 @@ def test_repair_on_an_incomplete_location_releases_the_copy(
 
 
 @pytest.mark.req("STO-18")
+def test_complete_on_an_incomplete_location_can_be_retried(
+    ctx: AppContext, client: TestClient, blocks: FakeResolver, clock: Clock, vault: Path
+) -> None:
+    reservation = client.post(
+        "/projects/demo/uploads",
+        json={
+            "path": "up.dat",
+            "hash": hashlib.md5(DATA).hexdigest(),
+            "size": len(DATA),
+            "storage_location": "vault",
+        },
+    )
+    assert reservation.status_code == 200, reservation.text
+    token = reservation.json()["token"]
+    assert client.put(f"/uploads/{token}/content", content=DATA).status_code == 204
+    value = _lose_block(blocks, clock)
+
+    _assert_incomplete(client.post(f"/uploads/{token}/complete"))
+
+    _restore_block(blocks, clock, value)
+    done = client.post(f"/uploads/{token}/complete")
+    assert done.status_code == 200, done.text
+    assert done.json()["state"] == "available"
+    assert (vault / "up.dat").read_bytes() == DATA
+
+
+@pytest.mark.req("STO-18")
 def test_reserve_on_an_incomplete_location_is_409_and_reserves_nothing(
     ctx: AppContext, client: TestClient, blocks: FakeResolver, clock: Clock
 ) -> None:
