@@ -17,7 +17,7 @@ Roles:
 | `hp-reader` | read access (except backend connection details), and `POST files/check` |
 | `hp-writer` | register, uploads, metadata and rules-ignore changes, accept; plus read |
 | `hp-deleter` | `DELETE /files/{id}`; plus read |
-| `hp-operator` | `POST runs`, rule enable, disable and trigger; plus read |
+| `hp-operator` | `POST runs`, rule enable, disable and trigger; plus read. A one-off run (`rule_once`) that can remove or replace copies (`delete`, `move`, or `overwrite: true`) also needs `hp-deleter` on the project |
 | `hp-client-storage-read-write` | backing-storage credentials and direct read/write access; plus API read |
 | `hp-admin` | everything, and user management |
 

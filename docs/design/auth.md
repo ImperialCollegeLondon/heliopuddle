@@ -56,7 +56,7 @@ import the DB layer (import-linter).
 | `hp-reader` | `GET` routes except backend connection details, and `POST files/check` |
 | `hp-writer` | register, uploads, metadata, content-date and rules-ignore `PATCH`, accept; plus read |
 | `hp-deleter` | `DELETE /files/{id}`; plus read |
-| `hp-operator` | `POST runs`, rule enable, disable and trigger; plus read |
+| `hp-operator` | `POST runs`, rule enable, disable and trigger; plus read. A one-off run that can remove or replace copies (`delete`, `move`, `overwrite: true`) also needs `hp-deleter` (`api.deps.require_also`, introspected as sensitive); configured rules are set by whoever edits the project YAML, so enabling or triggering them needs operator only |
 | `hp-client-storage-read-write` | reusable backing-storage credentials and direct fsspec access; plus read, not API write or user management |
 | `hp-admin` | everything; user management |
 
