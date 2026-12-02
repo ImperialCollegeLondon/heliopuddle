@@ -62,3 +62,25 @@ def test_the_file_list_answers_a_near_miss_glob_quickly(client: TestClient, stor
     assert time.perf_counter() - started < 2.0
     too_long = client.get("/projects/demo/files", params={"path": "a" * (MAX_GLOB_LENGTH + 1)})
     assert too_long.status_code == 422
+
+
+@pytest.mark.req("UI-06")
+@pytest.mark.parametrize("pattern", ["data/*/*/*/*.cdf", "*/*/*/*/*", "a*b/*.cdf", "**/*.cdf"])
+def test_everyday_globs_use_the_fast_regex(pattern: str) -> None:
+    assert compile_glob(pattern).fast is not None
+
+
+@pytest.mark.req("UI-06")
+@pytest.mark.parametrize("pattern", ["*a*b*c", "**/*/*", "**?**?**"])
+def test_overlapping_wildcards_use_the_automaton(pattern: str) -> None:
+    assert compile_glob(pattern).fast is None
+
+
+@pytest.mark.req("UI-06")
+def test_both_matchers_agree_on_newlines() -> None:
+    # Paths stored before control characters were refused may hold one.
+    for path in ("a\nb/c.txt", "x/y\n.txt"):
+        assert glob_match(path, "**/*.txt") == glob_match(path * 1, "**") is True
+        long = "z/" * 600 + path  # too long for the regex: the automaton decides
+        assert glob_match(long, "**/*.txt")
+        assert glob_match(path, "**/*.txt")

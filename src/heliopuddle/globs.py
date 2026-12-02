@@ -7,9 +7,11 @@ A glob can come straight from an API query, and a backtracking regex engine
 takes time exponential in the number of wildcards on a near-miss
 (``**?**?**?**X``). So a glob is matched by a small bit-parallel automaton,
 O(path length x glob length) whatever the glob. A regular expression is used
-only where it is provably cheap (at most two unbounded wildcards, a path of
-at most :data:`FAST_PATH_LIMIT` characters), because it is much faster for
-the everyday globs.
+only where it is provably cheap, because it is much faster for the everyday
+globs: a path of at most :data:`FAST_PATH_LIMIT` characters, and either no
+``**`` and at most two ``*`` in any one segment (``[^/]*`` cannot cross a
+``/``, so segments cannot backtrack into each other: ``data/*/*/*/*.cdf`` is
+cheap), or at most two wildcards in all.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ FAST_PATH_LIMIT = 1024
 """Longest path matched with the regular expression of a glob that has one."""
 
 _FAST_MAX_UNBOUNDED = 2
-"""Most ``*``/``**`` runs a glob may have for its regex: backtracking is polynomial in this."""
+"""Most overlapping wildcards a glob may have for its regex: backtracking is polynomial in this."""
 
 
 @dataclass(frozen=True)
@@ -82,30 +84,37 @@ class _Glob:
 
 
 def _regex(pattern: str) -> tuple[str, int]:
-    """The regular expression of ``pattern`` and its number of unbounded wildcards."""
+    """The regular expression of ``pattern`` and how many of its wildcards can overlap.
+
+    With a ``**`` every wildcard can; without one only the ``*`` within one
+    segment can, so the count is the most in any segment.
+    """
     out: list[str] = []
-    unbounded = 0
+    unbounded = doubles = in_segment = most_in_segment = 0
     i = 0
     while i < len(pattern):
         if pattern.startswith("**/", i):
             out.append("(?:.*/)?")
-            unbounded += 1
+            unbounded, doubles, in_segment = unbounded + 1, doubles + 1, 0
             i += 3
         elif pattern.startswith("**", i):
             out.append(".*")
-            unbounded += 1
+            unbounded, doubles = unbounded + 1, doubles + 1
             i += 2
         elif pattern[i] == "*":
             out.append("[^/]*")
-            unbounded += 1
+            unbounded, in_segment = unbounded + 1, in_segment + 1
+            most_in_segment = max(most_in_segment, in_segment)
             i += 1
         elif pattern[i] == "?":
             out.append("[^/]")
             i += 1
         else:
+            if pattern[i] == "/":
+                in_segment = 0
             out.append(re.escape(pattern[i]))
             i += 1
-    return "".join(out) + r"\Z", unbounded
+    return "".join(out) + r"\Z", unbounded if doubles else most_in_segment
 
 
 @lru_cache(maxsize=1024)
@@ -147,7 +156,7 @@ def compile_glob(pattern: str) -> _Glob:
             i += 1
         pos += 1
     source, unbounded = _regex(pattern)
-    fast = re.compile(source) if unbounded <= _FAST_MAX_UNBOUNDED else None
+    fast = re.compile(source, re.DOTALL) if unbounded <= _FAST_MAX_UNBOUNDED else None
     return _Glob(1 << pos, fast, literal, one, star, any_, skip_one, skip_group)
 
 

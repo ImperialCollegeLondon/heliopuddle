@@ -1,20 +1,25 @@
 """Whether a host name or address is this machine (STO-25).
 
-SSH-based storage that connects back to the server itself would serve the
-server's own files with whatever the SSH account can read, bypassing the
-local-root allow-list (STO-24). These checks recognise loopback and
-unspecified addresses in every spelling a resolver accepts (``127.1``,
-``2130706433``, ``0x7f000001``, ``::ffff:127.0.0.1``, ``[::1]``), the
-``localhost`` names, this machine's host name and its addresses, and names
-that resolve to any of them. A name is resolved once per process; one that
-does not resolve is not this machine (a connection to it would fail).
+Storage that connects back to the server itself through a file service (SSH,
+FTP, SMB, WebDAV) would serve the server's own files with whatever that
+service's account can read, bypassing the local-root allow-list (STO-24).
+These checks recognise loopback and unspecified addresses in every spelling a
+resolver accepts (``127.1``, ``2130706433``, ``0x7f000001``,
+``::ffff:127.0.0.1``, ``[::1]``), the ``localhost`` names, this machine's host
+name and its addresses (those it resolves to, and on Linux every interface
+address, such as a LAN or Docker bridge address), and names that resolve to
+any of them. A name is resolved once per process; one that does not resolve is
+not this machine (a connection to it would fail).
 """
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
+import itertools
 import socket
 from functools import lru_cache
+from pathlib import Path
 
 __all__ = ["is_this_machine"]
 
@@ -58,10 +63,27 @@ def _resolve(host: str) -> frozenset[Address]:
     return frozenset(found)
 
 
+def _interface_addresses() -> set[Address]:
+    """This machine's interface addresses, from ``/proc`` on Linux (empty elsewhere)."""
+    found: set[Address] = set()
+    with contextlib.suppress(OSError):
+        lines = Path("/proc/net/fib_trie").read_text().splitlines()
+        for previous, line in itertools.pairwise(lines):
+            if line.strip() == "/32 host LOCAL" and "|--" in previous:
+                address = _address(previous.split("|--", 1)[1].strip())
+                if address is not None:
+                    found.add(address)
+    with contextlib.suppress(OSError, ValueError):
+        for line in Path("/proc/net/if_inet6").read_text().splitlines():
+            found.add(ipaddress.IPv6Address(int(line.split()[0], 16)))
+    return found
+
+
 @lru_cache(maxsize=1)
 def _own() -> tuple[frozenset[str], frozenset[Address]]:
     name = socket.gethostname().lower().rstrip(".")
-    return frozenset({name, name.split(".", 1)[0]}), _resolve(name)
+    addresses = set(_resolve(name)) | _interface_addresses()
+    return frozenset({name, name.split(".", 1)[0]}), frozenset(addresses)
 
 
 def is_this_machine(host: str) -> bool:

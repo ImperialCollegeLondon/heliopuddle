@@ -45,11 +45,12 @@ missing root that cannot be created stops startup with a message naming the
 storage location and URL. A root that goes missing later is recreated per the
 setting on the next write, or raises `StorageRootMissingError`. Only
 `backends.is_object_store` decides `auto` (STO-06 holds). A local root that
-is, or contains, the server's data directory or config directory is refused
-(amended M7): it would serve the signing key, the databases or the project
-files. A literal one stops startup; one resolved from Prefect blocks makes
-the storage location incomplete. A root inside the data directory (the
-default project's) is allowed. Which other local roots are allowed at all is
+is, contains or lies inside the server's data directory or config directory,
+or contains an SQLite database file kept elsewhere, is refused (amended M7): it
+would serve the signing key, the databases, the embedded Prefect server's
+block secrets or the project files. The default project's storage inside the
+data directory is the one exception. A literal one stops startup; one resolved from Prefect blocks makes
+the storage location incomplete. Which other local roots are allowed at all is
 STO-24.
 *Verify:* unit tests on local/memory (auto creates, false errors, recreated on
 write) and a fake object store (auto does not create); CLI start fails fast;
@@ -125,7 +126,12 @@ is not a regular file or directory (FIFOs, sockets, devices; amended M7);
 reading, writing, moving, deleting, `info` or `exists` of a path that is, or
 lies below, a symlink inside the root, or that is such a special file, raises
 `SymlinkError`. On SFTP each component is checked with `lstat` over the
-connection. An rclone `sftp` remote must set `skip_links = true` and a `local`
+connection. On local storage every read, write, move, delete and failed-write
+cleanup, and the CDF/Parquet preview child, opens each directory below the
+root without following links and acts relative to it (`openat`, `unlinkat`,
+`renameat`), and local transfers stream through those opens instead of
+`fs.copy`, so a link swapped in after the check cannot redirect them; a FIFO
+is refused without blocking. An rclone `sftp` remote must set `skip_links = true` and a `local`
 remote must not set `copy_links`, or the remote (and any remote wrapping it) is
 refused as in STO-25. The root itself may be a symlink. A local delete
 opens each directory below the root without following links and removes the
@@ -297,26 +303,36 @@ prefix refused, symbolic links both ways, the default project with no
 setting, STO-08 still applies, remote roots unaffected, absolute paths only;
 the e2e and integration servers set the variable.
 
-**STO-25 (M7)** **SSH storage never reaches this machine.** An SFTP storage
-location (`sftp://` or `ssh://`; the host from `storage_options.host` when set,
-else the URL) whose host is this machine is incomplete, as in STO-24: a
-literal one stops startup, one resolved from Prefect blocks reports the
-problem. This machine is `localhost` and `*.localhost`, `localhost.localdomain`,
+**STO-25 (M7)** **File services never reach this machine.** An SFTP, FTP or
+SMB storage location (`sftp://`, `ssh://`, `ftp://`, `smb://`; the host from
+`storage_options.host` when set, else the URL) that names no host or whose
+host is this machine is incomplete, as in STO-24: a literal one stops startup,
+one resolved from Prefect blocks reports the problem. So is any root that
+chains or wraps another filesystem (a `::` URL; the `simplecache`,
+`filecache`, `blockcache`, `cached`, `dir`, `reference`, `zip`, `tar` and
+similar protocols; `target_protocol`, `target_options`, `fs` or `fo` options),
+since it reaches a filesystem no check sees. This machine is `localhost` and `*.localhost`, `localhost.localdomain`,
 `ip6-localhost`, the loopback and unspecified addresses (`127.0.0.0/8`,
 `0.0.0.0/8`, `::1`, `::`, IPv4-mapped forms) in any spelling a resolver accepts
 (`127.1`, `2130706433`, `0x7f000001`, `[::1]`), this machine's host name and
-its addresses, and any name that resolves to one of them (resolved once per
-process). An rclone remote is refused the same way when its config is read,
-by the problem check and again when a session starts: an `sftp` remote whose
-`host` is this machine, one that sets `ssh` (an external SSH command, which
-could run anything), and any remote that wraps a refused one (`remote` or
+its addresses (on Linux every interface address), and any name that resolves
+to one of them (resolved once per process). An rclone remote is refused the
+same way when its config is read, by the problem check and again when a
+session starts: a `local` remote (its paths depend on where rclone runs); a
+remote that wraps a local path (`remote = /srv/x`, `:local:/srv/x`, a union
+upstream) unless the path is absolute and the server's local-root rules
+(STO-24, STO-08) would allow it as a `file://` root; an `sftp`, `ftp`, `smb`, `hdfs`, `webdav` or `http` remote that
+names no host (rclone would connect to this machine) or whose host is this
+machine; an `sftp` remote that sets `ssh` (an external SSH command, which
+could run anything); and any remote that wraps a refused one (`remote` or
 `upstreams`, including inline `:sftp,host=...:` remotes and connection-string
-overrides). Otherwise SSH would serve the server's own files, bypassing the
-local-root allow-list.
+overrides). Otherwise a file service would serve the server's own files,
+bypassing the local-root allow-list.
 *Verify:* unit tests: every loopback spelling, this machine's name, other
 hosts and backends unaffected, `storage_options.host` winning, a literal
-root stopping startup, rclone direct, `ssh`, alias, inline, union and combine
-remotes refused by the problem check and by the session.
+root stopping startup, wrapping and chained roots, rclone direct, `ssh`,
+alias, inline, union and combine remotes refused by the problem check and by
+the session, local and host-less remotes, interface addresses.
 
 **STO-22 (M7)** **rcd is private.** rcd listens on a Unix socket in a 0700
 temp directory (loopback TCP only where Unix sockets are unavailable), always

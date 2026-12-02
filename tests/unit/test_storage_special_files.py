@@ -137,6 +137,36 @@ def test_rclone_inline_and_overridden_sftp_must_skip_links_too() -> None:
     assert set(refused_remotes(parse_sections(conf))) == {"inline", "override"}
 
 
-def test_rclone_local_remotes_may_not_copy_links() -> None:
+@pytest.mark.req("STO-24")
+def test_rclone_local_remotes_and_relative_local_paths_are_refused() -> None:
     conf = "[disk]\ntype = local\ncopy_links = true\n\n[plain]\ntype = local\n"
-    assert set(refused_remotes(parse_sections(conf))) == {"disk"}
+    conf += "\n[rel]\ntype = alias\nremote = data\n"
+    conf += "\n[inrel]\ntype = crypt\nremote = :local:etc\n"
+    conf += "\n[root]\ntype = alias\nremote = /var/lib/heliopuddle\n"
+    conf += "\n[inline]\ntype = crypt\nremote = :local:/etc\n"
+    conf += "\n[mixed]\ntype = union\nupstreams = /srv/a:ro\n"
+    conf += "\n[mem]\ntype = memory\n"
+    refused = refused_remotes(parse_sections(conf))
+    # Without the server's local-root rules installed, absolute paths are not refused.
+    assert set(refused) == {"disk", "plain", "rel", "inrel"}
+
+
+@pytest.mark.req("STO-24")
+def test_rclone_absolute_local_paths_follow_the_local_root_rules() -> None:
+    from heliopuddle.storage.rclone import config
+
+    seen: list[str] = []
+
+    def check(path: str) -> str | None:
+        seen.append(path)
+        return None if path == "/ok" else "not allowed"
+
+    config.set_local_path_check(check)
+    conf = "[root]\ntype = alias\nremote = /var/lib/heliopuddle\n"
+    conf += "\n[inline]\ntype = crypt\nremote = :local:/etc\n"
+    conf += "\n[mixed]\ntype = union\nupstreams = /srv/a:ro /ok\n"
+    conf += "\n[fine]\ntype = alias\nremote = /ok\n"
+    refused = refused_remotes(parse_sections(conf))
+    assert set(refused) == {"root", "inline", "mixed"}
+    assert "not allowed" in refused["root"]
+    assert {"/var/lib/heliopuddle", "/etc", "/srv/a", "/ok"} <= set(seen)

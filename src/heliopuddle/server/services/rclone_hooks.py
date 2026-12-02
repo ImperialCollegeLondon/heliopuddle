@@ -30,6 +30,7 @@ from typing import Any
 from fsspec.core import url_to_fs
 
 from heliopuddle.server.services.concurrency import ensure_concurrency_limit, hp_concurrency
+from heliopuddle.server.services.protected_roots import local_path_problem
 from heliopuddle.settings import Settings
 from heliopuddle.storage import backends, rclone
 from heliopuddle.storage.credentials import register_problem_check, unregister_problem_check
@@ -252,6 +253,8 @@ def install_rclone(settings: Settings, *, replace: bool = True) -> None:
             spool_dir=_spool_dir(settings),
         )
         rclone.set_session_hooks(prefect_lock, PrefectConfigBlockStore())
+        # A local path a remote wraps follows the local-root rules (STO-24).
+        rclone.set_local_path_check(local_path_problem)
         unregister_problem_check(rclone_problems)
         register_problem_check(rclone_problems)
         _cache.clear()

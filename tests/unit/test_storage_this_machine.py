@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import ipaddress
 import socket
 from collections.abc import Iterator
 from pathlib import Path
@@ -56,6 +57,15 @@ def test_other_hosts_are_not(host: str) -> None:
 
 def test_this_machines_own_name_is_this_machine() -> None:
     assert is_this_machine(socket.gethostname())
+
+
+@pytest.mark.skipif(not Path("/proc/net/fib_trie").exists(), reason="Linux /proc only")
+def test_every_interface_address_is_this_machine() -> None:
+    from heliopuddle.storage import hosts
+
+    addresses = hosts._interface_addresses()
+    assert ipaddress.ip_address("127.0.0.1") in addresses
+    assert all(is_this_machine(str(a)) for a in addresses)
 
 
 @pytest.fixture(autouse=True)
@@ -199,3 +209,48 @@ def test_an_rclone_session_refuses_a_remote_reaching_this_machine(
         fs._session("loop:"),  # pyright: ignore[reportPrivateUsage]
     ):
         pass
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        "type = sftp\nskip_links = true\n",  # no host: rclone dials this machine
+        "type = sftp\nHost = 192.0.2.7\nskip_links = true\n",  # rclone keys are lower case
+        "type = sftp\nhost = \nskip_links = true\n",
+        "type = ftp\nhost = 127.0.0.1\n",
+        "type = ftp\n",
+        "type = smb\nhost = localhost\n",
+        "type = webdav\nurl = http://127.0.0.1:8080/dav\n",
+        "type = http\nurl = http://[::1]:4200/\n",
+        "type = hdfs\nnamenode = localhost:8020\n",
+    ],
+)
+def test_rclone_file_services_on_this_machine_or_without_host_are_refused(section: str) -> None:
+    assert "x" in refused_remotes(parse_sections("[x]\n" + section))
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        "type = ftp\nhost = files.invalid\n",
+        "type = webdav\nurl = https://dav.invalid/x\n",
+        "type = s3\nendpoint = http://localhost:9000\n",  # object stores are not file services
+    ],
+)
+def test_rclone_services_elsewhere_are_fine(section: str) -> None:
+    assert refused_remotes(parse_sections("[x]\n" + section)) == {}
+
+
+@pytest.mark.parametrize(
+    ("url", "options"),
+    [
+        ("ftp://127.0.0.1/srv", {}),
+        ("smb://localhost/share", {}),
+        ("sftp:///srv/data", {}),  # no host
+        ("ftp://files.invalid/srv", {"host": "::1"}),
+    ],
+)
+def test_fsspec_file_services_on_this_machine_are_refused(
+    url: str, options: dict[str, Any]
+) -> None:
+    assert protected_roots.this_machine_problems(url, options) != []

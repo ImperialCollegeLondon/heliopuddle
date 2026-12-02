@@ -620,6 +620,18 @@ otherwise):
    two storage locations that reach one object through differently configured
    fsspec instances are still recognised as one object (`same_object`,
    `root_key`).
+10. **Whether a path is a local file path** (`local_path`), for readers that
+    need a real file (CDF and Parquet previews), and **which roots are local
+    directories** (`local_root`, STO-08 and STO-24).
+11. **How long to wait for a busy backend** (`wait_limit`, in `storage/busy.py`
+    and re-exported): only rclone waits, for a config's lock (STO-20).
+12. **Links and special files** (`list_dir`, `is_special_entry`,
+    `unsafe_path`): local and SFTP entries examined without following links
+    (STO-15).
+13. **Which roots wrap another filesystem** (`wraps_another`: `::` chains,
+    caches, `dir`, `reference`, archives) and **which reach a network service
+    by host** (`service_host`: SFTP, FTP, SMB, WebDAV), so a root can be
+    refused when it could reach local files or this machine (STO-24, STO-25).
 
 It also registers the `rclone` protocol by import path (besides the
 `fsspec.specs` entry point), so it resolves without a reinstall. hp's
@@ -789,15 +801,20 @@ them is not caught; an rclone `sftp` remote must set `skip_links = true`, which
 makes rclone itself skip links and special files (`config.refused_remotes`).
 
 Checking first and acting after leaves a window in which a directory can be
-swapped for a link. Reads are content-checked (the hash must match), but a
-delete is not, so `StorageLocation.rm` on a local root uses
-`storage/nofollow.unlink_below`: it opens each directory below the root with
-`O_NOFOLLOW` relative to the previous one and removes the file with `unlinkat`,
-which never follows the last component. A link swapped in at any point makes
-the delete fail with `SymlinkError` or remove only the link itself, never a file
-outside the root. Platforms without `dir_fd` support (Windows) fall back to the
-check and `fs.rm`. The delete service treats `SymlinkError` as "left in the
-store" (`unknown`), not as a store failure to retry.
+swapped for a link. So on a local root every read, write, move, delete and
+failed-write cleanup goes through `storage/nofollow.py` (`open_below`,
+`rename_below`, `unlink_below`; the methods are in
+`storage/location_writes.py`): each directory below the root is opened with
+`O_NOFOLLOW` relative to the previous one, and the file is opened (`openat`
+with `O_NOFOLLOW`, `O_NONBLOCK` so a FIFO cannot block, then refused unless
+it is a regular file), renamed (`renameat`) or removed (`unlinkat`) relative
+to the final directory. A link swapped in at any point makes the operation
+fail with `SymlinkError`, never reach a file outside the root. Local
+transfers stream through these opens instead of `fs.copy`
+(`same_filesystem` is false for local storage), and the preview child opens
+its file the same way. Platforms without `dir_fd` support (Windows) fall back
+to the check and the fsspec call. The delete service treats `SymlinkError` as
+"left in the store" (`unknown`), not as a store failure to retry.
 
 A storage URL may embed a password (`sftp://user:pass@host/path`), but
 **credentials belong in `storage_options`**, written as `${ENV}` references so

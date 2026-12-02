@@ -74,6 +74,10 @@ and `…/archive-storage` (created automatically), two version rules and an
 hourly rule that moves non-latest files older than 1h from `primary` to
 `archive`, loads it, and logs the file and how to configure your own; any
 project file in the config dir replaces it. A client add works against it.
+A data directory, Prefect home or SQLite database file that hp creates is
+readable by its user only (0700 directories, a 0600 database whose `-wal` and
+`-shm` files take its mode); one that already exists keeps its mode (amended
+M7). The Docker image creates its data directory 0700.
 *Verify:* unit tests with an empty config dir (file written, loaded, not
 overwritten; not written when project files exist); integration test starting
 with no config, adding a file and listing it.

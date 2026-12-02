@@ -1,49 +1,16 @@
-"""Everything hp knows about particular fsspec backends. See docs/design/storage.md.
+"""Everything hp knows about particular fsspec backends.
 
-hp stores files through the generic fsspec filesystem API (``open``, ``info``,
-``find``, ``exists``, ``rm``, ``mv``, ``makedirs``), so any fsspec backend can
-be a storage location. A few facts cannot be had from that API and differ per
-backend; this module holds all of them, so supporting a new backend never
-needs a change anywhere else (at most a line here):
-
-1. **Which protocols are object stores** (:data:`OBJECT_STORE_PROTOCOLS`). On
-   object stores directories are implicit, so only the bucket or container
-   (the first path segment of the root) has to exist (:func:`root_anchor`),
-   and a missing one is not created by default.
-2. **How to read a backend-reported md5** from ``info`` metadata
-   (:func:`native_md5`), used only as an indexing shortcut.
-3. **Which ``info`` keys hold a modification time** (:func:`info_mtime`).
-4. **Whether ``mv`` replaces an existing destination** (:func:`move_replaces`),
-   used by the overwrite publish step.
-5. **How to write so that a failed source never commits** (:func:`begin_write`,
-   :func:`finish_write`, :func:`abort_write`). Buffered object-store writers
-   (``fsspec.spec.AbstractBufferedFile``) only publish an object when they are
-   closed, so their commit is deferred and a failed write is discarded instead
-   of closed. Other file objects write in place, so the caller removes a
-   partial new file.
-6. **Native free space** (:func:`free_space`), including remote volume queries.
-7. **Safe same-filesystem copies** (:func:`same_filesystem`), based on the
-   connection identity and an implemented generic copy operation.
-8. **Whether a path is a local file path** (:func:`local_path`), for readers
-   that need a real file (file previews of CDF files).
-9. **An md5 the backend vouches for** (:func:`verified_md5`): hp's ``rclone``
-   filesystem remembers the md5 of objects it wrote and verified with the
-   provider's own hash, so reading them back can be skipped.
-10. **How long to wait for a busy backend** (:func:`wait_limit`): only the
-    rclone backend waits (for a config's lock); the server bounds that wait
-    per API request and answers ``503`` on
-    :class:`~heliopuddle.storage.busy.StorageBusyError`.
-11. **Which options pick the store** a path is in (:func:`endpoint`), so two
-    storage locations naming one object are told apart from two stores
-    (:mod:`heliopuddle.storage.identity`).
-
-hp's own ``rclone`` filesystem (``heliopuddle/storage/rclone/``) is a backend
-package like the others; it answers the free-space and verified-md5 questions
-itself through the ``hp_free_space`` and ``hp_verified_md5`` methods.
+hp stores files through the generic fsspec filesystem API, so any fsspec
+backend can be a storage location. The few facts that differ per backend and
+cannot be had from that API live here, and only here (object stores, native
+md5s and mtimes, replacing moves, deferred writes, free space, same-filesystem
+copies, local paths, verified md5s, busy waits, endpoints, links and special
+files, and which roots reach local files or this machine); see
+docs/design/storage.md ("Backend-specific knowledge is isolated"). hp's own
+``rclone`` filesystem is a backend package like the others.
 
 No other module in ``heliopuddle`` may name a protocol, a backend package or a
-backend's metadata key; ``tests/unit/test_backends.py`` scans the source tree
-to enforce this.
+backend's metadata key; ``tests/unit/test_backends.py`` enforces this.
 """
 
 from __future__ import annotations
@@ -87,11 +54,12 @@ __all__ = [
     "native_md5",
     "root_anchor",
     "same_filesystem",
-    "ssh_host",
+    "service_host",
     "unsafe_path",
     "verified_md5",
     "wait_limit",
     "wait_per_call",
+    "wraps_another",
 ]
 
 # hp's rclone:// filesystem. Also declared as an ``fsspec.specs`` entry point;
@@ -271,12 +239,29 @@ def local_root(url: str, options: Mapping[str, Any]) -> Path | None:
     return Path(LocalFileSystem._strip_protocol(url)).resolve()  # pyright: ignore[reportPrivateUsage]
 
 
-def ssh_host(url: str, options: Mapping[str, Any]) -> str | None:
-    """The host an SFTP (``sftp://``, ``ssh://``) root connects to; None for other backends.
+#: fsspec filesystems that wrap another (caches, a sub-directory, reference sets,
+#: archives): they reach whatever they wrap, so they are never storage roots.
+WRAPPER_PROTOCOLS = frozenset(
+    {"simplecache", "filecache", "blockcache", "cached", "dir", "reference", "zip", "tar"}
+    | {"libarchive", "jlab", "jupyter"}
+)
 
+
+def wraps_another(url: str, options: Mapping[str, Any]) -> bool:
+    """Whether a root URL chains (``a::b``) or wraps another filesystem (STO-24, STO-25)."""
+    protocol = split_protocol(url)[0] or DEFAULT_PROTOCOL
+    if "::" in url.removeprefix("rclone::") or protocol in WRAPPER_PROTOCOLS:
+        return True
+    return bool({"target_protocol", "target_options", "fs", "fo"} & set(options))
+
+
+def service_host(url: str, options: Mapping[str, Any]) -> str | None:
+    """The host an SFTP, FTP or SMB root connects to (``""``: none); None for other backends.
+
+    These serve a machine's files, so one on this machine is refused (STO-25).
     ``storage_options["host"]`` wins over the URL's host, as in fsspec.
     """
-    if split_protocol(url)[0] not in {"sftp", "ssh"}:
+    if split_protocol(url)[0] not in {"sftp", "ssh", "ftp", "smb"}:
         return None
     return str(options.get("host") or urlsplit(url).hostname or "")
 
@@ -350,8 +335,8 @@ def same_filesystem(
     server-side copy and therefore streams even on one connection.
     """
     cls = type(source_fs)
-    if cls is not type(destination_fs):
-        return False
+    if cls is not type(destination_fs) or local_path(source_fs, "") is not None:
+        return False  # local copies stream through no-follow opens (STO-15)
     base = fsspec.AbstractFileSystem
     if cls.copy is base.copy and cls.cp_file is base.cp_file:
         return False

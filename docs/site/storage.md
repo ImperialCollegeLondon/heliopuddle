@@ -55,15 +55,23 @@ export HELIOPUDDLE_ALLOWED_LOCAL_ROOTS=/data,/mnt/archive
 - Other backends (SMB, SFTP, object stores, rclone) are not affected, except
   that SSH may not point back at the server (below).
 
-### SSH to this machine is refused
+### File services on this machine are refused
 
-An SFTP storage location, or an rclone `sftp` remote, whose host is the
-server itself (`localhost`, `127.0.0.1` or any other loopback address, the
-server's own name or address) is refused, because it would serve the server's
-files without the allow-list above. Use a local root listed in
-`HELIOPUDDLE_ALLOWED_LOCAL_ROOTS` instead. rclone remotes that set `ssh` (a
-command rclone would run) are refused too, as is any rclone remote that wraps
-a refused one (alias, crypt, union, combine and so on).
+An SFTP, FTP or SMB storage location, or an rclone `sftp`, `ftp`, `smb`,
+`webdav`, `http` or `hdfs` remote, whose host is the server itself
+(`localhost`, `127.0.0.1` or any other loopback address, the server's own name
+or addresses) or that names no host, is refused, because it would serve the
+server's files without the allow-list above. Use a local root listed in
+`HELIOPUDDLE_ALLOWED_LOCAL_ROOTS` instead. For the same reason rclone `local`
+remotes are refused, and an rclone remote that points at a local folder
+(`type = alias` with `remote = /srv/data`) is accepted only when that absolute
+folder is one a `file://` storage location could use. rclone remotes that set `ssh` (a command rclone
+would run) are refused too, as is any rclone remote that wraps a refused one
+(alias, crypt, union, combine and so on).
+
+Storage URLs that chain or wrap another filesystem (`simplecache::...`,
+`dir://`, `zip://` and the like) are refused: use the wrapped filesystem's own
+URL.
 
 ### Symbolic links and special files
 

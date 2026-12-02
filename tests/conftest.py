@@ -41,6 +41,17 @@ def _allow_local_roots(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _forget_local_path_check() -> Iterator[None]:
+    """Drop the rclone local-path check a test's server startup installed (STO-24)."""
+    yield
+    from heliopuddle.server.services import protected_roots
+    from heliopuddle.storage.rclone.config import set_local_path_check
+
+    set_local_path_check(None)
+    protected_roots._local_check = None
+
+
+@pytest.fixture(autouse=True)
 def _default_user_header(monkeypatch: pytest.MonkeyPatch) -> None:
     """Give API test clients a user header unless a test passes ``headers=`` itself.
 

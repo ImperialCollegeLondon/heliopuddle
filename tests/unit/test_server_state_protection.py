@@ -78,7 +78,9 @@ def test_startup_creates_a_private_data_directory_and_database(tmp_path: Path) -
     ctx = prepare_database(_settings(tmp_path, root, data_dir))
     try:
         assert _mode(data_dir) == 0o700
-        assert (data_dir / "heliopuddle.db").exists()
+        assert _mode(data_dir / "heliopuddle.db") == 0o600
+        wal = data_dir / "heliopuddle.db-wal"
+        assert not wal.exists() or _mode(wal) == 0o600
     finally:
         ctx.dispose()
 
@@ -110,3 +112,74 @@ def test_the_check_ignores_remote_and_sibling_roots(tmp_path: Path) -> None:
     assert check(f"file://{tmp_path / 'state-other'}", {}, protected=protected) == []
     assert check(f"file://{tmp_path}", {}, protected=protected) != []
     assert check(str(tmp_path / "state"), {}, protected=protected) != []
+
+
+@pytest.mark.req("DEP-10")
+@pytest.mark.usefixtures("loose_umask")
+def test_an_existing_database_file_keeps_its_mode(tmp_path: Path) -> None:
+    root = tmp_path / "store"
+    root.mkdir()
+    data_dir = tmp_path / "state"
+    data_dir.mkdir()
+    (data_dir / "heliopuddle.db").touch(mode=0o644)
+    os.chmod(data_dir / "heliopuddle.db", 0o644)
+    prepare_database(_settings(tmp_path, root, data_dir)).dispose()
+    assert _mode(data_dir / "heliopuddle.db") == 0o644
+
+
+@pytest.mark.req("STO-08")
+def test_roots_inside_server_state_are_refused_except_the_default_storage(tmp_path: Path) -> None:
+    data_dir, config_dir = tmp_path / "state", tmp_path / "config"
+    protected = {"data directory": data_dir, "config directory": config_dir}
+    exempt = [data_dir / "primary-storage"]
+
+    def problems(root: Path) -> list[str]:
+        return protected_roots.protected_root_problems(
+            f"file://{root}", {}, protected=protected, exempt=exempt
+        )
+
+    assert problems(data_dir / "prefect") != []  # the Prefect database and its block secrets
+    assert problems(config_dir / "sub") != []
+    assert problems(data_dir / "primary-storage") == []
+    assert problems(data_dir / "primary-storage" / "x") == []
+
+
+@pytest.mark.req("STO-08")
+def test_a_root_containing_a_sqlite_database_elsewhere_stops_startup(tmp_path: Path) -> None:
+    root = tmp_path / "share"
+    root.mkdir()
+    settings = _settings(tmp_path, root, tmp_path / "state")
+    settings = Settings(
+        config_dir=settings.config_dir,
+        data_dir=settings.data_dir,
+        database_url=f"sqlite:///{root / 'hp.db'}",
+    )
+    with pytest.raises(StartupError, match="database"):
+        prepare_database(settings)
+
+
+@pytest.mark.req("STO-24")
+def test_rclone_local_paths_follow_the_servers_local_root_rules(tmp_path: Path) -> None:
+    from heliopuddle.storage.rclone.config import (
+        parse_sections,
+        refused_remotes,
+        set_local_path_check,
+    )
+
+    allowed = tmp_path / "allowed"
+    settings = Settings(
+        config_dir=tmp_path / "config",
+        data_dir=tmp_path / "state",
+        allowed_local_roots=str(tmp_path),
+    )
+    protected_roots.install_protected_roots(settings)
+    set_local_path_check(protected_roots.local_path_problem)
+    conf = (
+        f"[state]\ntype = alias\nremote = {tmp_path / 'state'}\n\n"
+        f"[outside]\ntype = alias\nremote = /etc\n\n"
+        f"[ok]\ntype = alias\nremote = {allowed}\n"
+    )
+    refused = refused_remotes(parse_sections(conf))
+    assert set(refused) == {"state", "outside"}
+    assert "data directory" in refused["state"]
+    assert "HELIOPUDDLE_ALLOWED_LOCAL_ROOTS" in refused["outside"]

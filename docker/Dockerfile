@@ -88,7 +88,8 @@ RUN groupadd --system --gid ${APP_UID} heliopuddle \
     && useradd --system --uid ${APP_UID} --gid heliopuddle \
         --home-dir /var/lib/heliopuddle --no-create-home --shell /usr/sbin/nologin heliopuddle \
     && mkdir -p /data /config /var/lib/heliopuddle \
-    && chown heliopuddle:heliopuddle /data /config /var/lib/heliopuddle
+    && chown heliopuddle:heliopuddle /data /config /var/lib/heliopuddle \
+    && chmod 0700 /var/lib/heliopuddle
 
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=rclone /usr/local/bin/rclone /usr/local/bin/rclone

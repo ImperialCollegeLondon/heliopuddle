@@ -11,8 +11,10 @@ disabled and SQLAlchemy emits the ``BEGIN``.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import logging
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -84,6 +86,11 @@ def create_engine_for(url: str | URL, **kwargs: Any) -> Engine:
     db_file = _sqlite_file(sa_url)
     if db_file is not None:
         ensure_private_dir(db_file.parent)
+        # A database hp creates is readable by its user only (password hashes, the
+        # catalogue); SQLite gives its -wal and -shm files the same mode. An existing
+        # file keeps its mode (DEP-10).
+        with contextlib.suppress(FileExistsError):
+            os.close(os.open(db_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
     connect_args = {"timeout": SQLITE_BUSY_TIMEOUT, "check_same_thread": False}
     connect_args.update(kwargs.pop("connect_args", {}))
     kwargs.setdefault("module", sqlite_module())
