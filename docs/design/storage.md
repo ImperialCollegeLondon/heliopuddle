@@ -160,7 +160,10 @@ rclone binary that cannot be found or downloaded make a storage location
 incomplete in the same way.
 
 Resolved values are treated like `${VAR}` values: redacted in logs and errors
-(STO-16; resolved Secret values are registered with `storage/redact.py`) and
+(STO-16; resolved Secret values are registered with `storage/redact.py`, and
+so are a RemoteFileSystem block's `basepath` password and every value under a
+setting whose key looks secret, `redact.is_secret_key`: `password`, `*key*`,
+`*token*`, `*secret*`, `sas`, `connection_string`, ...) and
 returned only to `hp-client-storage-read-write` (`GET
 /storage-locations/{name}` returns the resolved `url` and `storage_options`,
 or the configured ones while incomplete).

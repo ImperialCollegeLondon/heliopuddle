@@ -32,7 +32,7 @@ from urllib.parse import urlsplit, urlunsplit
 from heliopuddle.config.placeholders import PLACEHOLDER, is_whole_placeholder, substitute
 from heliopuddle.storage.backends import server_only
 from heliopuddle.storage.location import StorageLocation
-from heliopuddle.storage.redact import redact_text, register_secret
+from heliopuddle.storage.redact import is_secret_key, redact_text, register_secret
 
 if TYPE_CHECKING:
     from heliopuddle.config import StorageLocationConfig
@@ -212,6 +212,26 @@ def _register_secrets(value: Any) -> None:
             _register_secrets(item)
 
 
+def _register_block_secrets(basepath: Any, settings: Any) -> None:
+    """Register a RemoteFileSystem block's credentials: its URL's password and
+    every value under a setting whose key looks secret (``password``, ``*_key``, ...)."""
+    try:
+        password = urlsplit(basepath).password if isinstance(basepath, str) else None
+    except ValueError:
+        password = None
+    if password:
+        register_secret(password)
+    if isinstance(settings, dict):
+        for key, value in settings.items():
+            if is_secret_key(str(key)):
+                _register_secrets(value)
+            else:
+                _register_block_secrets(None, value)
+    elif isinstance(settings, list):
+        for item in settings:
+            _register_block_secrets(None, item)
+
+
 def _secret(name: str, where: str) -> Any:
     value = _lookup("secret", name, "Secret", where)
     _register_secrets(value)
@@ -303,6 +323,7 @@ def _block(name: str, where: str, problems: list[str]) -> tuple[Any, dict[str, A
     except _MissingBlock as e:
         problems.append(e.problem)
         return "", {}
+    _register_block_secrets(basepath, settings)  # Prefect keeps settings as plain text
     url = _expand(basepath, f"{where}.basepath", problems)
     return url, _expand(dict(settings or {}), f"{where}.settings", problems)
 

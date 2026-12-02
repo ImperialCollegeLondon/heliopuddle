@@ -276,3 +276,26 @@ def test_concurrent_lookups_of_one_block_share_one_call(blocks: FakeResolver) ->
         thread.join(10)
     assert results == ["memory://x/s3cret"] * 4
     assert resolver.calls == [("secret", "pw")]
+
+
+# --- block values are redacted --------------------------------------------------
+
+
+@pytest.mark.req("STO-19")
+def test_secret_looking_block_settings_and_basepath_password_are_redacted(
+    blocks: FakeResolver,
+) -> None:
+    blocks.filesystems["fs"] = (
+        "memory://u:basepw-123@host/data",
+        {
+            "password": "settings-pw",
+            "client_kwargs": {"aws_secret_access_key": "nested-sk", "region": "eu-west-9"},
+            "connection_string": "AccountName=x;AccountKey=abc",
+            "sas_token": "sv=2020&sig=zzz",
+            "timeout": "public-value",
+        },
+    )
+    resolve(_cfg(block="fs"))
+    text = "basepw-123 settings-pw nested-sk AccountName=x;AccountKey=abc sv=2020&sig=zzz"
+    assert redact_text(text) == "*** *** *** *** ***"
+    assert redact_text("public-value eu-west-9") == "public-value eu-west-9"

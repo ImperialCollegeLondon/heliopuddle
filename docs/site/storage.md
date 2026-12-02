@@ -162,8 +162,10 @@ running to create the block. Until the block exists, the storage location is
 Blocks are read when a storage location is used and cached for a minute, so a
 block you create or change is picked up within a minute, without a restart.
 
-Values taken from blocks and the environment are hidden in logs and error
-messages. The API returns a storage location's URL and options only to users
+Values taken from Secret blocks and the environment are hidden in logs and
+error messages, and so are a RemoteFileSystem block's base-path password and
+settings whose names look secret (`password`, `key`, `token`, `secret`, `sas`,
+`connection_string`, ...). The API returns a storage location's URL and options only to users
 with the `hp-client-storage-read-write` role.
 
 ## rclone (SharePoint, OneDrive, Box)
