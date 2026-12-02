@@ -42,7 +42,8 @@ heliopuddle server start
 
 With no configuration this runs the API and UI on <http://127.0.0.1:8080>, the
 background services and an embedded Prefect server, with SQLite under
-`./.heliopuddle`. It creates a project called `default` (written to
+`./.heliopuddle` (created readable by your user only; an existing directory
+is left as it is). It creates a project called `default` (written to
 `./.heliopuddle/default_config.yaml`) with storage locations `primary` and
 `archive`; edit that file to change the setup.
 

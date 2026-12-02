@@ -27,6 +27,7 @@ from sqlalchemy import make_url
 
 from heliopuddle.config import StorageLocationConfig
 from heliopuddle.config.loader import ConfigError, default_config_path, has_project_files
+from heliopuddle.private_dir import ensure_private_dir
 from heliopuddle.server.app import create_app, normalize_root_path, wrap_root_path
 from heliopuddle.server.auth.secret import SecretKeyError
 from heliopuddle.server.auth.startup import AuthStartupError, init_auth
@@ -50,6 +51,7 @@ from heliopuddle.server.services.deploy import (
     storage_location_ids,
     submit_adoption_runs,
 )
+from heliopuddle.server.services.protected_roots import install_protected_roots
 from heliopuddle.server.services.rclone_hooks import (
     close_rclone_sessions,
     install_rclone,
@@ -143,6 +145,13 @@ def _ensure_root(project: str, cfg: StorageLocationConfig, wait: float | None) -
         with wait_limit(wait):
             open_location(cfg).ensure_root()
     except StorageLocationIncomplete as e:
+        if not cfg.uses_blocks and not server_only(cfg.url):
+            # Nothing in Prefect can fix a literal storage location: its config is wrong.
+            raise StartupError(
+                f"Cannot use storage location {cfg.name!r} of project {project!r} "
+                f"({redact_url(cfg.display_url)}): {'; '.join(e.problems)}",
+                EXIT_CONFIG,
+            ) from None
         logger.warning(
             "Storage location %r of project %r is incomplete and is not checked; "
             "it cannot be used until this is fixed (no restart needed): %s",
@@ -218,6 +227,8 @@ def prepare_database(settings: Settings, migrate: bool = True) -> AppContext:
             missing and cannot be created (exit code 2), a failed migration, a
             schema not at head with ``migrate=False``, or a failed config sync.
     """
+    ensure_private_dir(settings.data_dir)
+    install_protected_roots(settings)
     try:
         ctx = AppContext.from_settings(settings)
     except ConfigError as e:

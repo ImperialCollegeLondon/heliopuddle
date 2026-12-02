@@ -23,6 +23,7 @@ from pathlib import Path
 
 import httpx
 
+from heliopuddle.private_dir import ensure_private_dir
 from heliopuddle.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -196,7 +197,8 @@ class EmbeddedPrefectServer:
                 "is in use (set PREFECT_SERVER_API_PORT, or PREFECT_API_URL to use an "
                 "existing server)"
             )
-        self.home.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(self.home.parent)  # the data directory
+        ensure_private_dir(self.home)
         logger.info(
             "Starting the embedded Prefect server on %s:%s (PREFECT_HOME=%s, log %s)",
             self.host, self.port, self.home, self.log_path,

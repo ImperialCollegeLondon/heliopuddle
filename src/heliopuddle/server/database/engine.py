@@ -23,6 +23,8 @@ from sqlalchemy import Engine, create_engine, event, make_url
 from sqlalchemy.engine import URL
 from sqlalchemy.orm import Session, sessionmaker
 
+from heliopuddle.private_dir import ensure_private_dir
+
 logger = logging.getLogger(__name__)
 
 # Seconds a SQLite writer waits for the database lock before failing.
@@ -81,7 +83,7 @@ def create_engine_for(url: str | URL, **kwargs: Any) -> Engine:
 
     db_file = _sqlite_file(sa_url)
     if db_file is not None:
-        db_file.parent.mkdir(parents=True, exist_ok=True)
+        ensure_private_dir(db_file.parent)
     connect_args = {"timeout": SQLITE_BUSY_TIMEOUT, "check_same_thread": False}
     connect_args.update(kwargs.pop("connect_args", {}))
     kwargs.setdefault("module", sqlite_module())

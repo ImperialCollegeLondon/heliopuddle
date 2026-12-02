@@ -19,7 +19,7 @@ Any project file in the config dir replaces it.
 | Setting | Default |
 |---|---|
 | Config dir (`HELIOPUDDLE_CONFIG_DIR`) | `./config`; if empty, the generated `<data dir>/default_config.yaml` |
-| Data dir (`HELIOPUDDLE_DATA_DIR`) | `./.heliopuddle` (`/var/lib/heliopuddle` in Docker) |
+| Data dir (`HELIOPUDDLE_DATA_DIR`) | `./.heliopuddle` (`/var/lib/heliopuddle` in Docker); created with mode `0700` when hp creates it (also `prefect/` inside it), so other local users cannot read the databases or keys; an existing directory keeps its permissions (`private_dir.ensure_private_dir`) |
 | Database (`HELIOPUDDLE_DATABASE_URL`) | SQLite in the data dir |
 | Prefect (`PREFECT_API_URL`) | embedded server started by hp |
 | Host / port | `127.0.0.1:8080` (`0.0.0.0` in Docker); UI on the same port |

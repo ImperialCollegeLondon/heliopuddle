@@ -58,6 +58,8 @@ from pathlib import Path
 from typing import Any, cast
 
 import fsspec
+from fsspec.core import split_protocol
+from fsspec.implementations.local import LocalFileSystem
 from fsspec.registry import known_implementations
 
 from heliopuddle.storage.writes import abort_write, begin_write, finish_write, is_deferred
@@ -76,6 +78,7 @@ __all__ = [
     "is_link",
     "is_object_store",
     "local_path",
+    "local_root",
     "move_replaces",
     "native_md5",
     "path_has_symlink",
@@ -276,6 +279,21 @@ def local_path(fs: fsspec.AbstractFileSystem, path: str) -> str | None:
     if set(_protocols(fs.protocol)) & {"file", "local"}:
         return str(Path(path))
     return None
+
+
+def local_root(url: str, options: Mapping[str, Any]) -> Path | None:
+    """The absolute local directory of a storage root URL, or None when it is not local.
+
+    Args:
+        url: a resolved storage URL (``file://…`` or a bare path for the local
+            filesystem).
+        options: its storage options (unused; any local filesystem is local).
+    """
+    del options
+    protocol, _ = split_protocol(url)
+    if (protocol or DEFAULT_PROTOCOL) not in {"file", "local"}:
+        return None
+    return Path(LocalFileSystem._strip_protocol(url)).resolve()  # pyright: ignore[reportPrivateUsage]
 
 
 def is_link(fs: fsspec.AbstractFileSystem, info: Mapping[str, Any]) -> bool:

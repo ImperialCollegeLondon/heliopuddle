@@ -44,7 +44,12 @@ are checked and created at startup for every active storage location, and a
 missing root that cannot be created stops startup with a message naming the
 storage location and URL. A root that goes missing later is recreated per the
 setting on the next write, or raises `StorageRootMissingError`. Only
-`backends.is_object_store` decides `auto` (STO-06 holds).
+`backends.is_object_store` decides `auto` (STO-06 holds). A local root that
+is, or contains, the server's data directory or config directory is refused
+(amended M7): it would serve the signing key, the databases or the project
+files. A literal one stops startup; one resolved from Prefect blocks makes
+the storage location incomplete. A root inside the data directory (the
+default project's) is allowed.
 *Verify:* unit tests on local/memory (auto creates, false errors, recreated on
 write) and a fake object store (auto does not create); CLI start fails fast;
 Azurite: `auto` does not create a container, `true` does.
