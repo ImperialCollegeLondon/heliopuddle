@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -205,3 +207,72 @@ def test_changing_a_resolved_value_does_not_change_the_cache(blocks: FakeResolve
         first["client"]["timeout"] = 1
         first.get("hosts", []).append("b")
         assert resolve(cfg)[1] == expected
+
+
+# --- the block cache ------------------------------------------------------------
+
+
+class SlowResolver(FakeResolver):
+    """A resolver whose lookups take ``delay`` seconds of the fake clock."""
+
+    def __init__(self, clock: Clock, delay: float) -> None:
+        super().__init__()
+        self.clock, self.delay = clock, delay
+
+    def secret(self, name: str) -> Any:
+        self.clock.now += self.delay
+        return super().secret(name)
+
+
+@pytest.mark.req("STO-18")
+def test_a_slow_failed_lookup_is_cached_from_when_it_ends() -> None:
+    clock = Clock()
+    resolver = SlowResolver(clock, delay=creds.CACHE_TTL + 30)  # Prefect retrying
+    resolver.unreachable = True
+    creds.set_clock(clock)
+    creds.set_block_resolver(resolver)
+    try:
+        cfg = _cfg(url="memory://{{ prefect.blocks.secret.pw }}")
+        first = creds.location_problems(cfg)
+        assert creds.location_problems(cfg) == first
+        assert resolver.calls == [("secret", "pw")]
+    finally:
+        creds.set_block_resolver(None)
+        creds.set_clock(None)
+
+
+class GatedResolver(FakeResolver):
+    """A resolver whose lookups wait until ``release`` is set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.entered, self.release = threading.Event(), threading.Event()
+
+    def secret(self, name: str) -> Any:
+        self.entered.set()
+        assert self.release.wait(10)
+        return super().secret(name)
+
+
+@pytest.mark.req("STO-18")
+def test_concurrent_lookups_of_one_block_share_one_call(blocks: FakeResolver) -> None:
+    resolver = GatedResolver()
+    resolver.secrets["pw"] = "s3cret"
+    creds.set_block_resolver(resolver)
+    cfg = _cfg(url="memory://x/{{ prefect.blocks.secret.pw }}")
+    results: list[str] = []
+
+    def use() -> None:
+        results.append(resolve(cfg)[0])
+
+    threads = [threading.Thread(target=use) for _ in range(4)]
+    threads[0].start()
+    assert resolver.entered.wait(10)
+    for thread in threads[1:]:
+        thread.start()
+    time.sleep(0.2)  # let the others reach the lookup
+    resolver.release.set()
+    for thread in threads:
+        thread.join(10)
+    assert results == ["memory://x/s3cret"] * 4
+    assert resolver.calls == [("secret", "pw")]

@@ -83,13 +83,19 @@ class BlockResolver(Protocol):
         ...
 
 
+#: A cached lookup: (expires_at, value, the exception raised or None).
+_Entry = tuple[float, Any, BaseException | None]
+
+
 class _State:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.resolver: BlockResolver | None = None
         self.clock: Callable[[], float] = time.monotonic
         # (kind, name) -> (expires_at, value or the exception raised)
-        self.cache: dict[tuple[str, str], tuple[float, Any, BaseException | None]] = {}
+        self.cache: dict[tuple[str, str], _Entry] = {}
+        # One lock per (kind, name): only one thread looks a block up at a time.
+        self.key_locks: dict[tuple[str, str], threading.Lock] = {}
         self.checks: list[ProblemCheck] = []
 
 
@@ -145,28 +151,45 @@ class _MissingBlock(Exception):
         self.problem = problem
 
 
-def _lookup(kind: str, name: str, what: str, where: str) -> Any:
-    """A cached block lookup; raises :class:`_MissingBlock` with a problem message."""
+def _fresh(key: tuple[str, str]) -> _Entry | None:
+    """The cached lookup for ``key`` while it has not expired."""
+    with _state.lock:
+        cached = _state.cache.get(key)
+        now = _state.clock()
+    return cached if cached is not None and cached[0] > now else None
+
+
+def _fetch(kind: str, name: str, what: str, where: str) -> _Entry:
+    """Look a block up (one thread per block at a time) and cache the outcome."""
     key = (kind, name)
     with _state.lock:
-        now = _state.clock()
-        cached = _state.cache.get(key)
+        key_lock = _state.key_locks.setdefault(key, threading.Lock())
+    with key_lock:
+        cached = _fresh(key)  # another thread may have just looked it up
+        if cached is not None:
+            return cached
         resolver = _state.resolver
-    if cached is not None and cached[0] > now:
-        value, error = cached[1], cached[2]
-    elif resolver is None:
-        raise _MissingBlock(
-            f"{where}: cannot load Prefect {what} block {name!r}: Prefect is not "
-            "connected in this process"
-        )
-    else:
+        if resolver is None:
+            raise _MissingBlock(
+                f"{where}: cannot load Prefect {what} block {name!r}: Prefect is not "
+                "connected in this process"
+            )
         value, error = None, None
         try:
             value = resolver.secret(name) if kind == "secret" else resolver.remote_file_system(name)
         except Exception as e:  # LookupError: missing; anything else: unreachable
             error = e
         with _state.lock:
-            _state.cache[key] = (now + CACHE_TTL, value, error)
+            # Expiry counts from the end of the lookup, which may have taken long.
+            entry = (_state.clock() + CACHE_TTL, value, error)
+            _state.cache[key] = entry
+        return entry
+
+
+def _lookup(kind: str, name: str, what: str, where: str) -> Any:
+    """A cached block lookup; raises :class:`_MissingBlock` with a problem message."""
+    entry = _fresh((kind, name)) or _fetch(kind, name, what, where)
+    _, value, error = entry
     if isinstance(error, LookupError):
         raise _MissingBlock(f"{where}: Prefect {what} block {name!r} not found")
     if error is not None:
