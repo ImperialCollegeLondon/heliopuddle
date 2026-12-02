@@ -17,12 +17,15 @@ from typing import Any, BinaryIO
 
 import ijson
 
-from heliopuddle.preview.cells import MAX_ROWS, Content, make_table
+from heliopuddle.preview.cells import MAX_ROWS, Content, dumps_clipped, make_table
 from heliopuddle.preview.streams import LimitedReader, limited_text
 from heliopuddle.server.schemas.preview import PreviewColumn, PreviewTable
 
 TEXT_LIMIT = 4 * 1024 * 1024
 """Bytes read at most from the start of a text-format file."""
+
+JSON_TEXT_CHARS = 1_000_000
+"""Characters of pretty-printed JSON shown at most (deep nesting multiplies the indentation)."""
 
 MARKDOWN_LIMIT = 256 * 1024
 """Bytes of Markdown source shown at most."""
@@ -208,10 +211,11 @@ def preview_json(stream: BinaryIO, size: int | None) -> Content:
         if not values:
             raise ValueError("the JSON value is cut off at the read limit")
         shown, more = values[0], False
+    text, clipped = dumps_clipped(shown, JSON_TEXT_CHARS, indent=2)
     return Content(
         kind="json",
-        text=json.dumps(shown, indent=2, ensure_ascii=False, default=str),
-        text_truncated=more or cut,
+        text=text,
+        text_truncated=more or cut or clipped,
         message=CUT_MESSAGE if cut else None,
     )
 

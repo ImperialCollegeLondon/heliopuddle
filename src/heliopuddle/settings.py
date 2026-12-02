@@ -163,8 +163,21 @@ class Settings(BaseSettings):
     preview_max_bytes: Size = Field(
         default=ByteSize(1_000_000_000),
         gt=0,
-        description="The largest CDF copied to a temporary file to preview it from a "
-        "storage location without local file paths (API-18)",
+        description="The largest CDF or Parquet file copied to a temporary file to preview "
+        "it from a storage location without local file paths (API-18)",
+    )
+
+    preview_memory: Size = Field(
+        default=ByteSize(1_000_000_000),
+        gt=0,
+        description="Memory a CDF or Parquet preview may use in its own process; a file "
+        "that needs more (e.g. a highly compressed one) is too large to preview (API-18)",
+    )
+
+    preview_timeout: Duration = Field(
+        default=timedelta(seconds=60),
+        description="How long a CDF or Parquet preview may take before it is stopped and "
+        "the file reported as too large to preview (API-18)",
     )
 
     max_upload_size: Size = Field(

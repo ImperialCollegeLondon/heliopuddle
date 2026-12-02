@@ -231,7 +231,13 @@ at most 4 MiB from the start of the file; Parquet reads the footer and only
 the first rows; CDF reads only the first 100 records of each variable. A CDF
 on a storage location without local file paths is first copied to a temporary
 file, only if it is at most `HELIOPUDDLE_PREVIEW_MAX_BYTES` (default 1GB),
-else kind `too_large`. Tables show at most 100 columns (`hidden_columns`
+else kind `too_large`; a Parquet file there is copied only in the parts the
+preview reads. CDF and Parquet files are read in a separate process that may
+use at most `HELIOPUDDLE_PREVIEW_MEMORY` (default 1GB) and
+`HELIOPUDDLE_PREVIEW_TIMEOUT` (default 60s); a file needing more (for example
+one that decompresses to gigabytes) gives kind `too_large`, and the server's
+own memory is unaffected. Pretty-printed JSON stops at 1,000,000 characters
+(`text_truncated`). Tables show at most 100 columns (`hidden_columns`
 counts the rest) and cells at most 1,000 characters. A file that cannot be
 parsed as its format gives `200` with kind `error` and a message, never `500`.
 A deleted file or one with no readable copy gives `404`; a storage read
@@ -240,7 +246,8 @@ storage location, size and modified time) for the server process.
 *Verify:* unit tests per format, including truncated and damaged files and
 the reading bounds (a 200 MB CSV and a CDF with a million records preview
 without reading them whole); a test that a CDF too large to copy gives
-`too_large`.
+`too_large`; compressed CDF and Parquet files that expand past the memory
+limit, a preview past the time limit, and deeply nested JSON stay bounded.
 
 **API-19 (M6)** `PATCH /files/{id}/content-date {content_date}` (writer on the
 file's project) sets a live file's content date; a naive time is UTC, and

@@ -99,6 +99,8 @@ def preview_file(file_id: int) -> FilePreview:
                 opener=lambda store=store: store.open_read(file.path),
                 size=info.size,
                 max_bytes=int(ctx.settings.preview_max_bytes),
+                memory=int(ctx.settings.preview_memory),
+                timeout=ctx.settings.preview_timeout.total_seconds(),
                 local_path=backends.local_path(store.fs, full_path),
                 storage_location=copy.storage_location,
             )

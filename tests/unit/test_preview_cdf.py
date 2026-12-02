@@ -17,6 +17,7 @@ from cdflib import cdfepoch
 from cdflib.cdfwrite import CDF as CDFWriter
 
 from heliopuddle.preview import build_preview
+from heliopuddle.preview.cdf import preview_cdf
 from heliopuddle.server.schemas import FilePreview
 from heliopuddle.storage import backends
 
@@ -149,7 +150,7 @@ def test_cdf_with_a_million_records_reads_only_the_first_100(
     writer.write_var(_var("flux", CDF_DOUBLE, dims=[2]), {}, np.ones((1_000_000, 2)))
     writer.close()
     started = time.perf_counter()
-    p = preview_local(path)
+    p = preview_cdf(str(path))  # the reader itself: build_preview runs it in a child process
     elapsed = time.perf_counter() - started
     table = p.tables[0]
     assert (table.total_rows, table.more_rows, len(table.rows)) == (1_000_000, True, 100)
@@ -280,5 +281,5 @@ def test_cdf_is_read_through_crump_with_bounded_records(
         return original(file_path, max_records=max_records, skipped=skipped)
 
     monkeypatch.setattr(cdf_preview, "read_cdf_variables", spy)
-    preview_local(sample)
+    cdf_preview.preview_cdf(str(sample))  # in this process, so the spy sees the call
     assert seen == [100]

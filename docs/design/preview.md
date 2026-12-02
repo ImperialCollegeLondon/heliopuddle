@@ -13,7 +13,8 @@ heliopuddle/preview/          pure readers: (open file or local path) -> FilePre
   text.py                     csv/tsv, txt/log, md, json, jsonl
   parquet.py                  pyarrow
   cdf.py                      crump (bounded reads, grouping, column names)
-  cells.py                    cell conversion and limits
+  cells.py                    cell conversion and limits; clipped JSON encoding
+  sandbox.py                  CDF and Parquet readers in a limited child process
   streams.py                  byte-limiting reader; storage-failure guard
 server/services/preview.py    picks the copy, opens it, caches results
 server/api/files/preview.py   GET /files/{id}/preview
@@ -80,7 +81,30 @@ values that are lists or arrays are joined into one string.
 A CDF on storage with no local path is streamed into a temporary file first
 (deleted afterwards), only if its size is at most
 `HELIOPUDDLE_PREVIEW_MAX_BYTES` (default `1GB`); larger ones give kind
-`too_large` with a message saying so.
+`too_large` with a message saying so. A Parquet file there is copied only in
+part (`parquet.copy_needed_parts`): its leading magic, its footer and the
+chunks of the first 100 columns in the row groups that hold the first 100
+rows, written at their own offsets into a sparse temporary file, so only
+what the preview reads is downloaded (also bounded by
+`HELIOPUDDLE_PREVIEW_MAX_BYTES`).
+
+### The CDF and Parquet sandbox
+
+cdflib inflates a whole-file-compressed CDF's body, and Arrow a whole
+Parquet page, in memory before anything is cut to 100 rows, so a file of a
+few kilobytes can expand to gigabytes. Both readers therefore run in a
+child process (`sandbox.run_sandboxed`), never in the server:
+
+- Children fork from a `forkserver` that has already imported the readers
+  (`spawn` where there is no fork), so a preview costs a fork and the
+  multi-threaded server is never forked itself.
+- The child's address space may grow by at most
+  `HELIOPUDDLE_PREVIEW_MEMORY` (default `1GB`) beyond its size once the
+  libraries are loaded (`RLIMIT_AS`, Linux), and it is killed after
+  `HELIOPUDDLE_PREVIEW_TIMEOUT` (default `60s`). Either limit gives kind
+  `too_large` with the reason. A reader error comes back as kind `error`
+  with the reader's exception name and text.
+- At most two run at once (`sandbox.MAX_CONCURRENT`); other previews wait.
 
 ## Limits and safety
 
@@ -88,6 +112,10 @@ A CDF on storage with no local path is streamed into a temporary file first
   characters per cell, 100 rows.
 - Cells are JSON scalars: numpy and Arrow values are converted; dates, bytes,
   nested values and non-finite floats become strings.
+- Pretty-printed JSON is encoded incrementally and stops at 1,000,000
+  characters (`text.JSON_TEXT_CHARS`, `text_truncated`): deep nesting repeats
+  its indentation on every line, so 4 MiB of input could otherwise become
+  gigabytes. Nested values in table cells stop at the cell limit the same way.
 - Parse failures give kind `error` with a short message (the exception type
   and text, no paths or credentials); storage failures are `503`.
 - Results are cached in an in-process LRU of 64 previews keyed on (database,
