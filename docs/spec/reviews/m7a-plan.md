@@ -1,6 +1,6 @@
 # M7A plan: storage location paths (project subfolder and file patterns)
 
-Status: **in review** (draft, not yet approved).
+Status: **approved**.
 
 ## Goal
 
@@ -52,10 +52,10 @@ hp is not live yet, so the top-level `path_prefix` key is removed outright
 | P7 | Applied hash | `storage_location.patterns_applied_hash` records the patterns the catalogue has been pruned to. It is set only when a prune phase completes with nothing skipped, so a nightly full index does not rescan every copy row. Index identity (URL + `project_subfolder`) also includes the pattern hash, so an index started under old patterns stops cleanly |
 | P8 | Owned copies | A copy with a live token, or in `pending`, `overwriting` or `deleting` state, is not pruned in that pass. It is counted as `skipped`, and the applied hash is not set, so the next full index tries again (after the usual repair of expired operations) |
 | P9 | Index listing | A listed file that does not match is dropped before batching and counted as `excluded`. A directory that an exclude glob covers is never descended into (so `**/.git` costs nothing). A directory that no include glob could match below (using `literal_prefix`) is skipped too. `*.hp-tmp` staging files are matched by the path they stand for, so orphan sweeping still works |
-| P10 | One predicate | `paths` becomes one pure value object, `PathSettings` in `storage/paths.py`. Its `selects(path)` means: inside `project_subfolder`, matching `include`, and not matching `exclude`. Everything that today asks "can this path live here?" for `path_prefix` uses it instead: the API check (`require_covered` → `require_selected`), rule selection (`within` → the destination's `PathSettings`, with SQL narrowing from the prefix and the include literal prefixes), `rule_notify` and the upload object check. Only the mapping from a project path to a store path (`full_path`, `dir_path`, `list_files`) still knows the subfolder. The two keep different meanings: a path outside the subfolder cannot exist there, so it reads as gone (`PathOutsideStorageLocation` stays a `FileNotFoundError`); an excluded path may exist on disk and is just ignored |
+| P10 | One predicate | `paths` becomes one pure value object, `PathSettings` in `storage/path_settings.py`. Its `selects(path)` means: inside `project_subfolder`, matching `include`, and not matching `exclude`. Everything that today asks "can this path live here?" for `path_prefix` uses it instead: the API check (`require_covered` → `require_selected`), rule selection (`within` → the destination's `PathSettings`, with SQL narrowing from the prefix and the include literal prefixes), `rule_notify` and the upload object check. Only the mapping from a project path to a store path (`full_path`, `dir_path`, `list_files`) still knows the subfolder. The two keep different meanings: a path outside the subfolder cannot exist there, so it reads as gone (`PathOutsideStorageLocation` stays a `FileNotFoundError`); an excluded path may exist on disk and is just ignored |
 | P11 | API | Register, upload reserve and overwrite refuse a path that is not selected with `422`, before anything is written, naming the subfolder or the glob that failed. Reads, deletes and metadata edits of existing records still work until they are pruned. The storage-location record replaces `path_prefix` with `paths: {project_subfolder, include, exclude}`, mirroring the config |
 | P12 | Rules | Copy and move rules never select a file that the destination does not select, as the subfolder already works: not counted, retried or moved, and a move leaves the file in its source. A rule's saved continuation hashes the destination's whole `paths` block, and a pattern change drops the watermark of every rule into that storage location, so its next run is full |
-| P13 | Clients | The client checks `paths.selects` (pure code in `heliopuddle.storage.paths` plus `heliopuddle.globs`, safe for the client and under the DEP-18 floors) before writing, then fails with a clear error. A storage location with a `project_subfolder` still reports `direct_access: false`; one with only patterns keeps direct access |
+| P13 | Clients | The client checks `paths.selects` (pure code in `heliopuddle.storage.path_settings` plus `heliopuddle.globs`, safe for the client and under the DEP-18 floors) before writing, then fails with a clear error. A storage location with a `project_subfolder` still reports `direct_access: false`; one with only patterns keeps direct access |
 | P14 | One name | `project_subfolder` everywhere, per the naming convention: YAML `paths.project_subfolder`, API `paths.project_subfolder`, Python (`StorageLocation.project_subfolder`, `strip_path_prefix` → `strip_project_subfolder`, `PathOutsideStorageLocation` kept) and DB: migration `0005` renames `storage_location.path_prefix` to `project_subfolder` (data kept) and adds `file_patterns_hash` and `patterns_applied_hash`. Not `location_subfolder`: it breaks the bare-"location" rule and reads as a folder *inside* the storage location, the opposite of what it does |
 | P15 | Version | `0.2.0` → `0.3.0`; `pyproject` milestone `M7A`; M7 marked done in `features.md` |
 
@@ -83,7 +83,8 @@ Amended:
   test is moved to the new key and still passes.
 - **DEP-07**: config validation covers the `paths` block, and an unknown
   top-level `path_prefix` now fails as an unknown key.
-- **SVC-09**: the run summary gains `excluded` and `pruned`.
+- The index run summary gains `excluded` (SVC-31) and `pruned` (SVC-32);
+  SVC-09 (index deployments) is not changed.
 
 Every earlier requirement stays green.
 
@@ -112,7 +113,7 @@ Every earlier requirement stays green.
 ## Build order (test-first, one agent per slice)
 
 1. **Config and predicate** (STO-26, STO-23 amended, DEP-07): the
-   `PathSettings` model with `selects`, `may_contain_dir` and a stable
+   `PathSettings` model with `selects`, `may_contain` and a stable
    pattern hash; `StorageLocationConfig.paths`; removal of the top-level
    `path_prefix`; the rename to `project_subfolder` in the API, Python and DB
    (migration 0005); `StorageLocation` built from `PathSettings`; existing

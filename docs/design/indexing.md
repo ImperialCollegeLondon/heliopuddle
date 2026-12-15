@@ -60,7 +60,15 @@ outside the storage location stops startup with the file and field named.
   is checked again in the store first (`info()`: only "not found" counts as
   gone, any other error fails the task): one that exists after all is skipped.
 
-The listing streams `StorageLocation.list_files(prefix)`. An incremental run
+The listing streams `StorageLocation.list_files(prefix)`, filtered by the
+storage location's `PathSettings` (SVC-31). A listed file that is not selected
+is dropped before batching and counted as `excluded`. A directory that an
+exclude glob covers is never descended into (so `**/.git` costs nothing), and
+neither is one that no include glob could match below
+(`PathSettings.may_contain`). Temp files (`*.hp-tmp`) are matched by the path
+they stand for, so orphan sweeping still works next to included files. A file
+that is not selected is never added, changed, hashed or marked removed.
+An incremental run
 drops temp files (counted as `skipped`); a full run passes them to
 `index_batch` marked `temp`, which sweeps the orphans (see [operations](operations.md#orphan-sweep);
 counted as `swept`, or `skipped` when an operation owns them or they are inside
@@ -133,7 +141,8 @@ DB checkpoint is authoritative. A stale scheduled continuation cannot
 restart an already-completed or replaced chain. With retrigger disabled,
 the next manual run reads the same saved checkpoint.
 Checkpoint and completion writes also check the active storage location's
-URL, and its `resolved_root` as noted when the run started (a block's base
+identity: its URL, `project_subfolder` and pattern hash (an index started
+under old patterns stops cleanly), and its `resolved_root` as noted when the run started (a block's base
 path can move without the URL changing, STO-19), under a row lock. An old
 in-flight chain cannot resurrect progress that a concurrent storage URL
 change or root move reset; it fails clearly and leaves the new root to
@@ -150,6 +159,39 @@ rules on other sources too. Unchanged batches do not notify. Committed
 changes are still notified when another entry failed, before the task
 reports that failure. Notification failures are logged and never fail or
 roll back indexing.
+
+### Prune phase (pattern changes)
+
+`index_full` starts with a prune phase, which runs only when
+`storage_location.file_patterns_hash != patterns_applied_hash` (so a nightly
+full index with unchanged patterns scans nothing extra). It reads the storage
+location's copy rows in bounded, checkpointed keyset pages (the checkpoint
+is saved like the other full-chain phases) under the storage-location lock
+and, for each copy whose path is no longer selected:
+
+- **hard-deletes the copy row** (SVC-32, [data model](data-model.md));
+- deletes a `file` row left with no copy rows at all, soft-deleted history
+  rows included, and recomputes the series' latest version under the series
+  lock (an empty series loses its `latest_file_id`);
+- skips a copy that is owned (live token) or `pending`, `overwriting` or
+  `deleting`, counted as `skipped`; the next full index tries again, after the
+  usual repair of expired operations. A copy that another copy names as its
+  `move_destination_id` (a move whose source delete is still to be retried)
+  is skipped the same way, so the retried delete can still re-check it.
+
+Until the prune phase has completed, the rest of the index already ignores
+unselected paths: an incremental run skips DB change candidates whose path is
+not selected, and the removal phase never marks an unselected copy `deleted`
+or `missing` (it is not listed because it is excluded, not because it is gone).
+
+`patterns_applied_hash` is set to the configured hash only when the phase
+completes with nothing skipped. A warning log gives the counts: copies pruned
+and files removed from the catalogue entirely. The store is never touched,
+so a file removed entirely stays on disk; if the patterns are widened later
+it is adopted again as a new file, without its old metadata, `content_date`
+or `created_by`. After the prune phase the run lists and adopts anything
+newly included, so one run covers narrowing and widening. The same phase
+covers a `project_subfolder` change only through its own reset (SVC-12).
 
 ### Existing invariants
 
@@ -281,7 +323,9 @@ characters other than letters, digits and `-` become `-`):
 | `missing` | copies found gone and marked `missing` |
 | `unknown` | copies newly recorded as `unknown` |
 | `swept` | orphaned `*.hp-tmp` staging and backup files removed, or restored from a backup (full index) |
-| `skipped` | temp files left (owned, or inside the settle time; every temp file in an incremental run), files inside the settle time, owned, `pending`, `overwriting` and `deleting` copies, invalid paths, files that changed while being indexed, removal candidates found after all |
+| `excluded` | listed files that the storage location's `paths` do not select (SVC-31) |
+| `pruned` | copies hard-deleted from the catalogue because the patterns no longer select them (SVC-32; their `skipped` ones are counted under `skipped`) |
+| `skipped` | temp files left (owned, or inside the settle time; every temp file in an incremental run), files inside the settle time, owned, `pending`, `overwriting` and `deleting` copies (also left by the prune phase), invalid paths, files that changed while being indexed, removal candidates found after all |
 | `reverified` | `pending` copies re-checked or re-verified, and stale `deleting` copies deleted |
 | `repaired` | expired operations repaired |
 | `repair_failed` | repairs that did not complete (the run fails) |
@@ -309,6 +353,12 @@ services are serving, hp submits an `index_full` run (tag
 `heliopuddle-adoption`, explicit parameters, idempotency key
 `adopt-sl<sl id>-g<n>`) for each active storage location that has never been
 fully indexed: this adopts an existing folder or bucket without any client.
+A changed `paths.include` or `paths.exclude` also triggers it: config sync
+compares the pattern hash with `storage_location.file_patterns_hash` and, on
+a change, drops `index_progress` but not the copy observations (so the
+storage location counts as never fully indexed) and the watermarks of rules
+into it; the resulting `index_full` prunes first and then adopts (see the
+[prune phase](#prune-phase-pattern-changes)).
 An unfinished adoption run's key is reused; otherwise `n` is one more than the
 highest earlier one, so processes starting together create one run. A
 block-configured storage location whose resolved root moves while serving

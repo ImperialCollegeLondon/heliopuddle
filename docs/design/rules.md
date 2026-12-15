@@ -110,6 +110,17 @@ time. Durations are written back as days, hours, minutes and seconds.
    matches, so `exclude: [sci/2026/03]` (with or without a trailing `/`)
    leaves out everything in that folder, as in `.gitignore`.
 3. Limits count selected files, not SQL candidates rejected by exact globs.
+4. The destination's `PathSettings` (the storage location's `paths`, see
+   [storage](storage.md#paths-project-subfolder-and-file-patterns)) take part
+   in selection and replace the old `within` prefix: SQL narrows by the
+   destination's project subfolder and by the literal prefixes of its include
+   globs, and Python applies its exact include and exclude globs through
+   `PathSettings.selects`. A file the destination does not select is not
+   selected, counted, retried or moved (a move leaves it in its source), and
+   change notifications use the same selection. A rule's saved continuation
+   hashes the destination's whole `paths` block, and a pattern change drops
+   the watermark of every rule into that storage location, so its next run
+   is full (SVC-33).
 
 Every age bound is a SQL condition on its date (see [Age criteria](#age-criteria));
 durations are resolved against the run's selection time.

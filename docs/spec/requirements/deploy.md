@@ -40,10 +40,13 @@ are adopted on start, a client add (written straight to Azurite) ends
 `available`, and a blob deleted directly is picked up by a full index.
 *Verify:* e2e test with Azurite and the image.
 
-**DEP-07 (M3)** The project `index` config is validated at startup: cron
-expressions parse, `batch_size >= 1`, durations parse, and
-`incremental_prefixes` templates use only `{date:<strftime>}`. An invalid value
-stops startup naming the file and field.
+**DEP-07 (M3, amended M7A)** The project `index` config is validated at
+startup: cron expressions parse, `batch_size >= 1`, durations parse, and
+`incremental_prefixes` templates use only `{date:<strftime>}`. The same covers
+the storage-location `paths` block: globs are valid, at most `MAX_GLOB_LENGTH`
+and relative, `include: []` is rejected, and `project_subfolder` is a plain
+relative folder. An unknown key, such as the old top-level `path_prefix`,
+stops startup. An invalid value stops startup naming the file and field.
 *Verify:* unit tests.
 
 **DEP-08 (M3, amended M7)** The optional extras `heliopuddle[s3]` (s3fs),

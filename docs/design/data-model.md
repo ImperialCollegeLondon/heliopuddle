@@ -32,10 +32,18 @@ upgraded and must be recreated. New migrations are added after `0001`.
 | project_id | FK project | |
 | name | str | unique per project |
 | url | str | fsspec URL from config, with `${VAR}` references resolved at load (put secrets in `storage_options`, which are not stored) |
-| path_prefix | str | the project folder the root holds (STO-23), `''` for the whole project; a change resets the copies like a changed `url` (migration 0003) |
+| project_subfolder | str | the project folder the root holds (STO-23, config `paths.project_subfolder`), `''` for the whole project; a change resets the copies like a changed `url` (added as `path_prefix` by migration 0003, renamed by 0005) |
+| file_patterns_hash | str | hash of the configured `paths.include` and `paths.exclude` (STO-26), `''` for none (migration 0005); a change at config sync drops index progress and rule watermarks into the storage location, which triggers the adoption run |
+| patterns_applied_hash | str | the pattern hash the catalogue has been pruned to, `''` for none (migration 0005); set by `index_full` only when its prune phase completes with nothing skipped (SVC-32) |
 | resolved_root | str, nullable | for a storage location configured through Prefect blocks: the root it last resolved to, without credentials (scheme, host, port, path). Its `url` stays `prefect-block:<name>` or the placeholder, so a different resolved root is what resets the copies as a moved root (SVC-12, STO-19). NULL until first resolved, and cleared when the configured `url` changes (migration 0002) |
 | accept_external_changes | bool | |
 | active | bool | false when removed from config; rows are never deleted |
+
+Pruning to changed patterns **hard-deletes** catalogue rows: the storage
+location's `file_storage_location` rows for unselected paths, and any `file`
+row left with no copy rows (soft-deleted history rows included); the series'
+latest version is recomputed. Nothing in a store is touched (see
+[indexing](indexing.md#prune-phase-pattern-changes)).
 
 Storage options are **not** stored in the DB; they are read from config so
 secrets stay in env vars.

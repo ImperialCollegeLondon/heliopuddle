@@ -319,3 +319,12 @@ reading, a body without one once it passes the limit. Upload content
 `Content-Length`, upload content over the request limit, and a UI form;
 each alias spelling refused on register and reserve, the case-only `409`
 (and its release on delete), and the index adopting such names.
+
+**API-25 (M7A)** **The API refuses copies at paths that are not selected.**
+Register, upload reserve and overwrite refuse such a path with `422` (`loc:
+body.path`, naming the storage location and the subfolder or glob that
+failed) before anything is written or reserved. The storage-location record
+and detail carry `paths: {project_subfolder, include, exclude}` instead of
+`path_prefix`.
+*Verify:* API tests for each call: 422 and no row, no object, no reservation;
+selected paths are unchanged; the record shows the block.
