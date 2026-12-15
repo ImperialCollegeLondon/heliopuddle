@@ -29,6 +29,7 @@ from heliopuddle.server.services import rules as rule_service
 from heliopuddle.server.services import transfer
 from heliopuddle.server.services.index import index_full
 from heliopuddle.server.services.stores import store_for
+from heliopuddle.storage.path_settings import PathSettings
 from tests.unit._rclone_helpers import (  # noqa: F401 - fixtures
     RemoteFactory,
     data_dir,
@@ -399,5 +400,7 @@ def test_a_rule_without_a_prefix_keeps_its_spec_hash() -> None:
     plain = _Rule("demo", 1, 1, spec, "r")
     # The hash saved before project_subfolder existed: an upgrade keeps continuations.
     assert rule_spec_hash(plain) == sha256(spec.model_dump_json().encode()).hexdigest()
-    prefixed = _Rule("demo", 1, 1, spec, "r", within="upload_mirror")
+    prefixed = _Rule(
+        "demo", 1, 1, spec, "r", destination_paths=PathSettings(project_subfolder="upload_mirror")
+    )
     assert rule_spec_hash(prefixed) != rule_spec_hash(plain)

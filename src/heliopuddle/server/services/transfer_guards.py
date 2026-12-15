@@ -43,6 +43,22 @@ def _check_config(ctx: AppContext, plan: transfers.TransferSnapshot) -> None:
     _configured(ctx, plan.source.project, plan.destination, plan.destination_url)
 
 
+def _unselected(ctx: AppContext, plan: transfers.TransferSnapshot) -> TransferResult | None:
+    """Skip a file the destination's configured paths do not select (SVC-33).
+
+    Rule selection already leaves such files out; this covers a configuration
+    change between selection and transfer. Nothing is reserved or written.
+    """
+    cfg = ctx.storage_location_config(plan.source.project, plan.destination)
+    if cfg is None:
+        return None
+    reason = cfg.paths.rejection(plan.source.path)
+    if reason is None:
+        return None
+    detail = f"destination {plan.destination!r} does not select it: {reason}"
+    return TransferResult(plan.source.file_id, plan.source.path, "skipped", detail)
+
+
 def _plan(
     ctx: AppContext, file_id: int, source: str, destination: str, *, dry_run: bool
 ) -> transfers.TransferSnapshot:

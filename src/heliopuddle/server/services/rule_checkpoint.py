@@ -123,15 +123,20 @@ def _schedule_successor(ctx: AppContext, rule: _Rule, *, parameters: dict[str, A
 
 
 def rule_spec_hash(rule: _Rule) -> str:
-    """Hash the rule's spec plus its destination's ``project_subfolder`` (STO-23).
+    """Hash the rule's spec plus its destination's whole ``paths`` block (SVC-33).
 
-    Changing either abandons a saved continuation. Without a prefix the hash
-    is the spec's alone, as before ``project_subfolder`` existed, so an upgrade does
-    not skip continuations in flight as stale.
+    Changing the spec, subfolder or patterns abandons a saved continuation.
+    Without patterns the hash is as before they existed (the spec's alone, or
+    spec plus subfolder), so an upgrade does not skip continuations in flight
+    as stale.
     """
     text = rule.spec.model_dump_json()
-    if rule.within:
-        text += "\0" + rule.within
+    paths = rule.destination_paths
+    if paths is not None:
+        if paths.project_subfolder:
+            text += "\0" + paths.project_subfolder
+        if paths.has_patterns:
+            text += "\1" + paths.patterns_hash
     return sha256(text.encode()).hexdigest()
 
 
@@ -175,7 +180,7 @@ def _candidates(
             after_id=checkpoint.full_after_id,
             through=checkpoint.selected_at if checkpoint.full_after_id is None else None,
             limit=limit,
-            within=rule.within,
+            destination_paths=rule.destination_paths,
         )
 
 
@@ -201,7 +206,7 @@ def _remaining(
             changed_after=lower,
             age_since=checkpoint.selected_at,
             limit=1,
-            within=rule.within,
+            destination_paths=rule.destination_paths,
         )
     if not late:
         return None
