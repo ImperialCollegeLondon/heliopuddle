@@ -87,7 +87,11 @@ class StorageLocation(Base):
     # to (STO-19); a change means the data moved (SVC-12). NULL until resolved.
     resolved_root: Mapped[str | None] = mapped_column(String(2048), nullable=True, default=None)
     # The project folder the root holds (STO-23); '' for the whole project.
-    path_prefix: Mapped[str] = mapped_column(String(1024), default="", server_default="")
+    project_subfolder: Mapped[str] = mapped_column(String(1024), default="", server_default="")
+    # Hash of the configured include/exclude patterns, and of the patterns the
+    # catalogue was last pruned to (STO-26); '' means no patterns.
+    file_patterns_hash: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    patterns_applied_hash: Mapped[str] = mapped_column(String(64), default="", server_default="")
     accept_external_changes: Mapped[bool] = mapped_column(Boolean, default=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
 
@@ -214,7 +218,7 @@ class FileStorageLocation(Base):
     published_token: Mapped[str | None] = mapped_column(String(36), nullable=True)
     # A move's source delete: the verified destination copy that must still hold the
     # content before an interrupted delete is retried (migration 0005).
-    move_destination_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    move_destination_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
 
     file: Mapped[File] = relationship(back_populates="copies")
     storage_location: Mapped[StorageLocation] = relationship()

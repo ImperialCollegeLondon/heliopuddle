@@ -34,9 +34,11 @@
     </div>
     {% endif %}
     <dl class="kv kv-compact">
+      <dt>Files held</dt><dd>{{ m.paths(sl) }}</dd>
       <dt>Last full index</dt><dd>{{ m.when(sl.last_full_index_at) }}</dd>
       <dt>Last incremental</dt><dd>{{ m.when(sl.last_incremental_index_at) }}</dd>
     </dl>
+    {{ m.pruning(sl) }}
   </article>
   {% endfor %}
 </section>

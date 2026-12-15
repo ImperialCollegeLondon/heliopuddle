@@ -17,6 +17,7 @@ from heliopuddle.server import models
 from heliopuddle.server.context import AppContext
 from heliopuddle.server.models import rules as rule_db
 from heliopuddle.server.schemas.rules import RuleCursor
+from heliopuddle.storage.path_settings import PathSettings
 
 RuleMode = Literal["full", "incremental"]
 SYSTEM_USER = "heliopuddle:rule"
@@ -60,8 +61,8 @@ class _Rule:
     source_id: int
     spec: RuleSpec
     name: str | None = None
-    # The destination's path_prefix (STO-23): files outside it are never selected.
-    within: str = ""
+    # The destination's paths (STO-23, STO-26): files it does not select are never selected.
+    destination_paths: PathSettings | None = None
 
 
 def _resolve(ctx: AppContext, project: str, spec: RuleSpec, name: str | None = None) -> _Rule:
@@ -73,8 +74,8 @@ def _resolve(ctx: AppContext, project: str, spec: RuleSpec, name: str | None = N
         source = models.get_storage_location(session, project, spec.source)
         if source is None or not source.active:
             raise models.NotFoundError(f"storage location {project}/{spec.source} is inactive")
-        within = cfg.storage_location(spec.destination).path_prefix if spec.destination else ""
-        return _Rule(project, source.project_id, source.id, spec, name, within)
+        paths = cfg.storage_location(spec.destination).paths if spec.destination else None
+        return _Rule(project, source.project_id, source.id, spec, name, paths)
 
 
 def _enabled(ctx: AppContext, rule: _Rule) -> bool:

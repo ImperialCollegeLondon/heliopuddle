@@ -31,7 +31,7 @@ from heliopuddle.server.services.concurrency import (
     hp_concurrency,
 )
 from heliopuddle.server.services.index_diff import Location, Observation, resolve_location
-from heliopuddle.server.services.index_finish import finish_full
+from heliopuddle.server.services.index_finish import finish_full, prune_phase
 from heliopuddle.server.services.index_models import (
     IndexBatchError,
     IndexBatchResult,
@@ -77,7 +77,8 @@ def _log_summary(summary: IndexSummary) -> None:
         return
     get_run_logger().info(
         "index %s of %s/%s %s: %d listed, %d added, %d updated, %d removed, %d missing, "
-        "%d unknown, %d repaired, %d re-verified, %d skipped, %d swept (%d bytes hashed)",
+        "%d unknown, %d repaired, %d re-verified, %d skipped, %d swept, %d excluded, "
+        "%d pruned (%d bytes hashed)",
         summary.mode,
         summary.project,
         summary.storage_location,
@@ -92,6 +93,8 @@ def _log_summary(summary: IndexSummary) -> None:
         summary.reverified,
         summary.skipped,
         summary.swept,
+        summary.excluded,
+        summary.pruned,
         summary.hashed_bytes,
     )
 
@@ -210,7 +213,7 @@ def _index(
                 utcnow(), lower - loc.project.index.incremental_overlap if lower else None
             )
     run = IndexRun(ctx, loc, mode, checkpoint)
-    remaining = False
+    remaining = prune_phase(run) if mode == "full" else False
     if mode == "incremental" and checkpoint.path is None:
         remaining = run.changed_files()
     if not remaining and not run.failed and not (checkpoint.path or "").startswith("//"):

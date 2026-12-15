@@ -476,7 +476,7 @@ reports. The pinned download is not version-checked.
 
 ### A storage location that holds one folder
 
-See [Partial storage locations](#partial-storage-locations-path_prefix): an
+See [Paths: project subfolder and file patterns](#paths-project-subfolder-and-file-patterns): an
 rclone mirror of one project folder is the typical case.
 
 ### Constraints
@@ -503,29 +503,95 @@ credentials (`401`); `operations/copyfile` from a local absolute path and
 `--rc-serve` honours `Range` (`206`); `operations/movefile` replaces the
 destination; `operations/about` fails with an error on backends without it.
 
-## Partial storage locations (`path_prefix`)
+## Paths: project subfolder and file patterns
+
+Each storage location has an optional `paths` block (STO-23, STO-26) that says
+which project paths it holds and where they live:
+
+```yaml
+storage_locations:
+  - name: primary
+    url: file:///data/primary
+    paths:
+      exclude: ["**/.*", "**/__pycache__"]   # hidden files and folders (.git too)
+  - name: archive
+    url: s3://bucket/archive
+    paths:
+      include: ["science", "calibration"]    # only these two top-level folders
+      exclude: ["**/*.tmp"]
+  - name: mirror
+    url: rclone://box/mirror
+    paths:
+      project_subfolder: upload_mirror       # root holds upload_mirror/
+      include: ["upload_mirror/**/*.cdf"]    # and only its .cdf files
+```
+
+`project_subfolder` defaults to `""` (the whole project), `include` to
+everything and `exclude` to nothing. The block is `extra="forbid"`, as all
+config is; the old top-level `path_prefix` is an unknown key and stops
+startup.
+
+### `PathSettings`
+
+`PathSettings` (pydantic, `heliopuddle/storage/path_settings.py`) is a pure
+value object: it depends only on `heliopuddle.globs` and `storage.paths`, so
+config, the API schema, the client and `StorageLocation` all use the same
+class (and it is safe at the client floors, DEP-18). Globs are hp's own
+(`glob_match_tree`, the matcher rules use), matched against the **project
+path**, also when there is a subfolder (`upload_mirror/**/*.cdf`, not
+`**/*.cdf` relative to the root of the store). They are validated at load:
+valid, at most `MAX_GLOB_LENGTH`, relative; `include: []` is refused because
+it would exclude every file; the subfolder is a plain relative folder
+(relative, `/`-separated, no empty, `.` or `..` segment, no `\`, no glob
+character).
+
+- `selects(path)`: inside `project_subfolder` AND (no `include`, or some
+  include glob matches with `glob_match_tree`) AND no exclude glob matches.
+  A staging name (`<path>.<token>.hp-tmp`) is matched by the path it stands
+  for, so a temp file next to an included file is included and orphan
+  sweeping still works.
+- `rejection(path)`: the reason a path is not selected (naming the subfolder
+  or the glob that failed), or `None` when it is selected. The API and the
+  client use it for their error text.
+- `may_contain(folder)`: conservative directory pruning for listings. False
+  only when an exclude glob covers the folder, or when no include glob could
+  match anything below it (using the globs' literal prefixes); true when in
+  doubt.
+- `patterns_hash`: `""` when there are no patterns; otherwise the sha256 of
+  the sorted, de-duplicated include and exclude lists. The subfolder is not
+  part of it (it has its own reset).
+
+Two different meanings are kept apart. A path **outside the subfolder**
+cannot exist in the storage location: it reads as gone
+(`PathOutsideStorageLocation` is both a `ValueError` and a
+`FileNotFoundError`). An **excluded** path may well exist on disk; it is only
+ignored (not indexed, not written, not selected by rules), and `exists` and
+reads still work for it.
+
+### The subfolder mapping
 
 A storage location may hold one project folder rather than the whole
-project (STO-23). With `path_prefix: upload_mirror`, its root holds what the
-project calls `upload_mirror/`: the project path `upload_mirror/x.csv` is
+project. With `paths.project_subfolder: upload_mirror`, its root holds what
+the project calls `upload_mirror/`: the project path `upload_mirror/x.csv` is
 stored at `<root>/x.csv`, and no path outside `upload_mirror/` can have a copy
 there. Typical use: `storageA` (a share) holds the whole project and
 `storageB` (an rclone remote) has its root at the equivalent of
 `storageA/upload_mirror`, filled by a rule copying `upload_mirror/**`.
 
-The mapping lives only in `StorageLocation` (helpers in
-`storage/paths.py`), so it works for every backend and nothing else changes:
+Only the mapping from a project path to a store path knows the subfolder. It
+lives in `StorageLocation` (helpers in `storage/paths.py`), so it works for
+every backend:
 
-- every path argument is a project path; `full_path` strips the prefix
-  (`strip_path_prefix`) and raises `PathOutsideStorageLocation` for a path
-  outside it. That error is both a `ValueError` and a `FileNotFoundError`:
-  nothing can exist there, so a copy left outside a changed prefix reads as
-  gone (the index marks it, a delete completes, a read tries the next copy),
-  and `exists` answers False; `covers(path)` asks without raising, and
-  `dir_path(folder)` maps a project folder (the prefix folder itself and its
-  parents map to the root; `list_files` lists from it). Both validate paths
-  the same way: only a whole `..` segment escapes the root, so names such as
-  `..x` (in a path or a prefix) are ordinary;
+- every path argument is a project path; `full_path` strips the subfolder
+  (`strip_project_subfolder`, with `normalise_project_subfolder` for the
+  config value) and raises `PathOutsideStorageLocation` for a path outside
+  it. A copy left outside a changed subfolder reads as gone (the index marks
+  it, a delete completes, a read tries the next copy), and `exists` answers
+  False; `covers(path)` asks without raising, and `dir_path(folder)` maps a
+  project folder (the subfolder itself and its parents map to the root;
+  `list_files` lists from it). Both validate paths the same way: only a whole
+  `..` segment escapes the root, so names such as `..x` (in a path or a
+  subfolder) are ordinary;
 - `list_files(prefix)` takes a project listing prefix and yields project
   paths (`<prefix>/<rel>`); a listing prefix that is the folder or one of its
   parents lists the whole root (`listing_scope`), one outside it lists
@@ -536,49 +602,77 @@ The mapping lives only in `StorageLocation` (helpers in
 - staging names (`<path>.<token>.hp-tmp`) are project paths too, so they land
   next to the file inside the root.
 
-Around it:
+### Around it
 
-- **Rules** pass the destination's prefix to `select_candidates`
-  (`within`), so a file outside it is never selected, counted or retried.
-  The SQL filter is an index-friendly `LIKE '<prefix>/%'` plus an exact
-  `substr(path, 1, n) = '<prefix>/'`, because SQLite's `LIKE` ignores case
-  (`UPLOAD_MIRROR/x.csv` is not below `upload_mirror/`). Change triggers
-  (`rule_notify`) use the same selection.
+- **Rules** select with the destination's `PathSettings` (replacing the old
+  `within` prefix argument of `select_candidates`), so a file the destination
+  does not select is never selected, counted, retried or moved, and a move
+  leaves it in its source. The SQL filter narrows by the subfolder
+  (an index-friendly `LIKE '<subfolder>/%'` plus an exact
+  `substr(path, 1, n) = '<subfolder>/'`, because SQLite's `LIKE` ignores case:
+  `UPLOAD_MIRROR/x.csv` is not below `upload_mirror/`) and by the include
+  globs' literal prefixes; Python applies the exact globs. Change triggers
+  (`rule_notify`) use the same selection. See [rules](rules.md#selection-and-watermarks).
 - **Same object:** a transfer whose source and destination paths are one
   physical object is refused (`transfer_io._refuse_same_object`). It compares
   `identity.same_object` keys (store and normalised path), not fsspec
-  instance equality, which differs whenever the two storage locations' options
-  differ (e.g. `auto_mkdir`); otherwise a move between nested roots would
-  delete the only copy.
-- **Uploads and registration** refuse a path outside the target storage
-  location's prefix with `422` before anything is written
-  (`api.errors.require_covered`).
-- **Clients** get `path_prefix` in the storage-location record, for
-  information. A prefixed storage location always reports `direct_access:
-  false`, because a client released before `path_prefix` would put files at
-  `<root>/<project path>`: every client transfers through the API, so the
-  client itself never maps paths.
-- **Identity:** `storage_location.path_prefix` (migration 0003) is compared
-  at config sync; a change moves every copy, so they are reset as for a
-  changed `url` (SVC-12), and the incremental watermark of every rule into
-  that storage location is dropped, so its next run is full. An index run
-  checks the URL and prefix together (`StorageLocationConfig.identity`), so
-  one started before a prefix change does not advance progress. A rule's
-  saved continuation hashes its destination's prefix with its spec.
-- The prefix is validated when the config loads: relative, `/`-separated,
-  with no empty, `.` or `..` segment, no `\` and no glob character.
+  instance equality, which differs whenever the two storage locations'
+  options differ (e.g. `auto_mkdir`); otherwise a move between nested roots
+  would delete the only copy.
+- **Uploads and registration** (register, upload reserve, overwrite) refuse a
+  path the target storage location does not select with `422`
+  (`loc: body.path`, naming the subfolder or glob) before anything is written
+  or reserved (`api.errors.require_selected`, which uses
+  `PathSettings.rejection`). Reads, deletes and metadata edits of existing
+  records keep working until they are pruned.
+- **Clients** get `paths: {project_subfolder, include, exclude}` in the
+  storage-location record (`StorageLocationRead.paths`). The record uses
+  `PathSettingsRecord`, a `PathSettings` that ignores unknown keys, so a
+  server that adds a key under `paths` does not break an older client; the
+  configuration keeps the strict `PathSettings`. The record also has
+  `pruning_pending`: the row's `file_patterns_hash` differs from its
+  `patterns_applied_hash`. `add_file` and `sync_file` (through
+  `ClientBase._transfer_location(name, path)`, which holds the record) check
+  `client._paths.check_selected` and raise `PathNotSelectedError` (a
+  `ValueError`) before any byte is written or reserved, for direct and API
+  transfers alike; without the record (no `hp-client-storage-read-write`) the
+  server's `422` answers. The test fake does the same from its `storage_paths`
+  argument, and answers `register_file` with the `422` the API gives. A storage location with a
+  `project_subfolder` always reports `direct_access: false`, because a client
+  released before `project_subfolder` would put files at `<root>/<project
+  path>`: every client transfers through the API, so the client itself never
+  maps paths. One with only patterns keeps direct access.
+- **Identity and reset:** `storage_location.project_subfolder` (renamed from
+  `path_prefix` by migration 0005; `0003` added it) is compared at config
+  sync; a change moves every copy, so they are reset as for a changed `url`
+  (SVC-12), and the incremental watermark of every rule into that storage
+  location is dropped, so its next run is full. An index run checks the URL,
+  the subfolder and the pattern hash together
+  (`StorageLocationConfig.identity`), so one started before a change does not
+  advance progress. A rule's saved continuation hashes the destination's
+  whole `paths` block with its spec.
+- **Pruning on a pattern change:** config sync compares `patterns_hash` with
+  `storage_location.file_patterns_hash`. On a change it drops the index
+  progress but not the copy observations, and the watermarks of every rule
+  into the storage location, so the adoption run submits an `index_full`
+  whose first phase hard-deletes the catalogue rows of paths that are no
+  longer selected. The store is never touched. See
+  [indexing](indexing.md#prune-phase-pattern-changes).
+- **Validation:** the whole block is validated when the config loads
+  (DEP-07); see `PathSettings` above.
 - **Overlapping roots** are refused when the config loads
   (`ProjectConfig._refuse_overlapping_roots`): two storage locations of a
   project whose literal root URLs have equal `identity.root_key` stores
   (filesystem class plus `backends.endpoint`) and one path equal to or below
-  the other. The rule is deliberately the simple one, prefix or not: nested
-  roots always give some files two names (`/data` and `/data/upload_mirror`
-  name one object `upload_mirror/x.csv` and `x.csv` without a prefix, or
-  `upload_mirror/x.csv` twice with one), which confuses the index and lets a
-  move or delete through one storage location remove the other's copy.
-  Separate roots in one store (`/data/a` and `/data/ab`, two prefixes of one
-  bucket) are fine. Roots resolved from Prefect blocks or placeholders are not
-  known at load and rely on the transfer's same-object check.
+  the other. The rule is deliberately the simple one, subfolder or not:
+  nested roots always give some files two names (`/data` and
+  `/data/upload_mirror` name one object `upload_mirror/x.csv` and `x.csv`
+  without a subfolder, or `upload_mirror/x.csv` twice with one), which
+  confuses the index and lets a move or delete through one storage location
+  remove the other's copy. Separate roots in one store (`/data/a` and
+  `/data/ab`, two prefixes of one bucket) are fine. Roots resolved from
+  Prefect blocks or placeholders are not known at load and rely on the
+  transfer's same-object check.
 
 ## Backend-specific knowledge is isolated
 

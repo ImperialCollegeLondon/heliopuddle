@@ -9,6 +9,7 @@ from urllib.parse import quote
 import httpx
 
 from heliopuddle.client._http import api_error
+from heliopuddle.client._paths import check_selected
 from heliopuddle.client._retry import call_with_busy_retries
 from heliopuddle.client.auth import AuthSession, LoginResult
 from heliopuddle.client.errors import NotFoundError, PermissionDeniedError
@@ -269,8 +270,15 @@ class ClientBase:
             self._default_location = info.storage_locations[0]
         return self._default_location
 
-    def _transfer_location(self, name: str | None = None) -> StorageLocationDetail | None:
+    def _transfer_location(
+        self, name: str | None = None, path: str | None = None
+    ) -> StorageLocationDetail | None:
         """The storage location for direct access, or None to transfer through the API.
+
+        With ``path`` (a write), a path the storage location does not select
+        raises :class:`PathNotSelectedError` first (CLI-19), whichever way it
+        would be transferred; without the record (no
+        ``hp-client-storage-read-write``) the server refuses it with ``422``.
 
         An incomplete storage location (a Prefect block is missing, STO-18) goes
         through the API too, which answers ``409 storage_location_incomplete``,
@@ -282,6 +290,8 @@ class ClientBase:
             if "hp-client-storage-read-write" not in error.required_roles:
                 raise
             return None
+        if path is not None:
+            check_selected(location.name, location.paths, path)
         if location.status == "incomplete" or not location.direct_access:
             return None
         return location

@@ -63,6 +63,10 @@ class IndexCounts(BaseModel):
         unknown: copies newly recorded as ``unknown``.
         swept: orphaned staging and backup files (``*.hp-tmp``) removed, or
             restored from a backup, by a full index.
+        excluded: listed files that the storage location's ``paths`` do not
+            select (SVC-31); never added, changed, hashed or marked removed.
+        pruned: copies hard-deleted from the catalogue because the patterns no
+            longer select them (SVC-32); ones that could not be are ``skipped``.
         skipped: entries left for a later run (temp files an operation owns
             or still being written, inside the settle time, copies owned by
             an operation, ``pending``/``overwriting``/``deleting`` copies,
@@ -82,6 +86,8 @@ class IndexCounts(BaseModel):
     missing: int = 0
     unknown: int = 0
     swept: int = 0
+    excluded: int = 0
+    pruned: int = 0
     skipped: int = 0
     reverified: int = 0
     repaired: int = 0

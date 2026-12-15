@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping, Sequence
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from heliopuddle.config import ProjectConfig
@@ -24,12 +24,18 @@ def sync_config(session: Session, projects: Mapping[str, ProjectConfig]) -> None
     ``accept_external_changes`` follow the config. Projects missing from config
     are left as they are.
 
-    A changed ``url`` or ``path_prefix`` (or both) logs a warning and resets
+    A changed ``url`` or ``project_subfolder`` (or both) logs a warning and resets
     the storage location's copies for a re-check
     (:func:`heliopuddle.server.models.index.reset_observations`, SVC-12); a
     changed ``url`` also clears its ``resolved_root``, and a changed
-    ``path_prefix`` also drops the watermark of every rule into it, so its
+    ``project_subfolder`` also drops the watermark of every rule into it, so its
     next run is full (STO-23).
+
+    A changed hash of the ``paths`` ``include``/``exclude`` patterns is stored in
+    ``file_patterns_hash``; for an existing storage location it also drops its
+    index progress (not its copy observations, so adoption runs an
+    ``index_full``, which prunes first) and the watermark of every rule into
+    it (SVC-32).
 
     Args:
         session: an open session; the caller commits.
@@ -47,12 +53,19 @@ def sync_config(session: Session, projects: Mapping[str, ProjectConfig]) -> None
             configured.add(loc_cfg.name)
             row = existing.get(loc_cfg.name)
             if row is None:
-                row = StorageLocation(project_id=project.id, name=loc_cfg.name)
+                # A new storage location has no copies to prune: its patterns start applied.
+                row = StorageLocation(
+                    project_id=project.id,
+                    name=loc_cfg.name,
+                    patterns_applied_hash=loc_cfg.paths.patterns_hash,
+                )
                 session.add(row)
             else:
                 _note_moved(session, row, cfg, project.id, loc_cfg)
+                _note_patterns_changed(session, row, cfg, project.id, loc_cfg)
+            row.file_patterns_hash = loc_cfg.paths.patterns_hash
             row.url = loc_cfg.display_url
-            row.path_prefix = loc_cfg.path_prefix
+            row.project_subfolder = loc_cfg.project_subfolder
             row.accept_external_changes = loc_cfg.accept_external_changes
             row.active = True
         for loc_name, row in existing.items():
@@ -61,13 +74,50 @@ def sync_config(session: Session, projects: Mapping[str, ProjectConfig]) -> None
     session.flush()
 
 
+def row_identity(row: StorageLocation) -> str:
+    """A stored storage location's identity, comparable with ``StorageLocationConfig.identity``.
+
+    URL, ``project_subfolder`` and pattern hash: with no patterns it is what it was before
+    patterns existed (STO-23, STO-26).
+    """
+    return storage_identity(row.url, row.project_subfolder, row.file_patterns_hash)
+
+
+def _note_patterns_changed(
+    session: Session,
+    row: StorageLocation,
+    cfg: ProjectConfig,
+    project_id: int,
+    loc_cfg: StorageLocationConfig,
+) -> None:
+    """Drop index progress and rule watermarks when the file patterns changed (SVC-32).
+
+    Copy observations are kept: the adoption run that follows (a storage
+    location never fully indexed) prunes first, then lists and adopts.
+    """
+    if row.file_patterns_hash == loc_cfg.paths.patterns_hash:
+        return
+    # Same lock as the index checkpoint writers: no run can save progress past this.
+    session.refresh(row, with_for_update={"key_share": True})
+    session.execute(delete(IndexProgress).where(IndexProgress.storage_location_id == row.id))
+    _restart_rules_into(session, project_id, cfg, loc_cfg.name)
+    logger.info(
+        "The file patterns of storage location %r of project %r changed: index progress is "
+        "dropped and the next full index (an adoption run, submitted on start) prunes copies "
+        "that are no longer selected and adopts newly included files. Nothing in the store "
+        "is touched.",
+        row.name,
+        cfg.project,
+    )
+
+
 def _restart_rules_into(
     session: Session, project_id: int, cfg: ProjectConfig, destination: str
 ) -> None:
     """Forget the incremental watermark of every rule copying or moving into ``destination``.
 
-    Its ``path_prefix`` changed (STO-23), so files that were never candidates
-    may now be: the next run is a full one rather than one that only looks
+    Its ``project_subfolder`` or file patterns changed (STO-23, SVC-32), so files that
+    were never candidates may now be: the next run is a full one rather than one that only looks
     at files changed since the old watermark.
     """
     names = [r.name for r in cfg.rules if r.destination == destination]
@@ -86,21 +136,24 @@ def _note_moved(
     project_id: int,
     loc_cfg: StorageLocationConfig,
 ) -> None:
-    """Reset a storage location whose URL or ``path_prefix`` changed in config.
+    """Reset a storage location whose URL or ``project_subfolder`` changed in config.
 
     A new URL is "the disk moved, with its data" (SVC-12); a new prefix moves
     every copy's place in the store and also restarts the rules into it
     (STO-23). Both are checked, so changing both at once does both.
     """
     url_changed = row.url.rstrip("/") != loc_cfg.display_url.rstrip("/")
-    prefix_changed = row.path_prefix != loc_cfg.path_prefix
+    prefix_changed = row.project_subfolder != loc_cfg.project_subfolder
     if not (url_changed or prefix_changed):
         return
     what = " and ".join(
-        part for part, changed in (("URL", url_changed), ("path_prefix", prefix_changed)) if changed
+        part
+        for part, changed in (("URL", url_changed), ("project_subfolder", prefix_changed))
+        if changed
     )
-    old = storage_identity(row.url, row.path_prefix)
-    storage_location_moved(session, row, cfg.project, old, loc_cfg.identity, what=what)
+    old = storage_identity(row.url, row.project_subfolder)
+    new = storage_identity(loc_cfg.display_url, loc_cfg.project_subfolder)
+    storage_location_moved(session, row, cfg.project, old, new, what=what)
     if url_changed:
         # The root recorded for the old URL is forgotten, so the first open
         # under the new one records its root instead of resetting again.
@@ -120,7 +173,7 @@ def storage_location_moved(
 ) -> None:
     """Reset a storage location whose root moved from ``old`` to ``new`` (SVC-12, STO-19).
 
-    Used for a changed configured ``url`` or ``path_prefix`` (STO-23: every
+    Used for a changed configured ``url`` or ``project_subfolder`` (STO-23: every
     copy's place in the store moves) and for a block-configured storage
     location whose resolved root changed. Copies become pending re-check
     (hash and size kept, observations cleared, generation bumped) and index
@@ -130,9 +183,9 @@ def storage_location_moved(
         session: a session in a write transaction; the caller commits.
         row: the storage location row.
         project: project name, for the log.
-        old: the previous root (with any ``path_prefix``), for the log.
-        new: the new root (with any ``path_prefix``), for the log.
-        what: what changed, for the log (``URL``, ``path_prefix``, both, or ``root``).
+        old: the previous root (with any ``project_subfolder``), for the log.
+        new: the new root (with any ``project_subfolder``), for the log.
+        what: what changed, for the log (``URL``, ``project_subfolder``, both, or ``root``).
     """
     from heliopuddle.server.models.index import reset_observations
 

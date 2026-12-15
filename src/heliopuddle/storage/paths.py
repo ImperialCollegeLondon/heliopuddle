@@ -191,7 +191,7 @@ class ListEntry:
 
     Attributes:
         path: the relative, ``/``-separated project path (including the
-            storage location's ``path_prefix``, if any).
+            storage location's ``project_subfolder``, if any).
         size: size in bytes.
         mtime: modification time (timezone-aware), if the backend reports one.
         md5: the backend's own md5 (hex) if it reports one, else None.
@@ -212,7 +212,7 @@ class FileInfo:
 
 
 class PathOutsideStorageLocation(FileNotFoundError, ValueError):
-    """A project path that a storage location with a ``path_prefix`` cannot hold (STO-23).
+    """A project path that a storage location with a ``project_subfolder`` cannot hold (STO-23).
 
     Both a ``ValueError`` (an invalid path for this storage location) and a
     ``FileNotFoundError``: nothing can exist there, so code that treats "not
@@ -224,8 +224,8 @@ class PathOutsideStorageLocation(FileNotFoundError, ValueError):
 _GLOB_CHARS = frozenset("*?[]{}")
 
 
-def normalise_path_prefix(prefix: str | None) -> str:
-    """Return a storage location's ``path_prefix`` in canonical form (``""``: whole project).
+def normalise_project_subfolder(prefix: str | None) -> str:
+    """Return a storage location's ``project_subfolder`` in canonical form (``""``: whole project).
 
     The prefix is the project folder that the storage location's root holds,
     e.g. ``upload_mirror`` or ``data/mirror``: relative, ``/``-separated, one
@@ -238,52 +238,60 @@ def normalise_path_prefix(prefix: str | None) -> str:
     if not prefix:
         return ""
     if prefix.startswith("/") or "\\" in prefix:
-        raise ValueError(f"path_prefix must be a relative '/'-separated folder: {prefix!r}")
+        raise ValueError(f"project_subfolder must be a relative '/'-separated folder: {prefix!r}")
     text = prefix.strip("/")
     segments = text.split("/")
     if not text or any(seg in ("", ".", "..") for seg in segments):
-        raise ValueError(f"path_prefix has an empty, '.' or '..' segment: {prefix!r}")
+        raise ValueError(f"project_subfolder has an empty, '.' or '..' segment: {prefix!r}")
     if _GLOB_CHARS & set(text):
-        raise ValueError(f"path_prefix may not contain glob characters: {prefix!r}")
+        raise ValueError(f"project_subfolder may not contain glob characters: {prefix!r}")
     return text
 
 
-def strip_path_prefix(path_prefix: str, path: str) -> str:
+def strip_project_subfolder(project_subfolder: str, path: str) -> str:
     """Map a normalised project ``path`` to its path within a storage location.
 
     Args:
-        path_prefix: the storage location's normalised ``path_prefix``.
+        project_subfolder: the storage location's normalised ``project_subfolder``.
         path: a normalised relative project path.
 
     Raises:
-        PathOutsideStorageLocation: ``path`` is not below ``path_prefix``.
+        PathOutsideStorageLocation: ``path`` is not below ``project_subfolder``.
     """
-    if not path_prefix:
+    if not project_subfolder:
         return path
-    if not path.startswith(path_prefix + "/"):
+    if not path.startswith(project_subfolder + "/"):
         raise PathOutsideStorageLocation(
             f"path {path!r} is outside this storage location, which holds only "
-            f"{path_prefix + '/'!r}"
+            f"{project_subfolder + '/'!r}"
         )
-    return path[len(path_prefix) + 1 :]
+    return path[len(project_subfolder) + 1 :]
 
 
-def listing_scope(path_prefix: str, prefix: str) -> str | None:
+def listing_scope(project_subfolder: str, prefix: str) -> str | None:
     """Where to list for the project listing ``prefix``, relative to the root.
 
     Returns ``""`` for the whole root, a relative folder within it, or None
     when ``prefix`` lies outside the storage location (nothing to list).
     """
-    if not path_prefix:
+    if not project_subfolder:
         return prefix
-    if not prefix or path_prefix == prefix or path_prefix.startswith(prefix + "/"):
+    if not prefix or project_subfolder == prefix or project_subfolder.startswith(prefix + "/"):
         return ""  # the listing covers the whole storage location
-    if prefix.startswith(path_prefix + "/"):
-        return prefix[len(path_prefix) + 1 :]
+    if prefix.startswith(project_subfolder + "/"):
+        return prefix[len(project_subfolder) + 1 :]
     return None
 
 
-def storage_identity(url: str, path_prefix: str) -> str:
-    """A storage location's identity for "did it move?" checks: URL plus ``path_prefix``."""
-    url = url.rstrip("/")
-    return f"{url} [path_prefix={path_prefix}]" if path_prefix else url
+def storage_identity(url: str, project_subfolder: str, patterns_hash: str = "") -> str:
+    """A storage location's identity for "did it change?" checks (STO-23, STO-26).
+
+    The URL, plus any ``project_subfolder`` and file pattern hash, so an index
+    started before either changed stops cleanly. With neither it is the URL alone.
+    """
+    identity = url.rstrip("/")
+    if project_subfolder:
+        identity += f" [project_subfolder={project_subfolder}]"
+    if patterns_hash:
+        identity += f" [patterns={patterns_hash}]"
+    return identity

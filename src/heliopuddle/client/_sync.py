@@ -142,6 +142,8 @@ class SyncMixin:
 
         Raises:
             FileNotFoundError: ``local_path`` is not a file.
+            PathNotSelectedError: a ``ValueError``; the storage location does not
+                select ``path`` (nothing is written; not raised in a dry run).
             SyncError: the record does not have the local hash, or its copy is
                 not ``available`` (e.g. the store object did not match), or
                 the content cannot be replaced (see above); also in a dry run

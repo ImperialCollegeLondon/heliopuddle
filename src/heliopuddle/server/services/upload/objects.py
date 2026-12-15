@@ -105,7 +105,7 @@ def temp_files(store: StorageLocation, path: str) -> tuple[list[str], list[str]]
         ``(staged, backups)`` as relative paths.
     """
     if not store.covers(path):
-        return [], []  # outside the storage location's path_prefix: nothing there
+        return [], []  # outside the storage location's project_subfolder: nothing there
     directory = posixpath.dirname(path)
     basename = posixpath.basename(path)
     try:

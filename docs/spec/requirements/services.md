@@ -278,3 +278,41 @@ verify (ok and mismatch) and an index run (and none per unchanged file); a test
 that the helper uses the standard logger outside a run and the Prefect run
 logger inside one.
 
+**SVC-31 (M7A)** **The index considers only selected files.** Full and
+incremental index runs drop listed files that are not selected (counted as
+`excluded` in the run summary) and never descend into a directory that an
+exclude covers or that no include could reach. Staging files are matched by
+the path they stand for. A file that is not selected is never added, changed,
+hashed or marked removed.
+*Verify:* unit + integration: a tree with excluded types, hidden folders and
+subfolders adopts only selected files; `.git` is not listed (spy on
+`list_dir`); an orphan temp file next to an included file is swept.
+
+**SVC-32 (M7A)** **Changed patterns prune the catalogue, never the store.**
+At startup, a changed pattern hash drops the storage location's index progress
+(not its copy observations) and the watermarks of rules into it, so an
+adoption `index_full` runs. Its first phase hard-deletes the storage
+location's copy rows whose paths are no longer selected, in bounded,
+checkpointed pages under the storage-location lock. A file left with no copy
+rows is deleted and its series' latest version is recomputed. Copies that are
+owned or in transition are skipped and retried later. The applied hash is set
+only when nothing was skipped. A warning counts the copies pruned and the
+files removed entirely, and the run summary reports them as `pruned` (and
+`skipped`). The store is untouched (every object is still there, same bytes
+and mtime). Widening the patterns adopts the newly included files in the same
+run.
+*Verify:* unit + integration: narrow, rows gone, files on disk identical; a
+file with a copy elsewhere keeps its file row; latest flips to the previous
+version; an owned copy survives one run and is pruned by the next; widen,
+re-adopted; an index started under old patterns does not advance progress; a
+nightly full index with unchanged patterns does not scan for pruning.
+
+**SVC-33 (M7A)** **Rules never copy or move into a storage location that does
+not select the file.** Rule selection and change notifications use the
+destination's `PathSettings`: unselected files are not selected, counted,
+retried or moved. A rule's continuation is invalidated by any change to its
+destination's `paths`.
+*Verify:* unit: copy and move rules into an excluding destination select only
+matching files; a move leaves excluded files in the source; a limit of N
+counts only selected files; a changed destination pattern makes the next run
+full.

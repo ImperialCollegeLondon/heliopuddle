@@ -20,13 +20,13 @@ from heliopuddle.config.models import VersionRule
 from heliopuddle.server import models
 from heliopuddle.server.context import AppContext
 from heliopuddle.server.models import index as index_db
+from heliopuddle.server.models.projects import row_identity
 from heliopuddle.server.schemas import FileState
 from heliopuddle.server.services.index_models import IndexCounts, IndexEntry
 from heliopuddle.server.services.index_names import SYSTEM_USER
 from heliopuddle.server.services.stores import note_resolved_root
 from heliopuddle.storage import StorageLocation
 from heliopuddle.storage.credentials import open_location
-from heliopuddle.storage.paths import storage_identity
 from heliopuddle.versioning import InvalidVersionError, derive
 
 
@@ -82,7 +82,7 @@ def resolve_location(ctx: AppContext, project: str, storage_location: str) -> Lo
         row = models.get_storage_location(session, project, storage_location)
         if row is None or not row.active:
             raise models.NotFoundError(f"storage location {project}/{storage_location} not found")
-        if storage_identity(row.url, row.path_prefix) != location_cfg.identity:
+        if row_identity(row) != location_cfg.identity:
             raise RuntimeError(f"storage location {project}/{storage_location} config changed")
     # The root this run works on: progress is recorded only while it is unchanged.
     return Location(project_cfg, location_cfg, row.project_id, row.id, row.resolved_root)

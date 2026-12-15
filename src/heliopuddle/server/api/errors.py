@@ -33,7 +33,6 @@ from heliopuddle.server.services.runs import RunSubmitError
 from heliopuddle.settings import Settings
 from heliopuddle.storage import StorageBusyError, wait_limit, wait_per_call
 from heliopuddle.storage.credentials import StorageLocationIncomplete
-from heliopuddle.storage.paths import PathOutsideStorageLocation, strip_path_prefix
 from heliopuddle.versioning import InvalidVersionError
 
 INCOMPLETE = (
@@ -219,26 +218,26 @@ def install_rclone_busy(app: FastAPI, wait: Callable[[], float]) -> None:
     app.add_exception_handler(StorageBusyError, _storage_busy)
 
 
-def require_covered(ctx: AppContext, project: str, storage_location: str, path: str) -> None:
-    """``422`` when ``path`` is outside the storage location's ``path_prefix`` (STO-23).
+def require_selected(ctx: AppContext, project: str, storage_location: str, path: str) -> None:
+    """``422`` when the storage location does not select ``path`` (STO-23, STO-26, API-25).
 
-    Checked before any write: such a storage location holds only one project
-    folder, so a copy elsewhere cannot exist. An unknown storage location is
-    left to the caller's own ``404``.
+    A path outside its ``project_subfolder``, matching no ``include`` glob or
+    matching an ``exclude`` glob cannot have a copy there. Checked before
+    anything is written or reserved. An unknown storage location is left to
+    the caller's own ``404``.
     """
     cfg = ctx.storage_location_config(project, storage_location)
     if cfg is None:
         return
-    try:
-        strip_path_prefix(cfg.path_prefix, path)
-    except PathOutsideStorageLocation as e:
+    reason = cfg.paths.rejection(path)
+    if reason is not None:
         raise HTTPException(
             status_code=422,
             detail=[
                 {
                     "loc": ["body", "path"],
-                    "msg": f"storage location {storage_location!r}: {e}",
+                    "msg": f"storage location {storage_location!r}: {reason}",
                     "type": "value_error",
                 }
             ],
-        ) from None
+        )

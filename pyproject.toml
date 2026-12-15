@@ -1,6 +1,6 @@
 [project]
 name = "heliopuddle"
-version = "0.2.0"
+version = "0.3.0"
 description = "A multi-location datastore manager built on Prefect"
 readme = "README.md"
 license = "Apache-2.0"
@@ -94,7 +94,7 @@ packages = ["src/heliopuddle"]
 [tool.heliopuddle]
 # The milestone being built; scripts/req_matrix.py requires every requirement
 # due in this milestone (or earlier) to have a passing test.
-milestone = "M6"
+milestone = "M7A"
 
 [tool.pytest.ini_options]
 testpaths = ["tests/unit", "tests/client"]

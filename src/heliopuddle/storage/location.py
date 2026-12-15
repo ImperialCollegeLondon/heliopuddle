@@ -18,6 +18,7 @@ from fsspec.core import url_to_fs
 from heliopuddle.storage import backends, nofollow
 from heliopuddle.storage.hashing import md5_stream
 from heliopuddle.storage.location_writes import WritesMixin
+from heliopuddle.storage.path_settings import PathSettings
 from heliopuddle.storage.paths import (
     TEMP_SUFFIX,
     CheckedReader,
@@ -30,10 +31,10 @@ from heliopuddle.storage.paths import (
     TempName,
     backup_path,
     listing_scope,
-    normalise_path_prefix,
+    normalise_project_subfolder,
     parse_temp_path,
     staging_path,
-    strip_path_prefix,
+    strip_project_subfolder,
 )
 
 logger = logging.getLogger(__name__)
@@ -50,7 +51,7 @@ __all__ = [
     "SymlinkError",
     "TempName",
     "backup_path",
-    "normalise_path_prefix",
+    "normalise_project_subfolder",
     "parse_temp_path",
     "staging_path",
 ]
@@ -82,15 +83,20 @@ class StorageLocation(WritesMixin):
         create_root: create a missing root (True), never create it (False),
             or choose per backend (``"auto"``: create it except on object
             stores, whose bucket or container must already exist).
-        path_prefix: the project folder this storage location's root holds
+        project_subfolder: the project folder this storage location's root holds
             (STO-23), e.g. ``upload_mirror``; ``""`` for the whole project.
             Every path argument and every listed path is a project path:
             ``upload_mirror/x.csv`` is stored at ``<root>/x.csv``, and a path
             outside the prefix raises :class:`PathOutsideStorageLocation`.
+        paths: the whole :class:`~heliopuddle.storage.path_settings.PathSettings`
+            (``project_subfolder`` and file patterns, STO-26); when given, it
+            replaces ``project_subfolder``. :meth:`selects` answers it and
+            :meth:`list_files` never descends into a folder that cannot hold a
+            selected path.
 
     Raises:
         ValueError: if ``create_root`` is not True, False or ``"auto"``, or
-            ``path_prefix`` is not a plain relative folder.
+            ``project_subfolder`` is not a plain relative folder.
     """
 
     def __init__(
@@ -98,11 +104,13 @@ class StorageLocation(WritesMixin):
         url: str,
         storage_options: Mapping[str, Any] | None = None,
         create_root: CreateRoot = "auto",
-        path_prefix: str = "",
+        project_subfolder: str = "",
+        paths: PathSettings | None = None,
     ) -> None:
         if not (isinstance(create_root, bool) or create_root == "auto"):
             raise ValueError(f"create_root must be true, false or auto: {create_root!r}")
-        self.path_prefix = normalise_path_prefix(path_prefix)
+        self.paths = paths or PathSettings(project_subfolder=project_subfolder)
+        self.project_subfolder = self.paths.project_subfolder
         self.url = url
         self.storage_options = dict(storage_options or {})
         fs, root = url_to_fs(url, **self.storage_options)
@@ -121,12 +129,12 @@ class StorageLocation(WritesMixin):
 
         Raises:
             ValueError: if ``path`` is absolute, empty or escapes the root.
-            PathOutsideStorageLocation: ``path`` is outside the ``path_prefix``.
+            PathOutsideStorageLocation: ``path`` is outside the ``project_subfolder``.
         """
         normalised = _relative(path)
         if not normalised:
             raise ValueError(f"path escapes the storage location root: {path!r}")
-        return self._join(strip_path_prefix(self.path_prefix, normalised))
+        return self._join(strip_project_subfolder(self.project_subfolder, normalised))
 
     def _join(self, rel: str) -> str:
         """The filesystem path of ``rel``, a validated path relative to the root (``""``: root)."""
@@ -137,7 +145,7 @@ class StorageLocation(WritesMixin):
     def dir_path(self, directory: str) -> str | None:
         """The filesystem path of a project folder, or None if it is outside this location.
 
-        Unlike :meth:`full_path`, the ``path_prefix`` folder itself and its
+        Unlike :meth:`full_path`, the ``project_subfolder`` folder itself and its
         parents map to the root (a listing there sees the whole storage
         location), and ``""`` is the whole project.
 
@@ -145,11 +153,15 @@ class StorageLocation(WritesMixin):
             ValueError: if ``directory`` is absolute or escapes the root.
         """
         folder = "" if not directory.strip("/") else _relative(directory.rstrip("/"))
-        scope = listing_scope(self.path_prefix, folder)
+        scope = listing_scope(self.project_subfolder, folder)
         return None if scope is None else self._join(scope)
 
+    def selects(self, path: str) -> bool:
+        """Whether this storage location holds project ``path`` (``paths.selects``, STO-26)."""
+        return self.paths.selects(path)
+
     def covers(self, path: str) -> bool:
-        """Whether the project ``path`` can have a copy here (inside the ``path_prefix``)."""
+        """Whether the project ``path`` can have a copy here (inside the ``project_subfolder``)."""
         try:
             self.full_path(path)
         except ValueError:
@@ -166,7 +178,7 @@ class StorageLocation(WritesMixin):
             raise SymlinkError(f"path {reason}: {path!r}")
 
     def exists(self, path: str) -> bool:
-        """Return True if ``path`` exists (False outside the ``path_prefix``: nothing can).
+        """Return True if ``path`` exists (False outside the ``project_subfolder``: nothing can).
 
         Raises:
             SymlinkError: ``path`` is, or lies below, a symbolic link (STO-15).
@@ -273,7 +285,7 @@ class StorageLocation(WritesMixin):
         """Yield every file under ``prefix`` (recursively), with size, mtime and native md5.
 
         ``prefix`` is a relative directory *project* path (``""`` for the whole
-        storage location); with a ``path_prefix``, listed paths are project
+        storage location); with a ``project_subfolder``, listed paths are project
         paths too, and a ``prefix`` outside it yields nothing. A prefix that
         does not exist yields nothing. Directories and directory marker
         objects are not yielded.
@@ -288,10 +300,15 @@ class StorageLocation(WritesMixin):
         is never mistaken for removed files (``fs.walk`` itself silently
         omits subdirectories it fails to list, so it is not used). Links,
         FIFOs, sockets and devices are skipped on every backend (STO-15).
+
+        A subdirectory whose project folder cannot hold a selected path
+        (``paths.may_contain``: an exclude covers it, or no include reaches
+        below it) is not descended into. Files are still yielded whether or
+        not they are selected; the index filters and counts them.
         """
         base = self.dir_path(prefix)
         if base is None:
-            return  # the prefix is outside this storage location's path_prefix
+            return  # the prefix is outside this storage location's project_subfolder
         root = self.root.rstrip("/") + "/" if self.root != "/" else "/"
         pending = [self._strip(base)]
         while pending:
@@ -307,7 +324,7 @@ class StorageLocation(WritesMixin):
                     continue  # a link may point outside the root; FIFOs etc. are not files
                 name = self._strip(str(info.get("name", "")))
                 if info.get("type") == "directory":
-                    if name and name != path:
+                    if name and name != path and self._may_descend(root, name):
                         subdirs.append(name)
                 else:
                     files.append((name, info))
@@ -316,6 +333,17 @@ class StorageLocation(WritesMixin):
                 if entry is not None:
                     yield entry
             pending.extend(sorted(subdirs, reverse=True))  # popped in name order
+
+    def _may_descend(self, root: str, directory: str) -> bool:
+        """Whether the store directory ``directory`` can hold a selected project path."""
+        if not self.paths.has_patterns:
+            return True
+        probe = directory + "/"
+        if not probe.startswith(root):
+            return True  # not below the root: _list_entry decides
+        rel = probe[len(root) : -1]
+        folder = f"{self.project_subfolder}/{rel}" if self.project_subfolder else rel
+        return self.paths.may_contain(folder)
 
     def _strip(self, name: str) -> str:
         stripped = str(self.fs._strip_protocol(name))  # pyright: ignore[reportPrivateUsage]
@@ -334,7 +362,7 @@ class StorageLocation(WritesMixin):
         if not rel:
             return None
         return ListEntry(
-            path=f"{self.path_prefix}/{rel}" if self.path_prefix else rel,
+            path=f"{self.project_subfolder}/{rel}" if self.project_subfolder else rel,
             size=int(info.get("size") or 0),
             mtime=backends.info_mtime(info),
             md5=backends.native_md5(info),

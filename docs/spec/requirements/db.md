@@ -55,3 +55,12 @@ DESC)`; `series.version_type` is nullable. Schema and ORM agree.
 **DB-08 (M6A)** `file_storage_location.arrived_at` (UTC, not null) exists on
 SQLite and Postgres. Schema and ORM agree.
 *Verify:* schema comparison and a round trip on both databases.
+
+**DB-09 (M7A)** **Pattern hashes are stored.** Migration `0005` renames
+`storage_location.path_prefix` to `project_subfolder` (values kept) and adds
+`storage_location.file_patterns_hash` (the configured hash) and
+`patterns_applied_hash`, both `''` for existing rows, meaning no patterns.
+Upgrading a database with no patterns configured triggers no pruning or
+adoption.
+*Verify:* migration up/down test (the subfolder value survives both ways);
+upgrade test with no patterns, no adoption run.

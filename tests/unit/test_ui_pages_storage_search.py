@@ -176,3 +176,31 @@ def test_search_without_javascript_is_a_get_form_in_the_header() -> None:
     assert 'method="get" action="/search"' in form
     assert 'data-suggest="/search/suggest"' in form
     assert 'id="hp-suggest"' in form
+
+
+@pytest.mark.req("UI-16")
+def test_storage_pages_show_the_paths_and_pending_pruning() -> None:
+    sls = [
+        sl_read("plain"),
+        sl_read(
+            "mirror",
+            paths={"project_subfolder": "upload_mirror", "include": ["**/*.cdf"], "exclude": []},
+        ),
+        sl_read(
+            "tidy",
+            paths={"include": None, "exclude": ["**/.*", ".git"]},
+            pruning_pending=True,
+        ),
+    ]
+    page = ui_client(Factory(files=fleet(), storage_locations=sls))
+    cards = page.get("/projects/demo/storage").text.split('<article class="card sl-card')[1:]
+    assert "all files" in cards[0] and "pruning" not in cards[0].lower()
+    assert "upload_mirror" in cards[1] and "include" in cards[1] and "**/*.cdf" in cards[1]
+    assert "exclude" in cards[2] and "**/.*" in cards[2] and ".git" in cards[2]
+    note = "Pruning pending: the catalogue is being updated to the new patterns."
+    assert note in cards[2] and note not in cards[0] + cards[1]
+
+    detail = page.get("/projects/demo/storage/tidy").text
+    assert "Files held" in detail and "**/.*" in detail and note in detail
+    assert note not in page.get("/projects/demo/storage/mirror").text
+    assert "all files" in page.get("/projects/demo/storage/plain").text

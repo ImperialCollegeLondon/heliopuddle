@@ -18,7 +18,8 @@ Status key: **planned**, **in review**, **building**, **paused**, **done**.
 | M5A | Auth | done |
 | M6 | UI redesign and cross-project search | done |
 | M6A | Number and text versions; rule ages; alpha hardening | done (alpha-readiness additions in PR) |
-| M7 | Storage locations: SFTP, credentials and rclone | in review |
+| M7 | Storage locations: SFTP, credentials and rclone | done |
+| M7A | Storage location paths: project subfolder and file patterns | in review |
 | M8 | File analysis and pipelines | planned |
 | M9 | Post-ingest jobs | planned |
 
@@ -546,7 +547,8 @@ In scope:
   and is never accessed directly by clients.
 - A storage location can hold one project folder (`path_prefix`, STO-23),
   e.g. an rclone mirror of `upload_mirror/`; the mapping is in
-  `StorageLocation`, so every backend supports it.
+  `StorageLocation`, so every backend supports it. (M7A renamed the key to
+  `paths.project_subfolder`; see [M7A](#m7a-storage-location-paths-project-subfolder-and-file-patterns).)
 - Running inside a platform portal: who may frame the UI is a setting
   (AUTH-19 amended), and hp can read the OIDC discovery document from a
   private address of the provider (AUTH-21).
@@ -572,6 +574,67 @@ End-to-end checks:
 4. A refreshed OAuth token (a fake local token endpoint) is saved to the block.
 5. Two service processes never run an rcd on the same config at once.
 6. `server start` with no rclone on PATH downloads the pinned binary.
+
+## M7A: Storage location paths (project subfolder and file patterns)
+
+**Goal:** a storage location can consider only a subset of its files. A new
+`paths` block on each storage location holds `project_subfolder` (the former
+`path_prefix`, STO-23, renamed and moved here with the same behaviour) and
+optional `include` and `exclude` glob lists. The index ignores files that do
+not match, the API refuses new copies at paths that do not match, and when the
+patterns change the catalogue drops the records that no longer match while
+nothing in the store is touched. With no `paths` block a storage location
+behaves as before.
+
+Requirements: STO-26, SVC-31, SVC-32, SVC-33, API-25, CLI-19, UI-16, DB-09,
+STO-23 (amended), DEP-07 (amended), plus every earlier milestone requirement.
+Approved plan: [reviews/m7a-plan.md](reviews/m7a-plan.md). Design:
+[storage](../design/storage.md#paths-project-subfolder-and-file-patterns),
+[indexing](../design/indexing.md#prune-phase-pattern-changes),
+[rules](../design/rules.md#selection-and-watermarks),
+[data model](../design/data-model.md).
+
+In scope:
+
+- The `paths` block (`project_subfolder`, `include`, `exclude`), one pure
+  `PathSettings` predicate (`selects`, `rejection`, `may_contain`,
+  `patterns_hash`) used by config, the API, the client, rules and the index.
+  The top-level `path_prefix` key is removed outright (no alias).
+- The index lists only selected files (`excluded` count) and never descends
+  into directories that an exclude covers or no include could reach.
+- Changed patterns prune the catalogue (hard delete, never the store) in the
+  first phase of an adoption `index_full`, with a `pruned` count; widening
+  adopts the newly included files in the same run.
+- API `422` for register, upload reserve and overwrite at unselected paths;
+  `paths` in the storage-location record; a client pre-check and the same in
+  the test fake.
+- Rules never copy or move into a storage location that does not select the
+  file; a pattern change makes the next run of such rules full.
+- The storage page shows the paths and any pruning not yet applied.
+- Migration `0005` (`path_prefix` renamed to `project_subfolder`, two hash
+  columns); `docs/site`, examples and tests moved to the new key; version
+  `0.3.0`.
+
+Out of scope: patterns changed at runtime without a restart (config stays
+read-only), project-wide default patterns (YAML anchors cover repetition),
+case-insensitive matching, negated globs and character classes, any change to
+objects in a store because of patterns, a compatibility alias for
+`path_prefix`.
+
+End-to-end checks:
+
+1. `server start` on a folder with `.git/`, hidden files, `*.tmp` and two
+   subfolders, with `paths: {include: [science], exclude: ["**/.*",
+   "**/*.tmp"]}`: only `science/` files that are not hidden appear in the UI.
+2. Narrow the patterns and restart: the adoption run prunes, the UI and API
+   no longer show those files, and `find`/`md5sum` of the folder is identical
+   before and after.
+3. Widen the patterns again: the files come back as new files.
+4. `hp add` of an excluded path fails before writing; `curl` register returns
+   `422`.
+5. A copy rule from primary into a `*.cdf`-only archive copies only `.cdf`
+   files; one into a `paths.project_subfolder` mirror still behaves as in M7.
+6. The Docker image and the Prefect runs show the new summary counts.
 
 ## M8: File analysis and pipelines
 
@@ -747,6 +810,28 @@ in [operations](../design/operations.md).
 | K10 | Tests | No real Box or SharePoint: rclone over a WebDAV container, plus a fake local OAuth token endpoint for token write-back (rclone runs on the same machine, so no container is needed) |
 | K11 | Binary | Bundled in the image; otherwise downloaded at a pinned version with pinned SHA256s (`HELIOPUDDLE_RCLONE_AUTO_DOWNLOAD`) |
 | K12 | First storage location | rclone cannot be a project's first storage location in M7 (lock contention on interactive requests, SharePoint changing Office files); revisit later |
-| K13 | Partial storage locations | `path_prefix: <folder>`: a storage location's root holds one project folder; paths stay project paths everywhere, the mapping is only in `StorageLocation`; rules skip files outside a destination's prefix; prefixed storage locations are reached through the API (`direct_access: false`) |
+| K13 | Partial storage locations | `path_prefix: <folder>` (renamed `paths.project_subfolder` in M7A): a storage location's root holds one project folder; paths stay project paths everywhere, the mapping is only in `StorageLocation`; rules skip files outside a destination's prefix; prefixed storage locations are reached through the API (`direct_access: false`) |
 | K14 | Portal embedding | `HELIOPUDDLE_FRAME_ANCESTORS` (default `'none'`) instead of a fixed `frame-ancestors 'none'`; `HELIOPUDDLE_OIDC_DISCOVERY_URL` for a provider hp reaches on a private address. Both default to the old behaviour |
 | K15 | Client sync helpers | The decide-and-apply logic an application needs to keep hp in step with its own files (register or upload, accept or overwrite, metadata, delete, retry busy paths) lives in the client, built only on its public file methods so the fake shares it; `busy_retries` defaults to 0 so existing callers see no change |
+
+## M7A review decisions
+
+Approved plan: [reviews/m7a-plan.md](reviews/m7a-plan.md).
+
+| # | Topic | Decision |
+|---|---|---|
+| P1 | Shape | One optional `paths` block per storage location: `project_subfolder` (default `""`), `include` (default everything), `exclude` (default none); `extra="forbid"`; `include: []` stops startup; exclude overrides include |
+| P2 | Syntax | hp's own globs, the matcher of rule `match` globs (`glob_match_tree`): anchored at the project root, a folder glob covers everything below, case-sensitive; invalid or over-long globs stop startup (DEP-07) |
+| P3 | Which path | The project path, also with a `project_subfolder` (`upload_mirror/**/*.cdf`) |
+| P4 | Pruned records | Hard delete of the copy row; a file with no copy rows left goes too (history included), latest recomputed; nothing in any store is touched |
+| P5 | Last copy | Pruned like any other, with a warning counting files removed entirely; widening later re-adopts them as new files without old metadata |
+| P6 | When pruning runs | A pattern hash change at config sync drops index progress (not copy observations) and rule watermarks, so the adoption `index_full` prunes first (bounded, checkpointed, under the storage-location lock), then adopts; no new flow |
+| P7 | Applied hash | `patterns_applied_hash` set only when a prune phase completes with nothing skipped; index identity includes the pattern hash |
+| P8 | Owned copies | Live token, `pending`, `overwriting` or `deleting`: skipped (counted), retried by the next full index |
+| P9 | Index listing | Unselected files dropped before batching (`excluded`); excluded or unreachable directories not descended into; temp files matched by the path they stand for |
+| P10 | One predicate | `PathSettings.selects` replaces every "can this path live here?" check; only the path mapping knows the subfolder; outside the subfolder reads as gone, excluded is merely ignored |
+| P11 | API | `422` on register, reserve and overwrite for unselected paths; reads, deletes and metadata edits keep working; the record carries `paths` |
+| P12 | Rules | Never select a file the destination does not select; a destination `paths` change invalidates continuations and watermarks |
+| P13 | Clients | Pre-check `paths.selects` (pure, safe at the DEP-18 floors); a subfolder still reports `direct_access: false`, patterns alone keep direct access |
+| P14 | One name | `project_subfolder` in YAML, API, Python and DB (migration `0005`); not `location_subfolder` |
+| P15 | Version | `0.2.0` to `0.3.0`, milestone `M7A`, M7 marked done |

@@ -256,31 +256,36 @@ block after the session, even though the backend call itself fails.
 *Verify:* integration test with a fake local token endpoint, a Prefect block
 and the rclone binary.
 
-**STO-23 (M7)** **A storage location can hold one project folder.**
-`path_prefix: <folder>` (default empty: the whole project) says that the
+**STO-23 (M7, amended M7A)** **A storage location can hold one project folder.**
+`paths.project_subfolder: <folder>` (default empty: the whole project; moved
+from the top-level `path_prefix` in M7A) says that the
 storage location's root holds the project folder `<folder>`: the project path
 `<folder>/x.csv` is stored at `<root>/x.csv`, and a path outside the folder can
 never have a copy there. The mapping is in `StorageLocation` alone, so it
 applies to every backend (fsspec or rclone), and every path in the API, the
-DB, rules and listings stays a project path. The prefix is a plain relative
-folder (no `..`, `.`, empty segments, `\` or glob characters). A rule never
-selects a file outside its destination's prefix; an upload or registration
-outside a storage location's prefix is refused with `422`; the index adopts
-files found under the root as `<folder>/...`; the API reports `path_prefix`
-and `direct_access: false` (older clients would map paths wrongly). A changed
-prefix moves every copy, like a changed `url` (SVC-12), restarts the rules into
-that storage location from a full run, and stops an index started before it;
-copies left outside the new prefix read as not found. Two storage locations
+DB, rules and listings stays a project path. The subfolder is a plain relative
+folder (no `..`, `.`, empty segments, `\` or glob characters). The filtering
+goes through `PathSettings.selects`: a rule never selects a file outside its
+destination's subfolder; an upload or registration outside a storage
+location's subfolder is refused with `422`; the index adopts files found under
+the root as `<folder>/...`; the API reports `paths.project_subfolder` (Python
+and DB name it `project_subfolder`) and `direct_access: false` (older clients
+would map paths wrongly). A changed subfolder moves every copy, like a changed
+`url` (SVC-12), restarts the rules into that storage location from a full run,
+and stops an index started before it (the index identity is the URL, the
+subfolder and the pattern hash, STO-26); copies left outside the new subfolder
+read as not found. Two storage locations
 of a project whose roots are the same place or nested in one store (same
 filesystem, host, account or endpoint) are refused when the config loads, with
-or without a prefix: their files would be one object under two names. A root
+or without a subfolder: their files would be one object under two names. A root
 resolved from a Prefect block is checked when used: a transfer whose source and
 destination are one physical object is refused, whatever the two storage
 locations' other options.
 *Verify:* unit tests of the mapping, listing and validation on local and
-memory storage; the overlap refusal at load and at transfer; a rule copying `upload_mirror/**` into a prefixed local and a
-prefixed rclone (stand-in) storage location; index adoption; the 422; the
+memory storage; the overlap refusal at load and at transfer; a rule copying `upload_mirror/**` into a subfolder-limited local and a
+subfolder-limited rclone (stand-in) storage location; index adoption; the 422; the
 config-sync reset; integration test with the real rclone binary over WebDAV.
+Every STO-23 test uses the `paths.project_subfolder` key since M7A.
 
 **STO-24 (M7)** **Local roots are opt-in.** A local storage root (`file://`
 or a bare path) is served only if it is, or is inside, a directory listed in
@@ -347,3 +352,15 @@ never appear in logs, errors, the API or run parameters. rcd inherits no
 password, database URL and OIDC secret stay in hp).
 *Verify:* unit tests (allowlist, redaction, file modes, kill on exit);
 integration test that a request without credentials gets `401`.
+
+**STO-26 (M7A)** **A storage location can be limited by file patterns.**
+`paths.include` and `paths.exclude` are optional lists of hp globs matched
+against the project path with folder matching (`glob_match_tree`). A path is
+selected if it is inside `paths.project_subfolder`, (`include` is omitted or
+some include glob matches) and no exclude glob matches. Omitted lists mean
+every path. `include: []`, an invalid glob or one over `MAX_GLOB_LENGTH` stops
+startup, naming the file and field. `PathSettings.selects(path)` answers this,
+and `StorageLocation` exposes it for every backend.
+*Verify:* unit: truth table (file types, hidden files, `.git`, subfolders,
+exclude beats include, project subfolder + patterns, temp names); config load
+errors.

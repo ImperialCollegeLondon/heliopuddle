@@ -1,4 +1,4 @@
-"""A real rclone storage location that holds one project folder (``path_prefix``, STO-23).
+"""A real rclone storage location that holds one project folder (``project_subfolder``, STO-23).
 
 ``storageA`` (local) holds the whole project, including ``upload_mirror/``;
 ``storageB`` is a WebDAV remote reached through rclone whose root is the
@@ -38,7 +38,7 @@ def test_a_folder_of_one_location_is_the_root_of_another(
         f"rclone://dav/{root}",
         {"config_file": str(dav_config)},
         create_root=True,
-        path_prefix="upload_mirror",
+        project_subfolder="upload_mirror",
     )
     storage_b.ensure_root()
     files = {

@@ -161,3 +161,8 @@ inspector links to the preview. The preview loads after the rest of the page
 when JavaScript is on, and is rendered in the page without it.
 *Verify:* unit tests with a stub client for every kind; e2e test with a CSV
 and a CDF file.
+
+**UI-16 (M7A)** **The storage page shows the paths.** Each storage location
+shows its project subfolder, include and exclude globs (or "all files"), and a
+pruning not yet applied is shown as a note until the applied hash matches.
+*Verify:* UI test + e2e screenshot.
