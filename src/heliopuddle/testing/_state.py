@@ -12,6 +12,7 @@ from typing import Any
 from heliopuddle.client import BusyError, FileRecord, HelioPuddleError, NotFoundError
 from heliopuddle.client._retry import call_with_busy_retries
 from heliopuddle.server.schemas import FileState, FileStorageLocationRead
+from heliopuddle.storage.path_settings import PathSettings
 from heliopuddle.testing._helpers import (
     LATEST_ELIGIBLE,
     Call,
@@ -29,6 +30,7 @@ class FakeState:
     project: str
     store: Path | None
     storage_locations: list[str]
+    storage_paths: dict[str, PathSettings]
     user: str | None
     busy_retries: int
     max_busy_wait: float
@@ -87,6 +89,10 @@ class FakeState:
         if name not in self.storage_locations:
             raise NotFoundError(404, f"storage location {name!r} not found")
         return name
+
+    def _paths_of(self, location: str) -> PathSettings:
+        """The ``paths`` block the fake reports for ``location`` (the whole project by default)."""
+        return self.storage_paths.get(location, PathSettings())
 
     def _target(self, location: str, path: str) -> Path | None:
         """The object for ``path`` in ``location``, or None if the fake has no store there."""

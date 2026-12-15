@@ -123,6 +123,7 @@ def test_storage_locations_list_and_detail(client: TestClient, store: Path) -> N
         "last_incremental_index_at": None,
         "quota": None,
         "paths": {"project_subfolder": "", "include": None, "exclude": []},
+        "pruning_pending": False,
         "status": "ok",
         "problems": [],
         "direct_access": True,

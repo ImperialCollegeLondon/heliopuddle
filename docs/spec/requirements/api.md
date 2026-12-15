@@ -325,6 +325,7 @@ Register, upload reserve and overwrite refuse such a path with `422` (`loc:
 body.path`, naming the storage location and the subfolder or glob that
 failed) before anything is written or reserved. The storage-location record
 and detail carry `paths: {project_subfolder, include, exclude}` instead of
-`path_prefix`.
+`path_prefix`, and `pruning_pending` (true until the catalogue has been pruned
+to the current patterns). Unknown keys under `paths` are ignored by clients.
 *Verify:* API tests for each call: 422 and no row, no object, no reservation;
-selected paths are unchanged; the record shows the block.
+selected paths are unchanged; the record shows the block and `pruning_pending`.

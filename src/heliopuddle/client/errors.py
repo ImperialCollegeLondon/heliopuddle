@@ -86,6 +86,26 @@ class BusyError(HelioPuddleError):
         self.retry_after = retry_after
 
 
+class PathNotSelectedError(ValueError):
+    """The storage location does not hold this path (CLI-19).
+
+    Raised by :meth:`HelioPuddleClient.add_file` and :meth:`HelioPuddleClient.sync_file`
+    before any byte is written, when the target storage location's ``paths``
+    (``project_subfolder``, ``include``, ``exclude``) do not select the path.
+
+    Attributes:
+        storage_location: the storage location's name.
+        path: the refused project path.
+        reason: why the path is not selected.
+    """
+
+    def __init__(self, storage_location: str, path: str, reason: str) -> None:
+        super().__init__(f"storage location {storage_location!r} does not hold {path!r}: {reason}")
+        self.storage_location = storage_location
+        self.path = path
+        self.reason = reason
+
+
 class IntegrityError(Exception):
     """Downloaded content does not match the hash in the record.
 

@@ -111,6 +111,9 @@ class UploadsMixin(ClientBase):
         Raises:
             ValueError: both ``version_number`` and ``version_text`` were given
                 (no request is made).
+            PathNotSelectedError: a ``ValueError``; the storage location's
+                ``paths`` (project subfolder, include and exclude globs) do not
+                select ``path`` (nothing is written).
             FileNotFoundError: ``local_path`` is not a file (nothing is written).
             ConflictError: a live file with a different hash exists at ``path``
                 and ``overwrite`` is False, or the live file has a version
@@ -159,7 +162,7 @@ class UploadsMixin(ClientBase):
         if not source.is_file():
             raise FileNotFoundError(f"not a file: {source}")
         project = self._project()
-        location = self._transfer_location(storage_location)
+        location = self._transfer_location(storage_location, path)
         md5_hex, size = digest if digest is not None else file_digest(source)
 
         body = UploadRequest(
@@ -264,6 +267,9 @@ class UploadsMixin(ClientBase):
         Raises:
             ValueError: both ``version_number`` and ``version_text`` were given
                 (no request is made).
+            PathNotSelectedError: a ``ValueError``; the storage location's
+                ``paths`` (project subfolder, include and exclude globs) do not
+                select ``path`` (nothing is written).
             ConflictError: a live file with a different hash exists at ``path``
                 (to replace it, use :meth:`add_file` with ``overwrite=True``),
                 or the live file has a version different from the override.

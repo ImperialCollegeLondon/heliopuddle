@@ -76,10 +76,12 @@
           <dt>URL</dt><dd class="mono wrap sl-url">{{ sl.url or "Restricted" }}</dd>
           <dt>External changes</dt><dd>{% if sl.accept_external_changes %}accepted{% else %}not accepted · recorded as unknown{% endif %}</dd>
           <dt>Create root</dt><dd class="mono">{{ sl.create_root | lower }}</dd>
+          <dt>Files held</dt><dd>{{ m.paths(sl) }}</dd>
           <dt>Quota</dt><dd>{{ sl.quota | human_size if sl.quota else "none" }}</dd>
           <dt>Last full index</dt><dd>{% if sl.last_full_index_at %}{{ sl.last_full_index_at | datetime }} <span class="muted">· {{ sl.last_full_index_at | ago }}</span>{% else %}<span class="muted">never</span>{% endif %}</dd>
           <dt>Last incremental</dt><dd>{% if sl.last_incremental_index_at %}{{ sl.last_incremental_index_at | datetime }} <span class="muted">· {{ sl.last_incremental_index_at | ago }}</span>{% else %}<span class="muted">never</span>{% endif %}</dd>
         </dl>
+        {{ m.pruning(sl) }}
       </section>
 
       <section class="card card-pad" aria-labelledby="rl-heading">

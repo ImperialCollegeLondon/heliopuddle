@@ -149,3 +149,14 @@ class PathSettings(BaseModel):
             ):
                 return True
         return False
+
+
+class PathSettingsRecord(PathSettings):
+    """:class:`PathSettings` as an API record: unknown keys are ignored.
+
+    The client parses the server's storage-location record with this, so a
+    newer server that adds a key under ``paths`` does not break an older
+    client. The configuration keeps the strict :class:`PathSettings`.
+    """
+
+    model_config = ConfigDict(extra="ignore", frozen=True)

@@ -18,6 +18,7 @@ from heliopuddle.client import (
     HelioPuddleError,
     IntegrityError,
     NotFoundError,
+    PathNotSelectedError,
     PermissionDeniedError,
 )
 
@@ -64,7 +65,7 @@ def _report(error: Exception, api_url: str, version: tuple[int | None, str | Non
         _fail(f"not found: {error.detail}")
     if isinstance(error, HelioPuddleError):
         _fail(_describe_validation(error.detail) if error.status_code == 422 else str(error.detail))
-    if isinstance(error, IntegrityError):
+    if isinstance(error, IntegrityError | PathNotSelectedError):
         _fail(str(error))
     if isinstance(error, FileNotFoundError):
         _fail(str(error), 2)
@@ -98,7 +99,13 @@ def _session(
     )
     try:
         yield client
-    except (HelioPuddleError, IntegrityError, FileNotFoundError, httpx.HTTPError) as e:
+    except (
+        HelioPuddleError,
+        IntegrityError,
+        PathNotSelectedError,
+        FileNotFoundError,
+        httpx.HTTPError,
+    ) as e:
         _report(e, api_url, version)
     finally:
         client.close()

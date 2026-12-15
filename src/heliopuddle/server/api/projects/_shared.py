@@ -74,6 +74,7 @@ def storage_location_read(
         "create_root": cfg.create_root if cfg else "auto",
         "quota": cfg.quota if cfg else None,
         "paths": paths.model_dump(mode="json"),
+        "pruning_pending": row.file_patterns_hash != row.patterns_applied_hash,
         "status": "incomplete" if problems else "ok",
         "direct_access": _direct_access(row.url, cfg, paths.project_subfolder),
         "problems": problems,

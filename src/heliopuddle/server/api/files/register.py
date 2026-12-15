@@ -16,7 +16,7 @@ from heliopuddle.server.api.deps import (
 )
 from heliopuddle.server.api.errors import (
     check_upload_size,
-    require_covered,
+    require_selected,
 )
 from heliopuddle.server.api.files._shared import read_file, validate_path
 from heliopuddle.server.api.repair import attempt_write
@@ -76,7 +76,7 @@ def register_file(
     check_upload_size(ctx.settings, body.size)
     location = body.storage_location or cfg.storage_locations[0].name
     validate_path(body.path, new=True)
-    require_covered(ctx, project, location, body.path)
+    require_selected(ctx, project, location, body.path)
 
     def conflict_detail(e: models.ConflictError) -> str:
         detail = str(e)

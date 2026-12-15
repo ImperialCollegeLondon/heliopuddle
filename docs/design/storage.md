@@ -626,10 +626,18 @@ every backend:
   `PathSettings.rejection`). Reads, deletes and metadata edits of existing
   records keep working until they are pruned.
 - **Clients** get `paths: {project_subfolder, include, exclude}` in the
-  storage-location record (`StorageLocationRead.paths`, the same
-  `PathSettings`). `add_file`, `upload` and `sync_file` pre-check
-  `paths.selects` and fail with a `ValueError`-derived error before any byte
-  is written; the test fake does the same. A storage location with a
+  storage-location record (`StorageLocationRead.paths`). The record uses
+  `PathSettingsRecord`, a `PathSettings` that ignores unknown keys, so a
+  server that adds a key under `paths` does not break an older client; the
+  configuration keeps the strict `PathSettings`. The record also has
+  `pruning_pending`: the row's `file_patterns_hash` differs from its
+  `patterns_applied_hash`. `add_file` and `sync_file` (through
+  `ClientBase._transfer_location(name, path)`, which holds the record) check
+  `client._paths.check_selected` and raise `PathNotSelectedError` (a
+  `ValueError`) before any byte is written or reserved, for direct and API
+  transfers alike; without the record (no `hp-client-storage-read-write`) the
+  server's `422` answers. The test fake does the same from its `storage_paths`
+  argument, and answers `register_file` with the `422` the API gives. A storage location with a
   `project_subfolder` always reports `direct_access: false`, because a client
   released before `project_subfolder` would put files at `<root>/<project
   path>`: every client transfers through the API, so the client itself never
