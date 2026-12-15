@@ -44,6 +44,24 @@
 {% endif %}
 {%- endmacro %}
 
+{% macro path_globs(label, globs) -%}
+<span class="path-globs">{{ label }} {% for g in globs %}<code class="mono">{{ g }}</code>{% if not loop.last %} {% endif %}{% endfor %}</span>
+{%- endmacro %}
+
+{% macro paths(sl) -%}
+{%- set p = sl.paths -%}
+<span class="sl-paths">
+  {% if p.project_subfolder %}<span class="path-sub">Project subfolder <code class="mono">{{ p.project_subfolder }}</code></span>{% endif %}
+  {% if p.include is not none %}{{ path_globs("include", p.include) }}{% endif %}
+  {% if p.exclude %}{{ path_globs("exclude", p.exclude) }}{% endif %}
+  {% if not p.project_subfolder and p.include is none and not p.exclude %}<span class="muted">all files</span>{% endif %}
+</span>
+{%- endmacro %}
+
+{% macro pruning(sl) -%}
+{% if sl.pruning_pending %}<p class="small muted pruning-note" role="status">Pruning pending: the catalogue is being updated to the new patterns.</p>{% endif %}
+{%- endmacro %}
+
 {% macro hidden(pairs, skip=()) -%}
 {% for name, value in pairs %}{% if name not in skip %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endif %}{% endfor %}
 {%- endmacro %}

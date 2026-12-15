@@ -15,6 +15,7 @@ from heliopuddle.client.errors import (
     AuthenticationError,
     HelioPuddleError,
     NotFoundError,
+    PathNotSelectedError,
     PermissionDeniedError,
     SyncError,
 )
@@ -50,6 +51,7 @@ __all__ = [
     "LoginResult",
     "Me",
     "NotFoundError",
+    "PathNotSelectedError",
     "PermissionDeniedError",
     "PreviewColumn",
     "PreviewTable",

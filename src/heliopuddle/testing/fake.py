@@ -38,7 +38,7 @@ from __future__ import annotations
 import hashlib
 import itertools
 import threading
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -58,6 +58,7 @@ from heliopuddle.server.schemas import (
     HealthResponse,
     StorageLocationRead,
 )
+from heliopuddle.storage.path_settings import PathSettings, PathSettingsRecord
 from heliopuddle.testing._changes import ChangesMixin
 from heliopuddle.testing._helpers import Call, FindFilter, matches, parse_version, validate_path
 
@@ -73,6 +74,11 @@ class FakeHelioPuddleClient(SyncMixin, ChangesMixin, FindAllMixin):
         storage_locations: names of the project's storage locations; the first
             is the default.
         user: recorded as ``created_by``/``updated_by``.
+        storage_paths: optional ``paths`` block per storage location name
+            (project subfolder, include and exclude globs). ``add_file`` and
+            ``sync_file`` raise :class:`PathNotSelectedError` for a path the
+            target does not select, and ``register_file`` a ``422``
+            :class:`HelioPuddleError`, before anything is written (CLI-19).
         busy_retries: like the client's: how many times a call that is busy
             (a path made busy with :meth:`inject_busy`, or a
             :class:`BusyError` queued with :meth:`inject_error`) is tried
@@ -96,6 +102,7 @@ class FakeHelioPuddleClient(SyncMixin, ChangesMixin, FindAllMixin):
         user: str | None = None,
         busy_retries: int = 0,
         max_busy_wait: float = DEFAULT_MAX_BUSY_WAIT,
+        storage_paths: Mapping[str, PathSettings] | None = None,
     ) -> None:
         if not storage_locations:
             raise ValueError("at least one storage location is needed")
@@ -105,6 +112,10 @@ class FakeHelioPuddleClient(SyncMixin, ChangesMixin, FindAllMixin):
         self.project = project
         self.store = Path(store) if store is not None else None
         self.storage_locations = list(storage_locations)
+        self.storage_paths = dict(storage_paths or {})
+        unknown = set(self.storage_paths) - set(self.storage_locations)
+        if unknown:
+            raise ValueError(f"storage_paths names unknown storage locations: {sorted(unknown)}")
         self.user = user
         self.calls: list[Call] = []
         self.closed = False
@@ -229,7 +240,13 @@ class FakeHelioPuddleClient(SyncMixin, ChangesMixin, FindAllMixin):
         """The fake's storage locations, all active, in the order given."""
         self._enter("list_storage_locations", None)
         return [
-            StorageLocationRead(name=name, url="", accept_external_changes=True, active=True)
+            StorageLocationRead(
+                name=name,
+                url="",
+                accept_external_changes=True,
+                active=True,
+                paths=PathSettingsRecord.model_validate(self._paths_of(name).model_dump()),
+            )
             for name in self.storage_locations
         ]
 

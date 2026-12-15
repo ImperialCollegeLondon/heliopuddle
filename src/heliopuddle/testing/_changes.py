@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from heliopuddle.client import ConflictError, FileRecord, HelioPuddleError
+from heliopuddle.client._paths import check_selected
 from heliopuddle.server.schemas import FileCreate, FileState
 from heliopuddle.testing._helpers import (
     aware,
@@ -80,6 +81,9 @@ class ChangesMixin(FakeState):
         with self._lock:
             validate_path(path)
             location = self._location(storage_location)
+            reason = self._paths_of(location).rejection(path)
+            if reason is not None:  # as the API's 422 (API-25)
+                raise HelioPuddleError(422, f"storage location {location!r}: {reason}")
             existing = self._live(path)
             if existing is None:
                 self._check_series_kind(path, version)
@@ -147,6 +151,7 @@ class ChangesMixin(FakeState):
         with self._lock:
             validate_path(path)
             location = self._location(storage_location)
+            check_selected(location, self._paths_of(location), path)  # before any write (CLI-19)
             md5_hex, size = digest if digest is not None else md5(source)
             existing = self._live(path)
             if existing is None:

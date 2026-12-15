@@ -305,6 +305,86 @@ rules:
 
 It works the same for every kind of storage location, not only rclone.
 
+## Choosing which files a storage location holds
+
+By default a storage location holds every file of the project. The `paths`
+block can limit it with two lists of globs, `include` and `exclude`, next to
+`project_subfolder` (see above):
+
+```yaml
+storage_locations:
+  # Only one file type
+  - name: cdf-archive
+    url: file:///data/cdf
+    paths:
+      include: ["**/*.cdf"]
+
+  # Everything except hidden files and .git
+  - name: share
+    url: file:///data/project
+    paths:
+      exclude: ["**/.*"]
+
+  # Only some subfolders
+  - name: published
+    url: file:///data/published
+    paths:
+      include: [science, calibration]
+```
+
+How the globs work:
+
+- They are heliopuddle globs matched against the project path (for example
+  `science/2026/a.cdf`), anchored at the project root, and case-sensitive.
+  With a `project_subfolder`, they are still matched against the project path,
+  not the path inside the storage location's root.
+- `*` stays within one folder and `?` is one character. `**/` crosses folders:
+  `**/*.cdf` is every `.cdf` file at any depth, including at the top.
+- A glob that names a folder covers everything below it: `include: [science]`
+  is the same as `science/**`.
+- A file is held when it is inside `project_subfolder`, matches some `include`
+  glob (or `include` is omitted) and matches no `exclude` glob. `exclude`
+  overrides `include`.
+- Omitting `include` and `exclude` means all files. `include: []` would hold
+  nothing, so it is refused when the configuration loads; so is an invalid
+  glob.
+
+What this means in practice:
+
+- **The index** ignores files in the storage location that it does not hold:
+  they are not added, hashed or marked removed. Folders that an `exclude`
+  covers (such as `.git`) are not even walked.
+- **The API and the client** refuse a file at a path that the storage location
+  does not hold. `hp file add`, `add_file` and `sync_file` stop before writing
+  anything with an error that names the storage location and the glob that
+  failed (`PathNotSelectedError`, a `ValueError`); the API answers `422` to a
+  registration or upload there. Reading, deleting and editing the metadata of
+  files that are already recorded still works.
+- **Rules** never copy or move a file into a storage location that does not
+  hold it: such files are skipped (not counted, not retried), and a move leaves
+  them in the source.
+- **The storage page** in the web interface lists each storage location's
+  project subfolder and globs, or "all files". The same block is the `paths`
+  field (`project_subfolder`, `include`, `exclude`) of the storage-location
+  record that the API and `HelioPuddleClient.list_storage_locations()` return.
+
+### Changing the patterns
+
+A change takes effect when the server restarts. Then an index run of that
+storage location brings the catalogue in line:
+
+- Records of files that the new patterns no longer hold are removed from the
+  catalogue. A file with a copy in another storage location keeps that copy.
+  Files on disk are never touched: every object stays where it is.
+- Files that the new patterns newly include are adopted, as the index does for
+  any file it finds.
+- Until that run has finished, the storage-location record has
+  `pruning_pending: true`, and the storage page says "pruning pending: the
+  catalogue is being updated to the new patterns".
+- A file whose last copy was removed from the catalogue, and that is included
+  again later, comes back as a new file: its earlier metadata, content date
+  and created-by are not restored.
+
 ## rclone (SharePoint, OneDrive, Box)
 
 [rclone](https://rclone.org/) reaches more than seventy storage services. An

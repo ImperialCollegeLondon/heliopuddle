@@ -192,7 +192,7 @@ def test_upload_or_register_outside_the_prefix_is_422(api: TestClient) -> None:
     for url in ("/projects/demo/uploads", "/projects/demo/files"):
         r = api.post(url, json=body)
         assert r.status_code == 422, r.text
-        assert "upload_mirror/" in r.text
+        assert "upload_mirror" in r.text
 
 
 def test_api_reports_the_prefix(api: TestClient) -> None:

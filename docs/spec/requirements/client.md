@@ -349,7 +349,8 @@ matched by name; a test of `file_digest`.
 **CLI-19 (M7A)** **The client checks the paths before writing.**
 `StorageLocationRead.paths` carries the block. `add_file`, `upload` and
 `sync_file` refuse a path that the target storage location does not select
-with a clear `ValueError`-derived error before any byte is written, the same
-in the test fake. This works at the client floors (DEP-18).
+with a clear `ValueError`-derived error (`PathNotSelectedError`, naming the
+storage location and the reason) before any byte is written, the same in the
+test fake (`storage_paths`). This works at the client floors (DEP-18).
 *Verify:* `tests/client`: a direct-access write to an excluded path leaves
 nothing in the store; the fake behaves the same; floor run passes.
