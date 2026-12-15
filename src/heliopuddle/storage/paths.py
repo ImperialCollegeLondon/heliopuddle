@@ -283,7 +283,15 @@ def listing_scope(project_subfolder: str, prefix: str) -> str | None:
     return None
 
 
-def storage_identity(url: str, project_subfolder: str) -> str:
-    """A storage location's identity for "did it move?" checks: URL plus ``project_subfolder``."""
-    url = url.rstrip("/")
-    return f"{url} [project_subfolder={project_subfolder}]" if project_subfolder else url
+def storage_identity(url: str, project_subfolder: str, patterns_hash: str = "") -> str:
+    """A storage location's identity for "did it change?" checks (STO-23, STO-26).
+
+    The URL, plus any ``project_subfolder`` and file pattern hash, so an index
+    started before either changed stops cleanly. With neither it is the URL alone.
+    """
+    identity = url.rstrip("/")
+    if project_subfolder:
+        identity += f" [project_subfolder={project_subfolder}]"
+    if patterns_hash:
+        identity += f" [patterns={patterns_hash}]"
+    return identity

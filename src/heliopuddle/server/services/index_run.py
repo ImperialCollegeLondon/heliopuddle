@@ -81,6 +81,9 @@ class IndexRun:
         self.ctx, self.loc, self.checkpoint = ctx, loc, checkpoint
         self.mode: IndexMode = mode
         self.store = loc.store
+        # Copies and candidates are judged by the patterns alone: a path outside a
+        # changed project_subfolder is handled by its own reset (STO-23, SVC-12).
+        self.patterns = loc.config.paths.patterns_only
         self.budget = BatchBudget(loc.project.index.batch)
         self.summary = IndexSummary(
             project=loc.project.project,
@@ -211,9 +214,15 @@ class IndexRun:
             if not candidates:
                 self.checkpoint.path = ""
                 return False
+            last = candidates[-1]
             if self.budget.exhausted:
                 return True
             entries: list[IndexEntry] = []
+            # An unselected file is never hashed or changed (SVC-31); it only moves the cursor.
+            candidates = [c for c in candidates if self.patterns.selects(c.path)]
+            if not candidates:
+                self.checkpoint.cursor = last.cursor
+                continue
             for candidate in candidates:
                 try:
                     info = self.store.info(candidate.path)
@@ -266,12 +275,29 @@ class IndexRun:
                 return False
         return True
 
-    def entries(self, cursor: str = "") -> Iterator[tuple[ListEntry, index_db.IndexTarget | None]]:
-        """Join streamed listing pages to DB observations without per-path queries."""
-        listing = (
-            entry
-            for entry in _listing(self.store, self.prefixes)
-            if not cursor or _path_order(entry.path) > _path_order(cursor)
+    def _selected(self, entries: Iterator[ListEntry], *, count: bool) -> Iterator[ListEntry]:
+        """Drop listed files the storage location does not select, counting them (SVC-31)."""
+        for entry in entries:
+            if self.store.selects(entry.path):
+                yield entry
+            elif count:
+                self.summary.excluded += 1
+
+    def entries(
+        self, cursor: str = "", *, count: bool = True
+    ) -> Iterator[tuple[ListEntry, index_db.IndexTarget | None]]:
+        """Join streamed listing pages to DB observations without per-path queries.
+
+        Files that the storage location does not select are dropped (and counted
+        as ``excluded`` unless ``count`` is False, for the late re-walk).
+        """
+        listing = self._selected(
+            (
+                entry
+                for entry in _listing(self.store, self.prefixes)
+                if not cursor or _path_order(entry.path) > _path_order(cursor)
+            ),
+            count=count,
         )
         while chunk := list(islice(listing, 1000)):
             with self.ctx.sessionmaker() as session:
@@ -306,7 +332,9 @@ class IndexRun:
             return False
         # A concurrent writer can insert a path before the cursor, even when
         # there is no DB row for it yet. Re-walk lazily; never sort/materialise.
-        if any(self.unseen(entry, target, late=True) for entry, target in self.entries()):
+        if any(
+            self.unseen(entry, target, late=True) for entry, target in self.entries(count=False)
+        ):
             self.checkpoint.path = ""
             return True
         return False

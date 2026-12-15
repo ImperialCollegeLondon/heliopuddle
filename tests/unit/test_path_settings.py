@@ -188,7 +188,7 @@ def test_paths_block_loads(tmp_path) -> None:  # type: ignore[no-untyped-def]
     )
     loc = cfg.storage_locations[0]
     assert loc.project_subfolder == "m" and loc.paths.include == ("**/*.cdf",)
-    assert loc.identity == "file:///x [project_subfolder=m]"
+    assert loc.identity == f"file:///x [project_subfolder=m] [patterns={loc.paths.patterns_hash}]"
 
 
 @pytest.mark.req("DEP-07")

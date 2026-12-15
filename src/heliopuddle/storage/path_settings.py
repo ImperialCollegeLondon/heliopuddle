@@ -95,6 +95,15 @@ class PathSettings(BaseModel):
         text = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(text.encode()).hexdigest()
 
+    @property
+    def patterns_only(self) -> PathSettings:
+        """The same ``include`` and ``exclude`` over the whole project (no ``project_subfolder``).
+
+        For the checks that judge a copy by its patterns alone: a subfolder change has
+        its own reset (STO-23).
+        """
+        return self.model_copy(update={"project_subfolder": ""})
+
     def _subfolder_allows(self, path: str) -> bool:
         sub = self.project_subfolder
         return not sub or path.startswith(sub + "/")
