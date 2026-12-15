@@ -53,7 +53,12 @@ def sync_config(session: Session, projects: Mapping[str, ProjectConfig]) -> None
             configured.add(loc_cfg.name)
             row = existing.get(loc_cfg.name)
             if row is None:
-                row = StorageLocation(project_id=project.id, name=loc_cfg.name)
+                # A new storage location has no copies to prune: its patterns start applied.
+                row = StorageLocation(
+                    project_id=project.id,
+                    name=loc_cfg.name,
+                    patterns_applied_hash=loc_cfg.paths.patterns_hash,
+                )
                 session.add(row)
             else:
                 _note_moved(session, row, cfg, project.id, loc_cfg)

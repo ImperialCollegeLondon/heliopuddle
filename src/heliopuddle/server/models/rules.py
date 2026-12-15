@@ -329,7 +329,9 @@ def _narrow_to_destination(
             func.substr(File.path, 1, len(folder)) == folder,
         )
     if paths.include is not None:
-        prefixes = [literal_prefix(glob) for glob in paths.include]
+        # A glob naming a folder (``data/``) also selects a file of that name
+        # (``glob_match_tree`` strips the slash), so the slash is not part of the prefix.
+        prefixes = [literal_prefix(glob.rstrip("/")) for glob in paths.include]
         if all(prefixes):
             base = base.where(
                 or_(*(File.path.like(like_escape(p) + "%", escape="\\") for p in prefixes))

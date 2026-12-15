@@ -164,3 +164,18 @@ def test_a_pattern_change_invalidates_the_continuation_hash() -> None:
     assert _hash_rule(PathSettings(project_subfolder="m", include=["**"])) != _hash_rule(
         PathSettings(project_subfolder="m")
     )
+
+
+@pytest.mark.req("SVC-33")
+def test_a_folder_glob_with_a_trailing_slash_also_selects_a_file_of_that_name(
+    ctx: AppContext, engine: SimpleNamespace
+) -> None:
+    # ``data/`` selects the file ``data`` too (glob_match_tree strips the slash),
+    # so the SQL narrowing must not require the slash.
+    paths = _destination(ctx, include=["data/"])
+    _rule(ctx)
+    assert paths.selects("data")
+    wanted = {seed(ctx, "data"), seed(ctx, "data/x.dat")}
+    seed(ctx, "database.dat")
+    engine.module.run_rule.fn("demo", "archive")
+    assert set(engine.calls) == wanted

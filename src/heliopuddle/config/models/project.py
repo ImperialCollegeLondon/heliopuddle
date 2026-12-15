@@ -80,6 +80,16 @@ class StorageLocationConfig(BaseModel):
     #: Whether this is the project's first storage location (set by ProjectConfig).
     _first: bool = PrivateAttr(default=False)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _moved_path_prefix(cls, data: Any) -> Any:
+        """Name the new key for a config written before M7A (DEP-07)."""
+        if isinstance(data, dict) and "path_prefix" in data:
+            raise ValueError(
+                "path_prefix has moved: write it as paths: {project_subfolder: <folder>}"
+            )
+        return data
+
     @field_validator("url")
     @classmethod
     def _url_placeholders(cls, v: str | None) -> str | None:

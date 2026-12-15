@@ -401,3 +401,42 @@ def test_the_late_rewalk_ignores_unselected_files_and_never_retriggers(
 
     assert not summary.remaining and runner.successors == []
     assert summary.excluded == 5 and summary.added == 5
+
+
+def _hashes_of(ctx: AppContext, name: str) -> tuple[str, str]:
+    from heliopuddle.server.database.orm import StorageLocation as StorageRow
+
+    with ctx.sessionmaker() as session:
+        row = session.scalars(select(StorageRow).where(StorageRow.name == name)).one()
+        return row.file_patterns_hash, row.patterns_applied_hash
+
+
+def test_a_new_storage_location_starts_with_its_patterns_applied(ctx: AppContext) -> None:
+    from heliopuddle.config.models import StorageLocationConfig
+
+    new = StorageLocationConfig.model_validate(
+        {"name": "fresh", "url": "memory://fresh-root", "paths": {"include": ["**/*.cdf"]}}
+    )
+    ctx.projects["demo"].storage_locations.append(new)
+    ctx.sync_config()
+    configured, applied = _hashes_of(ctx, "fresh")
+    assert configured == applied == new.paths.patterns_hash != ""  # nothing to prune
+
+
+def test_patterns_changed_and_changed_back_before_the_prune_converge(
+    ctx: AppContext, stores: dict[str, Path]
+) -> None:
+    root = stores["primary"]
+    _adopt_all(ctx, root)
+    set_paths(ctx, exclude=["**/*.tmp"])
+    index_full.fn("demo", "primary")  # A applied: the .tmp records are gone
+    assert copy_paths(ctx) == {"a.cdf", "sub/c.cdf"}
+    a_hash = _hashes_of(ctx, "primary")[0]
+
+    set_paths(ctx, exclude=["**/*.cdf"])  # B, never applied
+    set_paths(ctx, exclude=["**/*.tmp"])  # back to A before any index ran
+    assert _hashes_of(ctx, "primary") == (a_hash, a_hash)  # nothing left to prune
+    assert _progress(ctx) is None  # but its progress was dropped: adoption runs a full index
+    index_full.fn("demo", "primary")
+    assert copy_paths(ctx) == {"a.cdf", "sub/c.cdf"}
+    assert {p: data for p, (data, _) in _snapshot(root).items()} == FILES  # store untouched

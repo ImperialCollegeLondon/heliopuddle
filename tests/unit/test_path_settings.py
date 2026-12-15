@@ -199,7 +199,7 @@ def test_paths_block_loads(tmp_path) -> None:  # type: ignore[no-untyped-def]
         ("    paths:\n      exclude: ['a//b']\n", "exclude"),
         ("    paths:\n      include: []\n", "include"),
         ("    paths:\n      project_subfolder: '../x'\n", "project_subfolder"),
-        ("    path_prefix: upload_mirror\n", "path_prefix"),
+        ("    path_prefix: upload_mirror\n", "paths: {project_subfolder: <folder>}"),
     ],
 )
 def test_bad_paths_stop_loading_naming_the_field(tmp_path, body: str, field: str) -> None:  # type: ignore[no-untyped-def]

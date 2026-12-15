@@ -218,7 +218,7 @@ class FileStorageLocation(Base):
     published_token: Mapped[str | None] = mapped_column(String(36), nullable=True)
     # A move's source delete: the verified destination copy that must still hold the
     # content before an interrupted delete is retried (migration 0005).
-    move_destination_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    move_destination_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
 
     file: Mapped[File] = relationship(back_populates="copies")
     storage_location: Mapped[StorageLocation] = relationship()

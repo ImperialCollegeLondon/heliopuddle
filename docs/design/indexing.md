@@ -205,7 +205,8 @@ or `missing` (it is not listed because it is excluded, not because it is gone).
 
 `patterns_applied_hash` is set to the configured hash, under a row lock and only
 while `file_patterns_hash` still equals it, when the phase completes with nothing
-skipped. A warning log (per run, at the end of its
+skipped. A new storage location starts with its patterns applied (it has no
+copies to prune), so it never shows a pending prune. A warning log (per run, at the end of its
 prune work) gives the counts: copies pruned and files removed from the
 catalogue entirely. The store is never touched,
 so a file removed entirely stays on disk; if the patterns are widened later
