@@ -24,11 +24,11 @@ def sync_config(session: Session, projects: Mapping[str, ProjectConfig]) -> None
     ``accept_external_changes`` follow the config. Projects missing from config
     are left as they are.
 
-    A changed ``url`` or ``path_prefix`` (or both) logs a warning and resets
+    A changed ``url`` or ``project_subfolder`` (or both) logs a warning and resets
     the storage location's copies for a re-check
     (:func:`heliopuddle.server.models.index.reset_observations`, SVC-12); a
     changed ``url`` also clears its ``resolved_root``, and a changed
-    ``path_prefix`` also drops the watermark of every rule into it, so its
+    ``project_subfolder`` also drops the watermark of every rule into it, so its
     next run is full (STO-23).
 
     Args:
@@ -52,7 +52,7 @@ def sync_config(session: Session, projects: Mapping[str, ProjectConfig]) -> None
             else:
                 _note_moved(session, row, cfg, project.id, loc_cfg)
             row.url = loc_cfg.display_url
-            row.path_prefix = loc_cfg.path_prefix
+            row.project_subfolder = loc_cfg.project_subfolder
             row.accept_external_changes = loc_cfg.accept_external_changes
             row.active = True
         for loc_name, row in existing.items():
@@ -66,7 +66,7 @@ def _restart_rules_into(
 ) -> None:
     """Forget the incremental watermark of every rule copying or moving into ``destination``.
 
-    Its ``path_prefix`` changed (STO-23), so files that were never candidates
+    Its ``project_subfolder`` changed (STO-23), so files that were never candidates
     may now be: the next run is a full one rather than one that only looks
     at files changed since the old watermark.
     """
@@ -86,20 +86,22 @@ def _note_moved(
     project_id: int,
     loc_cfg: StorageLocationConfig,
 ) -> None:
-    """Reset a storage location whose URL or ``path_prefix`` changed in config.
+    """Reset a storage location whose URL or ``project_subfolder`` changed in config.
 
     A new URL is "the disk moved, with its data" (SVC-12); a new prefix moves
     every copy's place in the store and also restarts the rules into it
     (STO-23). Both are checked, so changing both at once does both.
     """
     url_changed = row.url.rstrip("/") != loc_cfg.display_url.rstrip("/")
-    prefix_changed = row.path_prefix != loc_cfg.path_prefix
+    prefix_changed = row.project_subfolder != loc_cfg.project_subfolder
     if not (url_changed or prefix_changed):
         return
     what = " and ".join(
-        part for part, changed in (("URL", url_changed), ("path_prefix", prefix_changed)) if changed
+        part
+        for part, changed in (("URL", url_changed), ("project_subfolder", prefix_changed))
+        if changed
     )
-    old = storage_identity(row.url, row.path_prefix)
+    old = storage_identity(row.url, row.project_subfolder)
     storage_location_moved(session, row, cfg.project, old, loc_cfg.identity, what=what)
     if url_changed:
         # The root recorded for the old URL is forgotten, so the first open
@@ -120,7 +122,7 @@ def storage_location_moved(
 ) -> None:
     """Reset a storage location whose root moved from ``old`` to ``new`` (SVC-12, STO-19).
 
-    Used for a changed configured ``url`` or ``path_prefix`` (STO-23: every
+    Used for a changed configured ``url`` or ``project_subfolder`` (STO-23: every
     copy's place in the store moves) and for a block-configured storage
     location whose resolved root changed. Copies become pending re-check
     (hash and size kept, observations cleared, generation bumped) and index
@@ -130,9 +132,9 @@ def storage_location_moved(
         session: a session in a write transaction; the caller commits.
         row: the storage location row.
         project: project name, for the log.
-        old: the previous root (with any ``path_prefix``), for the log.
-        new: the new root (with any ``path_prefix``), for the log.
-        what: what changed, for the log (``URL``, ``path_prefix``, both, or ``root``).
+        old: the previous root (with any ``project_subfolder``), for the log.
+        new: the new root (with any ``project_subfolder``), for the log.
+        what: what changed, for the log (``URL``, ``project_subfolder``, both, or ``root``).
     """
     from heliopuddle.server.models.index import reset_observations
 

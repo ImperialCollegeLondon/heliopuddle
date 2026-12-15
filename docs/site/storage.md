@@ -255,7 +255,7 @@ with the `hp-client-storage-read-write` role.
 ## A storage location that holds one folder
 
 A storage location can hold just one folder of the project instead of all of
-it. Set `path_prefix` to that folder: the storage location's root then holds
+it. Set `paths.project_subfolder` to that folder: the storage location's root then holds
 what the project calls that folder.
 
 Say `share` holds the whole project, including a folder `upload_mirror/`, and
@@ -268,7 +268,8 @@ storage_locations:
     url: file:///data/project
   - name: sharepoint
     url: rclone://sharepoint/Shared Documents/upload_mirror
-    path_prefix: upload_mirror
+    paths:
+      project_subfolder: upload_mirror
     storage_options: { config_block: sharepoint-rclone }
 
 rules:
@@ -289,7 +290,7 @@ rules:
   added under `upload_mirror/` too.
 - Files outside `upload_mirror/` never go to `sharepoint`: rules skip them
   (even a rule matching `**`), and uploading one there is refused.
-- `path_prefix` is a plain folder such as `upload_mirror` or `data/mirror`
+- `project_subfolder` is a plain folder such as `upload_mirror` or `data/mirror`
   (no `..`, wildcards or leading `/`). Changing it later counts as moving the
   storage location: its copies are checked again, and rules into it start
   again from a full run.
@@ -298,7 +299,7 @@ rules:
 - Give each storage location its own root. Two storage locations of one
   project whose roots are the same folder, or one inside the other, on the
   same store are refused when the config loads (with or without
-  `path_prefix`): `share` at `file:///data/project` and a mirror at
+  `project_subfolder`): `share` at `file:///data/project` and a mirror at
   `file:///data/project/upload_mirror` would hold the same files twice under
   two names, and moving a file from one to the other would delete it.
 

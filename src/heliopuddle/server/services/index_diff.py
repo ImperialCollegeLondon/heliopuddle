@@ -82,7 +82,7 @@ def resolve_location(ctx: AppContext, project: str, storage_location: str) -> Lo
         row = models.get_storage_location(session, project, storage_location)
         if row is None or not row.active:
             raise models.NotFoundError(f"storage location {project}/{storage_location} not found")
-        if storage_identity(row.url, row.path_prefix) != location_cfg.identity:
+        if storage_identity(row.url, row.project_subfolder) != location_cfg.identity:
             raise RuntimeError(f"storage location {project}/{storage_location} config changed")
     # The root this run works on: progress is recorded only while it is unchanged.
     return Location(project_cfg, location_cfg, row.project_id, row.id, row.resolved_root)

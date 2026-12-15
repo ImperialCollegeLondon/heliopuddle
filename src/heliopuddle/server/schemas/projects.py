@@ -11,6 +11,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from heliopuddle.storage.path_settings import PathSettings
+
 
 class ProjectRead(BaseModel):
     """A project and the names of its storage locations."""
@@ -39,11 +41,11 @@ class StorageLocationRead(BaseModel):
         description="incomplete: a Prefect block it needs is missing or cannot be loaded "
         "(STO-18); calls that need it return 409 storage_location_incomplete",
     )
-    path_prefix: str = Field(
-        default="",
-        description="The project folder this storage location's root holds (STO-23); "
-        "empty for the whole project. Such a storage location reports direct_access: false: "
-        "the server maps project paths below it",
+    paths: PathSettings = Field(
+        default_factory=PathSettings,
+        description="Which project paths this storage location holds: project_subfolder "
+        "(STO-23; such a storage location reports direct_access: false, the server maps "
+        "project paths below it), include and exclude globs (STO-26)",
     )
     direct_access: bool = Field(
         default=True,

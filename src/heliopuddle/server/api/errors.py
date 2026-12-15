@@ -33,7 +33,7 @@ from heliopuddle.server.services.runs import RunSubmitError
 from heliopuddle.settings import Settings
 from heliopuddle.storage import StorageBusyError, wait_limit, wait_per_call
 from heliopuddle.storage.credentials import StorageLocationIncomplete
-from heliopuddle.storage.paths import PathOutsideStorageLocation, strip_path_prefix
+from heliopuddle.storage.paths import PathOutsideStorageLocation, strip_project_subfolder
 from heliopuddle.versioning import InvalidVersionError
 
 INCOMPLETE = (
@@ -220,7 +220,7 @@ def install_rclone_busy(app: FastAPI, wait: Callable[[], float]) -> None:
 
 
 def require_covered(ctx: AppContext, project: str, storage_location: str, path: str) -> None:
-    """``422`` when ``path`` is outside the storage location's ``path_prefix`` (STO-23).
+    """``422`` when ``path`` is outside the storage location's ``project_subfolder`` (STO-23).
 
     Checked before any write: such a storage location holds only one project
     folder, so a copy elsewhere cannot exist. An unknown storage location is
@@ -230,7 +230,7 @@ def require_covered(ctx: AppContext, project: str, storage_location: str, path: 
     if cfg is None:
         return
     try:
-        strip_path_prefix(cfg.path_prefix, path)
+        strip_project_subfolder(cfg.project_subfolder, path)
     except PathOutsideStorageLocation as e:
         raise HTTPException(
             status_code=422,

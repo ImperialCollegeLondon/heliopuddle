@@ -60,7 +60,7 @@ class _Rule:
     source_id: int
     spec: RuleSpec
     name: str | None = None
-    # The destination's path_prefix (STO-23): files outside it are never selected.
+    # The destination's project_subfolder (STO-23): files outside it are never selected.
     within: str = ""
 
 
@@ -73,7 +73,9 @@ def _resolve(ctx: AppContext, project: str, spec: RuleSpec, name: str | None = N
         source = models.get_storage_location(session, project, spec.source)
         if source is None or not source.active:
             raise models.NotFoundError(f"storage location {project}/{spec.source} is inactive")
-        within = cfg.storage_location(spec.destination).path_prefix if spec.destination else ""
+        within = (
+            cfg.storage_location(spec.destination).project_subfolder if spec.destination else ""
+        )
         return _Rule(project, source.project_id, source.id, spec, name, within)
 
 

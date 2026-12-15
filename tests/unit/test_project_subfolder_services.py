@@ -1,4 +1,4 @@
-"""Services over a storage location that holds one project folder (``path_prefix``, STO-23).
+"""Services over a storage location that holds one project folder (``project_subfolder``, STO-23).
 
 ``primary`` holds the whole project; ``mirror`` has its root at the
 equivalent of ``upload_mirror``, and a rule copies ``upload_mirror/**`` there.
@@ -48,7 +48,8 @@ storage_locations:
       auto_mkdir: true
   - name: mirror
     url: file://{mirror}
-    path_prefix: upload_mirror
+    paths:
+      project_subfolder: upload_mirror
 rules:
   - name: to-mirror
     action: copy
@@ -165,7 +166,7 @@ def test_changing_the_prefix_moves_the_copies(ctx: AppContext, config_dir: Path)
     yaml = (
         (config_dir / "demo.yaml")
         .read_text()
-        .replace("path_prefix: upload_mirror", "path_prefix: other_mirror")
+        .replace("project_subfolder: upload_mirror", "project_subfolder: other_mirror")
     )
     (config_dir / "demo.yaml").write_text(yaml)
     moved = AppContext.from_settings(ctx.settings)
@@ -174,7 +175,7 @@ def test_changing_the_prefix_moves_the_copies(ctx: AppContext, config_dir: Path)
         assert _copies(moved, "mirror") == {"upload_mirror/x.csv": FileState.PENDING}
         with moved.sessionmaker() as session:
             row = models.get_storage_location(session, "demo", "mirror")
-            assert row is not None and row.path_prefix == "other_mirror"
+            assert row is not None and row.project_subfolder == "other_mirror"
     finally:
         moved.dispose()
 
@@ -195,8 +196,8 @@ def test_upload_or_register_outside_the_prefix_is_422(api: TestClient) -> None:
 
 def test_api_reports_the_prefix(api: TestClient) -> None:
     rows = {r["name"]: r for r in api.get("/projects/demo/storage-locations").json()}
-    assert rows["mirror"]["path_prefix"] == "upload_mirror"
-    assert rows["primary"]["path_prefix"] == ""
+    assert rows["mirror"]["paths"]["project_subfolder"] == "upload_mirror"
+    assert rows["primary"]["paths"]["project_subfolder"] == ""
 
 
 def test_an_inactive_location_reports_its_stored_prefix(
@@ -215,7 +216,7 @@ def test_an_inactive_location_reports_its_stored_prefix(
         moved.dispose()
     for row in (rows["mirror"], detail):
         assert row["active"] is False
-        assert row["path_prefix"] == "upload_mirror"
+        assert row["paths"]["project_subfolder"] == "upload_mirror"
         assert row["direct_access"] is False
 
 
@@ -249,8 +250,8 @@ class TestRcloneMirror:
         (path / "demo.yaml").write_text(
             YAML.replace("url: file://{mirror}", "url: rclone://remote/root")
             .replace(
-                "    path_prefix: upload_mirror\n",
-                f"    path_prefix: upload_mirror\n    storage_options:\n"
+                "    paths:\n      project_subfolder: upload_mirror\n",
+                f"    paths:\n      project_subfolder: upload_mirror\n    storage_options:\n"
                 f"      config_file: {config}\n",
             )
             .format(store=store)
@@ -272,14 +273,14 @@ class TestRcloneMirror:
 
 def test_prefixed_locations_are_reached_through_the_server(api: TestClient) -> None:
     rows = {r["name"]: r for r in api.get("/projects/demo/storage-locations").json()}
-    assert rows["mirror"]["direct_access"] is False  # older clients ignore path_prefix
+    assert rows["mirror"]["direct_access"] is False  # older clients ignore project_subfolder
     assert rows["primary"]["direct_access"] is True
 
 
 def _reconfigure(ctx: AppContext, config_dir: Path, new_prefix: str) -> AppContext:
     yaml = (config_dir / "demo.yaml").read_text()
     (config_dir / "demo.yaml").write_text(
-        yaml.replace("path_prefix: upload_mirror", f"path_prefix: {new_prefix}")
+        yaml.replace("project_subfolder: upload_mirror", f"project_subfolder: {new_prefix}")
     )
     moved = AppContext.from_settings(ctx.settings)
     moved.sync_config()
@@ -346,7 +347,7 @@ def test_a_url_and_prefix_change_together_also_restarts_rules(
         with moved.sessionmaker() as session:
             row = models.get_storage_location(session, "demo", "mirror")
             assert row is not None and row.url == f"file://{moved_root}"
-            assert row.path_prefix == "upload"
+            assert row.project_subfolder == "upload"
             state = session.get(RuleState, (project.id, "to-mirror"))
             assert state is not None and state.watermark_at is None and state.watermark_id is None
     finally:
@@ -379,7 +380,7 @@ def test_a_running_index_stops_when_the_prefix_changed(ctx: AppContext) -> None:
         row = models.get_storage_location(session, "demo", "mirror")
         assert row is not None
         _check_progress_storage(session, row.id, cfg.identity, row.resolved_root)  # unchanged: fine
-        row.path_prefix = "other"
+        row.project_subfolder = "other"
         session.flush()
         with pytest.raises(RuntimeError, match="changed while indexing"):
             _check_progress_storage(session, row.id, cfg.identity, row.resolved_root)
@@ -396,7 +397,7 @@ def test_a_rule_without_a_prefix_keeps_its_spec_hash() -> None:
         {"action": "copy", "source": "primary", "destination": "mirror", "match": {"paths": ["**"]}}
     )
     plain = _Rule("demo", 1, 1, spec, "r")
-    # The hash saved before path_prefix existed: an upgrade keeps continuations.
+    # The hash saved before project_subfolder existed: an upgrade keeps continuations.
     assert rule_spec_hash(plain) == sha256(spec.model_dump_json().encode()).hexdigest()
     prefixed = _Rule("demo", 1, 1, spec, "r", within="upload_mirror")
     assert rule_spec_hash(prefixed) != rule_spec_hash(plain)

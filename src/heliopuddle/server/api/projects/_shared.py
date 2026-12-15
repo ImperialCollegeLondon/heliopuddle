@@ -10,6 +10,7 @@ from heliopuddle.server.api.problems import public_problem
 from heliopuddle.server.schemas import ProjectRead
 from heliopuddle.storage.backends import server_only
 from heliopuddle.storage.credentials import StorageLocationIncomplete, location_problems, resolve
+from heliopuddle.storage.path_settings import PathSettings
 
 if TYPE_CHECKING:
     from heliopuddle.server.database.orm import IndexProgress, StorageLocation
@@ -23,16 +24,18 @@ def index_times(progress: IndexProgress | None) -> dict[str, datetime | None]:
     }
 
 
-def _direct_access(url: str, cfg: StorageLocationConfig | None, path_prefix: str = "") -> bool:
+def _direct_access(
+    url: str, cfg: StorageLocationConfig | None, project_subfolder: str = ""
+) -> bool:
     """Whether clients may open the storage location themselves (not server-only, STO-05).
 
     Decided by the resolved URL, so a block resolving to a server-only backend
     is covered; while it cannot be resolved the answer is False. Never for a
-    storage location with a ``path_prefix`` (STO-23). Only the flag is
+    storage location with a ``project_subfolder`` (STO-23). Only the flag is
     returned, never the resolved credentials.
     """
-    if path_prefix:
-        # A client released before path_prefix (STO-23) would put files at
+    if project_subfolder:
+        # A client released before project_subfolder (STO-23) would put files at
         # <root>/<project path>; only the server maps them.
         return False
     if cfg is None or not cfg.uses_blocks:
@@ -60,7 +63,7 @@ def storage_location_read(
     """
     problems = location_problems(cfg) if cfg else []
     # An inactive storage location has no config: report what the DB recorded.
-    path_prefix = cfg.path_prefix if cfg else row.path_prefix
+    paths = cfg.paths if cfg else PathSettings(project_subfolder=row.project_subfolder)
     if not full_paths:
         problems = [public_problem(p) for p in problems]
     return {
@@ -70,9 +73,9 @@ def storage_location_read(
         "active": row.active,
         "create_root": cfg.create_root if cfg else "auto",
         "quota": cfg.quota if cfg else None,
-        "path_prefix": path_prefix,
+        "paths": paths.model_dump(mode="json"),
         "status": "incomplete" if problems else "ok",
-        "direct_access": _direct_access(row.url, cfg, path_prefix),
+        "direct_access": _direct_access(row.url, cfg, paths.project_subfolder),
         "problems": problems,
         **index_times(progress),
     }

@@ -28,7 +28,8 @@ from heliopuddle.config.placeholders import (
 from heliopuddle.durations import Duration
 from heliopuddle.storage.backends import FIRST_LOCATION_SERVER_ONLY, server_only
 from heliopuddle.storage.identity import ObjectKey, contains, root_key
-from heliopuddle.storage.paths import normalise_path_prefix, storage_identity
+from heliopuddle.storage.path_settings import PathSettings
+from heliopuddle.storage.paths import storage_identity
 
 
 class StorageLocationConfig(BaseModel):
@@ -67,11 +68,10 @@ class StorageLocationConfig(BaseModel):
         "on object stores, whose bucket or container must already exist",
     )
     quota: Size | None = Field(default=None, gt=0, description="Optional indexed-size quota")
-    path_prefix: str = Field(
-        default="",
-        description="The project folder this storage location's root holds, e.g. "
-        "upload_mirror: the project path upload_mirror/x.csv is stored at <root>/x.csv and "
-        "paths outside it cannot have a copy here (STO-23). Empty: the whole project",
+    paths: PathSettings = Field(
+        default_factory=PathSettings,
+        description="Which project paths this storage location holds: project_subfolder, "
+        "include and exclude (STO-23, STO-26)",
     )
 
     #: Where the storage location was configured, e.g. ``proj.yaml: storage_locations.0``;
@@ -79,11 +79,6 @@ class StorageLocationConfig(BaseModel):
     _origin: str | None = PrivateAttr(default=None)
     #: Whether this is the project's first storage location (set by ProjectConfig).
     _first: bool = PrivateAttr(default=False)
-
-    @field_validator("path_prefix")
-    @classmethod
-    def _path_prefix(cls, v: str) -> str:
-        return normalise_path_prefix(v)
 
     @field_validator("url")
     @classmethod
@@ -118,13 +113,18 @@ class StorageLocationConfig(BaseModel):
         return display_text(self.url) if self.url is not None else f"prefect-block:{self.block}"
 
     @property
+    def project_subfolder(self) -> str:
+        """The project folder this storage location's root holds (``paths.project_subfolder``)."""
+        return self.paths.project_subfolder
+
+    @property
     def identity(self) -> str:
-        """What must not change under a running index: the URL plus any ``path_prefix``.
+        """What must not change under a running index: the URL plus any ``project_subfolder``.
 
         Compared with :func:`heliopuddle.server.models.storage_identity` of the
         DB row, so a prefix change (STO-23) stops an index started before it.
         """
-        return storage_identity(self.display_url, self.path_prefix)
+        return storage_identity(self.display_url, self.project_subfolder)
 
     @property
     def uses_blocks(self) -> bool:
@@ -225,7 +225,7 @@ def _refuse_overlapping_roots(locations: list[StorageLocationConfig]) -> None:
     """Refuse two storage locations whose roots are equal or nested in one store (STO-23).
 
     Their files would be one physical object under two names (e.g. a root at
-    ``/data`` and one at ``/data/upload_mirror`` with ``path_prefix:
+    ``/data`` and one at ``/data/upload_mirror`` with ``project_subfolder:
     upload_mirror``), so a move between them would delete the file. Only
     literal URLs are checked; a root resolved from a Prefect block or
     placeholder is known only when used, where the transfer refuses the same

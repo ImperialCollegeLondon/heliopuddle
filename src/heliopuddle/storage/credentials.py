@@ -448,7 +448,7 @@ def open_location(cfg: StorageLocationConfig, cls: type[_S] = StorageLocation) -
     problems = _check(url, options)
     if problems:
         raise StorageLocationIncomplete(problems)
-    return cls(url, options, cfg.create_root, cfg.path_prefix)
+    return cls(url, options, cfg.create_root, cfg.project_subfolder)
 
 
 def root_identity(url: str) -> str:

@@ -55,7 +55,7 @@ def record_index_progress(
         at: the watermark.
         expected_identity: when given, the storage location's identity when
             the run started (``StorageLocationConfig.identity``: URL plus any
-            ``path_prefix``); with ``expected_root`` (its ``resolved_root``
+            ``project_subfolder``); with ``expected_root`` (its ``resolved_root``
             when the run started), progress is refused if either changed
             since (a changed URL or prefix, or a moved root).
 
@@ -104,7 +104,7 @@ def _check_progress_storage(
     if (
         storage is None
         or not storage.active
-        or storage_identity(storage.url, storage.path_prefix) != expected_identity
+        or storage_identity(storage.url, storage.project_subfolder) != expected_identity
         or storage.resolved_root != expected_root
     ):
         raise RuntimeError("storage location changed while indexing; progress was not advanced")

@@ -1,6 +1,6 @@
 """Storage locations whose roots are the same place in one store (STO-23).
 
-``file:///data`` and ``file:///data/upload_mirror`` with ``path_prefix:
+``file:///data`` and ``file:///data/upload_mirror`` with ``paths.project_subfolder:
 upload_mirror`` both map ``upload_mirror/x.csv`` to one physical object. A
 transfer between them must be refused even when the two fsspec instances
 differ (other options), and such a config is refused when it loads.
@@ -30,7 +30,7 @@ def _plan(path: str) -> transfers.TransferSnapshot:
 
 def test_nested_roots_are_one_object_even_with_other_options(tmp_path: Path) -> None:
     primary = StorageLocation(f"file://{tmp_path}", {"auto_mkdir": True})
-    mirror = StorageLocation(f"file://{tmp_path}/upload_mirror", path_prefix="upload_mirror")
+    mirror = StorageLocation(f"file://{tmp_path}/upload_mirror", project_subfolder="upload_mirror")
     assert primary.fs != mirror.fs  # fsspec instance equality alone misses it
     with pytest.raises(ValueError, match="same storage object"):
         _refuse_same_object(_plan("upload_mirror/x.csv"), primary, mirror)
@@ -89,11 +89,11 @@ def _project(*locations: dict[str, Any]) -> ProjectConfig:
 @pytest.mark.parametrize(
     "second",
     [
-        {"url": "file:///data/upload_mirror", "path_prefix": "upload_mirror"},
+        {"url": "file:///data/upload_mirror", "paths": {"project_subfolder": "upload_mirror"}},
         {"url": "file:///data/upload_mirror"},
-        {"url": "file:///data", "path_prefix": "other"},
+        {"url": "file:///data", "paths": {"project_subfolder": "other"}},
         {"url": "/data/./sub/", "storage_options": {"auto_mkdir": True}},
-        {"url": "file:///", "path_prefix": "data"},
+        {"url": "file:///", "paths": {"project_subfolder": "data"}},
     ],
 )
 def test_overlapping_roots_are_refused_at_load(second: dict[str, Any]) -> None:
@@ -104,10 +104,10 @@ def test_overlapping_roots_are_refused_at_load(second: dict[str, Any]) -> None:
 @pytest.mark.parametrize(
     "second",
     [
-        {"url": "file:///data2", "path_prefix": "upload_mirror"},
+        {"url": "file:///data2", "paths": {"project_subfolder": "upload_mirror"}},
         {"url": "file:///other/data"},
         {"url": "memory:///data"},
-        {"url": "sftp://host/data", "path_prefix": "upload_mirror"},
+        {"url": "sftp://host/data", "paths": {"project_subfolder": "upload_mirror"}},
         {"block": "remote-fs"},  # resolved later: left to the transfer check
         {"url": "{{ prefect.blocks.secret.root }}/data"},
     ],

@@ -219,7 +219,7 @@ def select_candidates(
     cursor or make a file eligible twice.
 
     ``file_ids`` restricts the same matcher for best-effort change triggers.
-    ``within`` (the destination's ``path_prefix``, STO-23) keeps only files
+    ``within`` (the destination's ``project_subfolder``, STO-23) keeps only files
     below that project folder: the destination cannot hold any other, so
     they are never candidates. No state is written by selection.
     """

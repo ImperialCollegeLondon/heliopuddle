@@ -1,6 +1,6 @@
-"""A storage location that holds only a project folder (``path_prefix``, STO-23).
+"""A storage location that holds only a project folder (``project_subfolder``, STO-23).
 
-``storageB`` with ``path_prefix: upload_mirror`` stores the project path
+``storageB`` with ``project_subfolder: upload_mirror`` stores the project path
 ``upload_mirror/x.csv`` at ``<root>/x.csv``; every other project path is
 outside it. Paths given to and returned by :class:`StorageLocation` are
 always project paths.
@@ -17,7 +17,7 @@ import pytest
 from heliopuddle.storage import StorageLocation
 from heliopuddle.storage.location import (
     PathOutsideStorageLocation,
-    normalise_path_prefix,
+    normalise_project_subfolder,
     staging_path,
 )
 
@@ -31,7 +31,7 @@ def prefixed(request: pytest.FixtureRequest, tmp_path: Path) -> StorageLocation:
         if request.param == "file"
         else f"memory:///hp-prefix-{uuid.uuid4().hex}"
     )
-    loc = StorageLocation(url, create_root=True, path_prefix="upload_mirror")
+    loc = StorageLocation(url, create_root=True, project_subfolder="upload_mirror")
     loc.ensure_root()
     return loc
 
@@ -46,15 +46,15 @@ def prefixed(request: pytest.FixtureRequest, tmp_path: Path) -> StorageLocation:
     ],
 )
 def test_prefix_is_normalised(raw: str, normalised: str) -> None:
-    assert normalise_path_prefix(raw) == normalised
+    assert normalise_project_subfolder(raw) == normalised
 
 
 @pytest.mark.parametrize("bad", ["/abs", "a//b", "a/../b", "./a", "..", "a/*", "a\\b", "x?"])
 def test_bad_prefixes_are_rejected(bad: str) -> None:
     with pytest.raises(ValueError):
-        normalise_path_prefix(bad)
+        normalise_project_subfolder(bad)
     with pytest.raises(ValueError):
-        StorageLocation("memory:///x", path_prefix=bad)
+        StorageLocation("memory:///x", project_subfolder=bad)
 
 
 def test_project_paths_map_below_the_root(prefixed: StorageLocation) -> None:
@@ -97,7 +97,9 @@ def test_listing_returns_project_paths(prefixed: StorageLocation) -> None:
 
 
 def test_a_parent_of_a_nested_prefix_lists_everything(tmp_path: Path) -> None:
-    loc = StorageLocation(f"file://{tmp_path / 'm'}", create_root=True, path_prefix="data/mirror")
+    loc = StorageLocation(
+        f"file://{tmp_path / 'm'}", create_root=True, project_subfolder="data/mirror"
+    )
     loc.ensure_root()
     loc.write("data/mirror/x.csv", io.BytesIO(b"1"))
     assert [e.path for e in loc.list_files("data")] == ["data/mirror/x.csv"]
@@ -155,7 +157,7 @@ def test_repair_finds_staged_files_next_to_a_file_in_the_prefix_folder(
 def test_temp_files_of_a_path_in_a_parent_of_a_nested_prefix_are_none(tmp_path: Path) -> None:
     from heliopuddle.server.services.upload.objects import temp_files
 
-    loc = StorageLocation(f"file://{tmp_path}", path_prefix="data/mirror")
+    loc = StorageLocation(f"file://{tmp_path}", project_subfolder="data/mirror")
     loc.write_staged("data/mirror/x.csv", str(uuid.uuid4()), io.BytesIO(b"new"))
     assert temp_files(loc, "data/x.csv") == ([], [])
     assert len(temp_files(loc, "data/mirror/x.csv")[0]) == 1
@@ -163,7 +165,7 @@ def test_temp_files_of_a_path_in_a_parent_of_a_nested_prefix_are_none(tmp_path: 
 
 def test_names_starting_with_two_dots_are_ordinary(tmp_path: Path) -> None:
     # Only a whole ".." segment escapes; "..data" or "..x" is a legal name.
-    loc = StorageLocation(f"file://{tmp_path}", path_prefix="..data")
+    loc = StorageLocation(f"file://{tmp_path}", project_subfolder="..data")
     assert loc.full_path("..data/..x/y.csv") == f"{tmp_path}/..x/y.csv"
     assert loc.covers("..data/x.csv")
     loc.write("..data/..x/y.csv", io.BytesIO(b"y"))
@@ -181,7 +183,7 @@ def test_names_starting_with_two_dots_are_ordinary(tmp_path: Path) -> None:
 def test_a_listed_name_outside_the_root_is_skipped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    loc = StorageLocation(f"file://{tmp_path}", path_prefix="upload_mirror")
+    loc = StorageLocation(f"file://{tmp_path}", project_subfolder="upload_mirror")
     loc.write("upload_mirror/x.csv", io.BytesIO(b"x"))
     real_ls = loc.fs.ls
 

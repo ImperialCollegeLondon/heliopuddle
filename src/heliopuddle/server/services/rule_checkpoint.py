@@ -123,10 +123,10 @@ def _schedule_successor(ctx: AppContext, rule: _Rule, *, parameters: dict[str, A
 
 
 def rule_spec_hash(rule: _Rule) -> str:
-    """Hash the rule's spec plus its destination's ``path_prefix`` (STO-23).
+    """Hash the rule's spec plus its destination's ``project_subfolder`` (STO-23).
 
     Changing either abandons a saved continuation. Without a prefix the hash
-    is the spec's alone, as before ``path_prefix`` existed, so an upgrade does
+    is the spec's alone, as before ``project_subfolder`` existed, so an upgrade does
     not skip continuations in flight as stale.
     """
     text = rule.spec.model_dump_json()
