@@ -38,6 +38,7 @@ from heliopuddle.server.services.transfer_guards import (
     _plan,
     _renewing,
     _space,
+    _unselected,
 )
 from heliopuddle.server.services.transfer_io import _copy_bytes, _refuse_same_object
 from heliopuddle.server.services.transfer_support import (
@@ -345,6 +346,9 @@ def _transfer_file(
         source_store = store_for(ctx, initial.project, source)
         destination_store = store_for(ctx, initial.project, destination)
         _refuse_same_object(plan, source_store, destination_store)
+        unselected = _unselected(ctx, plan)
+        if unselected is not None:
+            return unselected
         observed = observe(destination_store, plan.source.path)
         decision = _decision(observed, plan.source, options)
         if decision in {"newer", "conflict"}:

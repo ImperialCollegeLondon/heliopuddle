@@ -67,12 +67,10 @@ def _notify(
                         now=now,
                         file_ids=affected,
                         limit=1,
-                        within=(
-                            ctx.projects[project]
-                            .storage_location(rule.destination)
-                            .project_subfolder
+                        destination_paths=(
+                            ctx.projects[project].storage_location(rule.destination).paths
                             if rule.destination
-                            else ""
+                            else None
                         ),
                     )
                 ):

@@ -22,6 +22,7 @@ from heliopuddle.server.database.orm import (
 from heliopuddle.server.models.files import like_escape
 from heliopuddle.server.schemas import FileState
 from heliopuddle.server.schemas.rules import RuleCursor
+from heliopuddle.storage.path_settings import PathSettings
 
 
 @dataclass(frozen=True)
@@ -202,7 +203,7 @@ def select_candidates(
     file_ids: Sequence[int] | None = None,
     limit: int = 1000,
     after_id: int | None = None,
-    within: str = "",
+    destination_paths: PathSettings | None = None,
 ) -> list[RuleCandidate]:
     """Select at most ``limit`` exact matches, using bounded SQL keyset pages.
 
@@ -219,9 +220,10 @@ def select_candidates(
     cursor or make a file eligible twice.
 
     ``file_ids`` restricts the same matcher for best-effort change triggers.
-    ``within`` (the destination's ``project_subfolder``, STO-23) keeps only files
-    below that project folder: the destination cannot hold any other, so
-    they are never candidates. No state is written by selection.
+    ``destination_paths`` (the destination's :class:`PathSettings`, STO-23,
+    STO-26, SVC-33) keeps only files the destination selects: SQL narrows by its
+    project subfolder and include prefixes, Python applies its exact globs, so
+    the limit counts only selected files. No state is written by selection.
     """
     if limit <= 0 or file_ids == []:
         return []
@@ -229,14 +231,7 @@ def select_candidates(
     base = _base_selection(
         project_id, source_id, match, now=now, updated=updated, through=through, file_ids=file_ids
     )
-    if within:
-        folder = within + "/"
-        # LIKE narrows the rows (it can use the path index) but ignores case on
-        # SQLite; the exact, case-sensitive prefix comparison decides.
-        base = base.where(
-            File.path.like(like_escape(within) + "/%", escape="\\"),
-            func.substr(File.path, 1, len(folder)) == folder,
-        )
+    base = _narrow_to_destination(base, destination_paths)
     changed: ColumnElement[bool] | None = None
     if changed_after is not None:
         changed = after_key(updated, changed_after)
@@ -249,7 +244,7 @@ def select_candidates(
         # Full runs walk immutable file ids, so the primary key orders them.
         if changed is not None:
             base = base.where(or_(changed, crossed) if crossed is not None else changed)
-        _scan_by_id(session, base, match, selected, limit, after_id, page_size)
+        _scan_by_id(session, base, match, selected, limit, after_id, page_size, destination_paths)
         return selected
     _scan_by_change_key(
         session,
@@ -262,6 +257,7 @@ def select_candidates(
         after=after,
         changed_after=changed_after,
         crossed=crossed,
+        destination_paths=destination_paths,
     )
     return selected
 
@@ -317,13 +313,41 @@ def _base_selection(
     return base
 
 
+def _narrow_to_destination(
+    base: Select[*tuple[Any, ...]], paths: PathSettings | None
+) -> Select[*tuple[Any, ...]]:
+    """Narrow rows by a destination's subfolder and include prefixes (exact check in Python)."""
+    if paths is None:
+        return base
+    sub = paths.project_subfolder
+    if sub:
+        folder = sub + "/"
+        # LIKE narrows the rows (it can use the path index) but ignores case on
+        # SQLite; the exact, case-sensitive prefix comparison decides.
+        base = base.where(
+            File.path.like(like_escape(sub) + "/%", escape="\\"),
+            func.substr(File.path, 1, len(folder)) == folder,
+        )
+    if paths.include is not None:
+        prefixes = [literal_prefix(glob) for glob in paths.include]
+        if all(prefixes):
+            base = base.where(
+                or_(*(File.path.like(like_escape(p) + "%", escape="\\") for p in prefixes))
+            )
+    return base
+
+
 def _take(
     rows: Sequence[Row[*tuple[Any, ...]]],
     match: RuleMatch,
     selected: list[RuleCandidate],
     limit: int,
+    destination_paths: PathSettings | None = None,
 ) -> RuleCursor | None:
-    """Append the rows that match exactly (include and exclude globs); return the last cursor."""
+    """Append the rows that match exactly (rule globs, then the destination's paths).
+
+    Returns the last cursor.
+    """
     cursor = None
     for row in rows:
         file_id, path, size, generation, digest, at = row[:6]
@@ -331,6 +355,8 @@ def _take(
         if not any(glob_match_tree(path, p) for p in match.paths) or any(
             glob_match_tree(path, p) for p in match.exclude
         ):
+            continue
+        if destination_paths is not None and not destination_paths.selects(path):
             continue
         selected.append(RuleCandidate(file_id, path, size, generation, digest, cursor))
         if len(selected) == limit:
@@ -346,6 +372,7 @@ def _scan_by_id(
     limit: int,
     after_id: int,
     page_size: int,
+    destination_paths: PathSettings | None = None,
 ) -> None:
     """Fill ``selected`` by walking file ids after ``after_id`` in keyset pages."""
     while len(selected) < limit:
@@ -354,7 +381,7 @@ def _scan_by_id(
         ).all()
         if not rows:
             break
-        _take(rows, match, selected, limit)
+        _take(rows, match, selected, limit, destination_paths)
         after_id = rows[-1][0]
         if len(rows) < page_size:
             break
@@ -372,6 +399,7 @@ def _scan_by_change_key(
     after: RuleCursor | None,
     changed_after: RuleCursor | None,
     crossed: ColumnElement[bool] | None,
+    destination_paths: PathSettings | None = None,
 ) -> None:
     """Fill ``selected`` by paging the change key (:func:`change_key_page`) after ``after``."""
     while len(selected) < limit:
@@ -395,7 +423,7 @@ def _scan_by_change_key(
                 break
             page_size *= 2
             continue
-        after = _take(rows, match, selected, limit) or after
+        after = _take(rows, match, selected, limit, destination_paths) or after
         if exhausted:
             break
 
