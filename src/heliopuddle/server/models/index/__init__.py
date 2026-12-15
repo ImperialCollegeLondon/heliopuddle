@@ -7,7 +7,8 @@ locks the file's series row first (as every writer does) and recomputes
 
 Split by responsibility: :mod:`.targets` (what the DB holds), :mod:`.copies`
 (record observations), :mod:`.removal` (gone copies, reset), :mod:`.progress`
-(progress, checkpoints, incremental candidates) and :mod:`.accept`.
+(progress, checkpoints, incremental candidates), :mod:`.prune` (pattern changes)
+and :mod:`.accept`.
 """
 
 from heliopuddle.server.models.index.accept import (
@@ -32,6 +33,14 @@ from heliopuddle.server.models.index.progress import (
     record_index_progress,
     save_index_checkpoint,
 )
+from heliopuddle.server.models.index.prune import (
+    PruneCandidate,
+    PruneOutcome,
+    patterns_unapplied,
+    prune_candidates,
+    prune_copy,
+    set_patterns_applied,
+)
 from heliopuddle.server.models.index.removal import (
     RemovalCandidate,
     RemoveOutcome,
@@ -55,6 +64,8 @@ __all__ = [
     "IndexCheckpoint",
     "IndexTarget",
     "NotUnknownError",
+    "PruneCandidate",
+    "PruneOutcome",
     "RemovalCandidate",
     "RemoveOutcome",
     "accept_copy_record",
@@ -70,10 +81,14 @@ __all__ = [
     "index_remove_copy",
     "index_set_copy",
     "lock_index_target",
+    "patterns_unapplied",
+    "prune_candidates",
+    "prune_copy",
     "record_index_progress",
     "removal_candidates",
     "reset_observations",
     "save_index_checkpoint",
+    "set_patterns_applied",
     "stale_copies",
     "touch_copies",
 ]

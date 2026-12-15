@@ -17,9 +17,9 @@ from heliopuddle.server.database.orm import (
     Project,
     StorageLocation,
 )
+from heliopuddle.server.models.projects import row_identity
 from heliopuddle.server.models.rules import change_key_page, change_time, through_time
 from heliopuddle.server.schemas.rules import RuleCursor
-from heliopuddle.storage.paths import storage_identity
 
 
 def get_index_progress(
@@ -104,7 +104,7 @@ def _check_progress_storage(
     if (
         storage is None
         or not storage.active
-        or storage_identity(storage.url, storage.project_subfolder) != expected_identity
+        or row_identity(storage) != expected_identity
         or storage.resolved_root != expected_root
     ):
         raise RuntimeError("storage location changed while indexing; progress was not advanced")

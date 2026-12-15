@@ -119,12 +119,12 @@ class StorageLocationConfig(BaseModel):
 
     @property
     def identity(self) -> str:
-        """What must not change under a running index: the URL plus any ``project_subfolder``.
+        """What must not change under a running index: URL, ``project_subfolder``, patterns.
 
         Compared with :func:`heliopuddle.server.models.storage_identity` of the
         DB row, so a prefix change (STO-23) stops an index started before it.
         """
-        return storage_identity(self.display_url, self.project_subfolder)
+        return storage_identity(self.display_url, self.project_subfolder, self.paths.patterns_hash)
 
     @property
     def uses_blocks(self) -> bool:

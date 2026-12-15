@@ -18,6 +18,7 @@ from fsspec.core import url_to_fs
 from heliopuddle.storage import backends, nofollow
 from heliopuddle.storage.hashing import md5_stream
 from heliopuddle.storage.location_writes import WritesMixin
+from heliopuddle.storage.path_settings import PathSettings
 from heliopuddle.storage.paths import (
     TEMP_SUFFIX,
     CheckedReader,
@@ -87,6 +88,11 @@ class StorageLocation(WritesMixin):
             Every path argument and every listed path is a project path:
             ``upload_mirror/x.csv`` is stored at ``<root>/x.csv``, and a path
             outside the prefix raises :class:`PathOutsideStorageLocation`.
+        paths: the whole :class:`~heliopuddle.storage.path_settings.PathSettings`
+            (``project_subfolder`` and file patterns, STO-26); when given, it
+            replaces ``project_subfolder``. :meth:`selects` answers it and
+            :meth:`list_files` never descends into a folder that cannot hold a
+            selected path.
 
     Raises:
         ValueError: if ``create_root`` is not True, False or ``"auto"``, or
@@ -99,10 +105,12 @@ class StorageLocation(WritesMixin):
         storage_options: Mapping[str, Any] | None = None,
         create_root: CreateRoot = "auto",
         project_subfolder: str = "",
+        paths: PathSettings | None = None,
     ) -> None:
         if not (isinstance(create_root, bool) or create_root == "auto"):
             raise ValueError(f"create_root must be true, false or auto: {create_root!r}")
-        self.project_subfolder = normalise_project_subfolder(project_subfolder)
+        self.paths = paths or PathSettings(project_subfolder=project_subfolder)
+        self.project_subfolder = self.paths.project_subfolder
         self.url = url
         self.storage_options = dict(storage_options or {})
         fs, root = url_to_fs(url, **self.storage_options)
@@ -147,6 +155,10 @@ class StorageLocation(WritesMixin):
         folder = "" if not directory.strip("/") else _relative(directory.rstrip("/"))
         scope = listing_scope(self.project_subfolder, folder)
         return None if scope is None else self._join(scope)
+
+    def selects(self, path: str) -> bool:
+        """Whether this storage location holds project ``path`` (``paths.selects``, STO-26)."""
+        return self.paths.selects(path)
 
     def covers(self, path: str) -> bool:
         """Whether the project ``path`` can have a copy here (inside the ``project_subfolder``)."""
@@ -288,6 +300,11 @@ class StorageLocation(WritesMixin):
         is never mistaken for removed files (``fs.walk`` itself silently
         omits subdirectories it fails to list, so it is not used). Links,
         FIFOs, sockets and devices are skipped on every backend (STO-15).
+
+        A subdirectory whose project folder cannot hold a selected path
+        (``paths.may_contain``: an exclude covers it, or no include reaches
+        below it) is not descended into. Files are still yielded whether or
+        not they are selected; the index filters and counts them.
         """
         base = self.dir_path(prefix)
         if base is None:
@@ -307,7 +324,7 @@ class StorageLocation(WritesMixin):
                     continue  # a link may point outside the root; FIFOs etc. are not files
                 name = self._strip(str(info.get("name", "")))
                 if info.get("type") == "directory":
-                    if name and name != path:
+                    if name and name != path and self._may_descend(root, name):
                         subdirs.append(name)
                 else:
                     files.append((name, info))
@@ -316,6 +333,17 @@ class StorageLocation(WritesMixin):
                 if entry is not None:
                     yield entry
             pending.extend(sorted(subdirs, reverse=True))  # popped in name order
+
+    def _may_descend(self, root: str, directory: str) -> bool:
+        """Whether the store directory ``directory`` can hold a selected project path."""
+        if not self.paths.has_patterns:
+            return True
+        probe = directory + "/"
+        if not probe.startswith(root):
+            return True  # not below the root: _list_entry decides
+        rel = probe[len(root) : -1]
+        folder = f"{self.project_subfolder}/{rel}" if self.project_subfolder else rel
+        return self.paths.may_contain(folder)
 
     def _strip(self, name: str) -> str:
         stripped = str(self.fs._strip_protocol(name))  # pyright: ignore[reportPrivateUsage]

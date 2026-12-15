@@ -67,8 +67,15 @@ exclude glob covers is never descended into (so `**/.git` costs nothing), and
 neither is one that no include glob could match below
 (`PathSettings.may_contain`). Temp files (`*.hp-tmp`) are matched by the path
 they stand for, so orphan sweeping still works next to included files. A file
-that is not selected is never added, changed, hashed or marked removed.
-An incremental run
+that is not selected is never added, changed, hashed or marked removed: the
+late re-walk and the "work remains" checks ignore unselected paths too (they
+would retrigger forever otherwise), incremental DB change candidates whose
+path the patterns do not select only move the cursor, and the removal phase
+never takes such a copy as a candidate. These DB-side checks judge a copy by the
+patterns alone (`PathSettings.patterns_only`), not by `project_subfolder`: a
+copy left outside a changed subfolder is still found gone by its own reset
+(SVC-12). `excluded` counts only the files of this run's listing, beyond its
+cursor, never the re-walk. An incremental run
 drops temp files (counted as `skipped`); a full run passes them to
 `index_batch` marked `temp`, which sweeps the orphans (see [operations](operations.md#orphan-sweep);
 counted as `swept`, or `skipped` when an operation owns them or they are inside
@@ -141,7 +148,8 @@ DB checkpoint is authoritative. A stale scheduled continuation cannot
 restart an already-completed or replaced chain. With retrigger disabled,
 the next manual run reads the same saved checkpoint.
 Checkpoint and completion writes also check the active storage location's
-identity: its URL, `project_subfolder` and pattern hash (an index started
+identity: its URL, `project_subfolder` and pattern hash (`storage_identity(url, project_subfolder, patterns_hash)`, which is the bare
+URL plus any subfolder when there are no patterns; an index started
 under old patterns stops cleanly), and its `resolved_root` as noted when the run started (a block's base
 path can move without the URL changing, STO-19), under a row lock. An old
 in-flight chain cannot resurrect progress that a concurrent storage URL
@@ -162,12 +170,14 @@ roll back indexing.
 
 ### Prune phase (pattern changes)
 
-`index_full` starts with a prune phase, which runs only when
+`index_full` starts with a prune phase (`index_finish.prune_phase`, DB
+functions in `models/index/prune.py`), which runs only when
 `storage_location.file_patterns_hash != patterns_applied_hash` (so a nightly
 full index with unchanged patterns scans nothing extra). It reads the storage
 location's copy rows in bounded, checkpointed keyset pages (the checkpoint
 is saved like the other full-chain phases) under the storage-location lock
-and, for each copy whose path is no longer selected:
+and, for each copy whose path the patterns no longer select (judged by
+`include` and `exclude` only, not by `project_subfolder`):
 
 - **hard-deletes the copy row** (SVC-32, [data model](data-model.md));
 - deletes a `file` row left with no copy rows at all, soft-deleted history
@@ -175,18 +185,29 @@ and, for each copy whose path is no longer selected:
   lock (an empty series loses its `latest_file_id`);
 - skips a copy that is owned (live token) or `pending`, `overwriting` or
   `deleting`, counted as `skipped`; the next full index tries again, after the
-  usual repair of expired operations. A copy that another copy names as its
+  usual repair of expired operations. Each prune is one guarded write
+  transaction (generation checked, series locked, as removals are). A copy that another copy names as its
   `move_destination_id` (a move whose source delete is still to be retried)
   is skipped the same way, so the retried delete can still re-check it.
+
+The checkpoint path is `//prune/<last copy id>/<skipped so far>`. It is entered
+only by a fresh chain (no checkpoint path) or one paused with that path, so a
+listing cursor, an empty path (the prune finished) or a repair phase
+(`//expired/...`) never re-enters it; the listing starts only after it
+completes. Each page counts its copies as processed against the run's budget,
+and the skipped count rides in the path so a skip in an earlier run still keeps
+the applied hash unset.
 
 Until the prune phase has completed, the rest of the index already ignores
 unselected paths: an incremental run skips DB change candidates whose path is
 not selected, and the removal phase never marks an unselected copy `deleted`
 or `missing` (it is not listed because it is excluded, not because it is gone).
 
-`patterns_applied_hash` is set to the configured hash only when the phase
-completes with nothing skipped. A warning log gives the counts: copies pruned
-and files removed from the catalogue entirely. The store is never touched,
+`patterns_applied_hash` is set to the configured hash, under a row lock and only
+while `file_patterns_hash` still equals it, when the phase completes with nothing
+skipped. A warning log (per run, at the end of its
+prune work) gives the counts: copies pruned and files removed from the
+catalogue entirely. The store is never touched,
 so a file removed entirely stays on disk; if the patterns are widened later
 it is adopted again as a new file, without its old metadata, `content_date`
 or `created_by`. After the prune phase the run lists and adopts anything
