@@ -370,6 +370,9 @@ class _BadDeployment:
     name = "bad"
     flow_name = "bad"
     storage = None
+    # Prefect's runner reads which fields were set (it resumes a deployment
+    # unless ``paused`` was given explicitly).
+    model_fields_set = frozenset({"paused"})
 
     async def aapply(self) -> Any:
         raise RuntimeError("registration refused")
