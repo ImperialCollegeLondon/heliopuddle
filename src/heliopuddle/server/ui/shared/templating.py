@@ -16,6 +16,7 @@ from fastapi import Request
 from fastapi.templating import Jinja2Templates
 from jinja2 import pass_context
 
+import heliopuddle
 from heliopuddle.server.schemas import FileState
 from heliopuddle.server.ui.shared import fileinfo, format, rules_text, states
 
@@ -39,6 +40,7 @@ def make_templates() -> Jinja2Templates:
     templates = Jinja2Templates(directory=TEMPLATE_DIRS)
     env = templates.env
     env.globals["path_for"] = path_for
+    env.globals["hp_version"] = heliopuddle.__version__
     env.globals["file_states"] = list(FileState)
     env.globals["state_order"] = states.STATE_ORDER
     env.globals["state_style"] = states.state_style

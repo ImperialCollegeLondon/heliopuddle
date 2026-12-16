@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+import heliopuddle
 from heliopuddle.server.schemas import (
     FileState,
 )
@@ -43,6 +44,12 @@ def test_root_lists_projects_when_several() -> None:
     assert resp.status_code == 200
     assert 'href="/projects/alpha"' in resp.text
     assert 'href="/projects/beta"' in resp.text
+
+
+@pytest.mark.req("UI-01")
+def test_every_page_footer_shows_the_heliopuddle_version() -> None:
+    resp = ui_client(Factory(projects=["alpha", "beta"])).get("/")
+    assert f"heliopuddle v{heliopuddle.__version__}</span></footer>" in resp.text
 
 
 @pytest.mark.req("UI-01")

@@ -295,6 +295,7 @@ mark { background: #FFE3CC; color: inherit; border-radius: 3px; padding: 0 1px; 
 
 /* --- layout ------------------------------------------------------------------------- */
 
+.hp-foot { max-width: 1360px; margin: 0 auto; padding: 0 var(--gutter) 16px; font-size: 11.5px; color: var(--muted); opacity: .7; text-align: right; }
 .page { max-width: 1360px; margin: 0 auto; padding: 24px var(--gutter) 48px; display: flex; flex-direction: column; gap: 20px; }
 .page-wide { padding: 0 0 40px; display: flex; flex-direction: column; }
 .page-head { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
