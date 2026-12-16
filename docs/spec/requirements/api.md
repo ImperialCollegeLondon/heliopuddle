@@ -126,14 +126,17 @@ registered or Prefect unreachable → `503`. `GET
 *Verify:* unit tests with run submission mocked; integration test with a real
 Prefect server.
 
-**API-11 (M3)** `POST /files/{id}/accept {storage_location?}` accepts an
+**API-11 (M3)** `POST /files/{id}/accept {storage_location?, expected_hash?}` accepts an
 `unknown` copy as it is now: the copy is re-hashed, the file's hash and size
 are set from it, the copy becomes `available`, `updated_by` is set and
 `is_latest` recomputed. The default storage location is the file's only
 `unknown` copy (ambiguous → `422`). Unknown or deleted file → `404`; copy not
-`unknown` → `409`.
+`unknown` → `409`. With `expected_hash` the copy is accepted only if the
+object's md5 is that hash, else `409` and the copy stays `unknown`: a writer
+that has the content locally (`sync_file`) can vouch for an object an index
+scan left `unknown`.
 *Verify:* unit tests, including that accepting makes the file eligible for
-latest.
+latest and that a different `expected_hash` is refused.
 
 **API-12 (M3)** Latest eligibility (amends API-02): `is_latest` and
 `series.latest_file_id` consider only live files that have at least one copy

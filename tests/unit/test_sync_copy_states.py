@@ -7,11 +7,15 @@ directly: in the fake with ``seed``, in the API's database.
 
 from __future__ import annotations
 
-import pytest
+from datetime import UTC, datetime
 
-from heliopuddle.client import SyncAction, SyncError
+import pytest
+from sqlalchemy import select
+
+from heliopuddle.client import HelioPuddleError, SyncAction, SyncError
 from heliopuddle.server import models
 from heliopuddle.server.context import AppContext
+from heliopuddle.server.database.orm import FileStorageLocation
 from heliopuddle.server.schemas import FileRead, FileState
 from heliopuddle.testing import FakeHelioPuddleClient
 from tests.fake_contract import Harness, md5
@@ -86,3 +90,59 @@ def test_new_content_for_a_missing_copy_keeps_copies_elsewhere(
         "primary": FileState.MISSING,
         "secondary": FileState.AVAILABLE,
     }
+
+
+def _scanned_unknown(
+    h: Harness, request: pytest.FixtureRequest, path: str, data: bytes
+) -> FileRead:
+    """A file whose object matches its hash but whose copy an index scan left ``unknown``.
+
+    The scan did not accept external changes, so it recorded the object's size and
+    mtime without comparing the content; a repeat registration then keeps that state.
+    """
+    h.put(path, data)
+    record = h.client.register_file(path, md5(data), len(data))
+    if isinstance(h.client, FakeHelioPuddleClient):
+        return record
+    ctx: AppContext = request.getfixturevalue("ctx")
+    mtime = (h.store / path).stat().st_mtime
+    with ctx.write_session() as session:
+        for copy in session.scalars(select(FileStorageLocation)):
+            if copy.file_id == record.id:
+                copy.state = FileState.UNKNOWN
+                copy.hash = None
+                copy.size = len(data)
+                copy.mtime = datetime.fromtimestamp(mtime, UTC)
+    return h.client.get_file(record.id)
+
+
+@pytest.mark.req("CLI-18")
+def test_an_unknown_copy_with_the_local_hash_is_accepted(
+    h: Harness, request: pytest.FixtureRequest
+) -> None:
+    path = h.p("u/same.txt")
+    seen = _scanned_unknown(h, request, path, b"content")
+
+    result = h.client.sync_file(h.store / path, path, in_place=True, metadata={"k": 1})
+
+    assert result.file is not None and result.file.id == seen.id
+    assert result.file.state == FileState.AVAILABLE
+    assert result.file.hash == md5(b"content")
+    assert result.file.metadata == {"k": 1}
+
+
+@pytest.mark.req("CLI-18")
+def test_accept_with_an_expected_hash_refuses_other_content(h: Harness) -> None:
+    path = h.p("u/other.txt")
+    h.put(path, b"right")
+    record = h.client.register_file(path, md5(b"wrong"), 5)
+    assert record.state == FileState.UNKNOWN
+
+    with pytest.raises(HelioPuddleError) as info:
+        h.client.accept_file(path, expected_hash=md5(b"wrong"))
+    assert info.value.status_code == 409
+    assert h.client.get_file(record.id).state == FileState.UNKNOWN
+
+    accepted = h.client.accept_file(path, expected_hash=md5(b"right").upper())
+    assert accepted.state == FileState.AVAILABLE
+    assert accepted.hash == md5(b"right")

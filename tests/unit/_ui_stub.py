@@ -336,7 +336,13 @@ class StubClient:
             deployment=f"index_{mode}/index-{mode}-demo-{storage_location}",
         )
 
-    def accept_file(self, path_or_id: str | int, storage_location: str | None = None) -> FileRead:
+    def accept_file(
+        self,
+        path_or_id: str | int,
+        storage_location: str | None = None,
+        *,
+        expected_hash: str | None = None,
+    ) -> FileRead:
         self.calls.append(("accept_file", (path_or_id, storage_location)))
         if self.action_error is not None:
             raise self.action_error

@@ -228,7 +228,13 @@ class FilesMixin(FindAllMixin, ClientBase):
         )
         return FileRead.model_validate(response.json())
 
-    def accept_file(self, path_or_id: str | int, storage_location: str | None = None) -> FileRead:
+    def accept_file(
+        self,
+        path_or_id: str | int,
+        storage_location: str | None = None,
+        *,
+        expected_hash: str | None = None,
+    ) -> FileRead:
         """Accept a file's ``unknown`` copy as it is now (``POST /files/{id}/accept``).
 
         The server re-hashes the copy, takes the file's hash and size from it
@@ -239,6 +245,8 @@ class FilesMixin(FindAllMixin, ClientBase):
             path_or_id: the file id, or the path of a live file.
             storage_location: the storage location of the copy to accept. None
                 means the file's only ``unknown`` copy.
+            expected_hash: accept only if the object's md5 is this (the caller
+                has the content it expects); otherwise ``409``.
 
         Returns:
             The updated record.
@@ -246,12 +254,13 @@ class FilesMixin(FindAllMixin, ClientBase):
         Raises:
             NotFoundError: unknown or deleted file, no live file at the path,
                 or an id from another project (nothing is accepted).
-            HelioPuddleError: ``409`` if the copy is not ``unknown``; ``422`` if
+            HelioPuddleError: ``409`` if the copy is not ``unknown`` or its object
+                is not ``expected_hash``; ``422`` if
                 ``storage_location`` is None and the file has several
                 ``unknown`` copies.
         """
         file_id = self._resolve(path_or_id).id
-        body = AcceptRequest(storage_location=storage_location)
+        body = AcceptRequest(storage_location=storage_location, expected_hash=expected_hash)
         response = self._request(
             "POST", f"/files/{file_id}/accept", json=body.model_dump(exclude_none=True)
         )
