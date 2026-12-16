@@ -26,6 +26,10 @@ from heliopuddle.server.models.series import lock_series_by_id, recompute_latest
 from heliopuddle.server.schemas import FileState
 
 
+class HashMismatchError(Exception):
+    """The object has other content than the writer expected, so it is not accepted."""
+
+
 @dataclass(frozen=True)
 class GuardedAcceptTarget:
     """The copy to accept and the generation it had when chosen."""
@@ -121,6 +125,7 @@ def accept_copy_record(
 __all__ = [
     "AmbiguousCopyError",
     "GuardedAcceptTarget",
+    "HashMismatchError",
     "NotUnknownError",
     "accept_copy_record",
     "choose",

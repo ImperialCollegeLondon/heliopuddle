@@ -286,7 +286,13 @@ class ChangesMixin(FakeState):
                 )
             )
 
-    def accept_file(self, path_or_id: str | int, storage_location: str | None = None) -> FileRecord:
+    def accept_file(
+        self,
+        path_or_id: str | int,
+        storage_location: str | None = None,
+        *,
+        expected_hash: str | None = None,
+    ) -> FileRecord:
         """Like ``POST /files/{id}/accept``: take an ``unknown`` copy's content as it is now."""
         record = self._resolve(path_or_id)
         self._enter("accept_file", record.path, changes=True)
@@ -306,6 +312,8 @@ class ChangesMixin(FakeState):
             if not target.is_file():
                 raise HelioPuddleError(409, f"the object at {record.path!r} is missing")
             digest, size = md5(target)
+            if expected_hash is not None and digest != expected_hash.lower():
+                raise HelioPuddleError(409, f"the object has hash {digest}, not {expected_hash}")
             now = utcnow()
             copies = [
                 c.model_copy(

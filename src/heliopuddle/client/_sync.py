@@ -284,8 +284,16 @@ class SyncMixin:
         """Bring the live ``current``, not yet in step, to the local content."""
         state = copy_state(current, put.storage_location)
         if current.hash == put.digest:
+            if state == FileState.AVAILABLE:
+                return current
             # The server reserves a copy with the same hash again unless it is available.
-            return current if state == FileState.AVAILABLE else self._sync_new(put)[0]
+            record = self._sync_new(put)[0]
+            if copy_state(record, put.storage_location) == FileState.UNKNOWN:
+                # The writer has this content locally, so it can vouch for the object: a
+                # repeat registration keeps an earlier unknown (an index scan that did not
+                # accept external changes), and accepting with the hash settles it.
+                return self._accept_same(put, record) or record
+            return record
         if state == FileState.UNKNOWN and accept:
             accepted = self._accept(put, current)
             if accepted is not None:
@@ -294,6 +302,17 @@ class SyncMixin:
         if state == FileState.UNKNOWN or state in GONE_STATES:
             return self._remove_and_add(put, current)
         return self._overwrite(put, current)  # available, or owned by an operation
+
+    def _accept_same(self, put: Put, record: FileRead) -> FileRead | None:
+        """Accept the ``unknown`` copy only if its object has the local hash; else None."""
+        try:
+            return self.accept_file(
+                record.id, storage_location=put.storage_location, expected_hash=put.digest
+            )
+        except HelioPuddleError as error:
+            if type(error) is HelioPuddleError and error.status_code == 409:
+                return None  # another content, or the object is gone: stays unknown
+            raise
 
     def _accept(self, put: Put, current: FileRead) -> FileRead | None:
         """Accept the ``unknown`` copy as the store holds it; None if it cannot be (``409``)."""

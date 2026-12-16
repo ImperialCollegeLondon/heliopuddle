@@ -234,3 +234,8 @@ class AcceptRequest(BaseModel):
     storage_location: str | None = Field(
         default=None, description="Defaults to the file's only unknown copy"
     )
+    expected_hash: str | None = Field(
+        default=None,
+        description="Accept only if the object's md5 is this (409 otherwise); for a writer "
+        "that knows the content it expects, such as the client of a sync",
+    )

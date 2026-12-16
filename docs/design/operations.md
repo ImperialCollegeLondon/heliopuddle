@@ -295,7 +295,7 @@ finds nothing changed writes nothing.
 
 ## Accept an unknown copy
 
-`POST /files/{id}/accept {storage_location?}` accepts a copy in state
+`POST /files/{id}/accept {storage_location?, expected_hash?}` accepts a copy in state
 `unknown` as it is now:
 
 1. Choose the copy and read its generation; observe the object (stat → md5
@@ -309,6 +309,14 @@ finds nothing changed writes nothing.
 The storage location defaults to the file's only `unknown` copy. `404` for an
 unknown or deleted file; `409` if the copy is not `unknown` or the object is
 missing; `422` when no or several copies are `unknown`.
+
+With `expected_hash`, the observed md5 must equal it (`409` otherwise, the copy
+stays `unknown`). `sync_file` uses this when the live file already has the
+local hash but its copy is still `unknown` (an index scan that does not accept
+external changes records the object's size and mtime without comparing the
+content, and a repeat registration keeps that): the client, as the originator
+of the file, vouches for the object, so sync accepts it and carries on instead
+of failing with "expected available".
 
 ## Update metadata
 

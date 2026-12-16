@@ -7,18 +7,33 @@ from prefect.cache_policies import NO_CACHE
 
 from heliopuddle.server.context import get_context
 from heliopuddle.server.models import accept as accept_db
-from heliopuddle.server.models.accept import AmbiguousCopyError, NotUnknownError
+from heliopuddle.server.models.accept import (
+    AmbiguousCopyError,
+    HashMismatchError,
+    NotUnknownError,
+)
 from heliopuddle.server.models.files import NotFoundError
 from heliopuddle.server.services.run_logging import run_logger
 from heliopuddle.server.services.stores import ObservationChanged, observe, store_for
 
 logger = run_logger(__name__)
 
-__all__ = ["AmbiguousCopyError", "NotFoundError", "NotUnknownError", "accept_copy"]
+__all__ = [
+    "AmbiguousCopyError",
+    "HashMismatchError",
+    "NotFoundError",
+    "NotUnknownError",
+    "accept_copy",
+]
 
 
 @task(name="accept_copy", task_run_name="accept_copy-{file_id}", cache_policy=NO_CACHE)
-def accept_copy(file_id: int, storage_location: str | None = None, user: str | None = None) -> None:
+def accept_copy(
+    file_id: int,
+    storage_location: str | None = None,
+    user: str | None = None,
+    expected_hash: str | None = None,
+) -> None:
     """Accept a file's ``unknown`` copy as its content.
 
     1. Choose the copy (the one in ``storage_location``, or the file's only
@@ -35,6 +50,7 @@ def accept_copy(file_id: int, storage_location: str | None = None, user: str | N
         file_id: the file.
         storage_location: the storage location of the copy to accept.
         user: user id recorded as ``updated_by``.
+        expected_hash: when given, accept only if the observed md5 is this one.
 
     Raises:
         NotFoundError: the file does not exist or is deleted, or there is no
@@ -42,6 +58,8 @@ def accept_copy(file_id: int, storage_location: str | None = None, user: str | N
         AmbiguousCopyError: no storage location was given and the file has no,
             or several, ``unknown`` copies.
         NotUnknownError: the copy is not ``unknown``, or changed meanwhile.
+        HashMismatchError: ``expected_hash`` was given and the object has another md5
+            (the copy stays ``unknown``).
         CopyBusy: another operation owns the copy.
         LookupError: the storage location is not in the loaded config, or the
             object changed while it was read.
@@ -59,6 +77,10 @@ def accept_copy(file_id: int, storage_location: str | None = None, user: str | N
         raise LookupError(f"file {file_id}: {e}; try again") from e
     if obs is None:
         raise FileNotFoundError(target.path)
+    if expected_hash is not None and obs.hash.lower() != expected_hash.lower():
+        raise HashMismatchError(
+            f"file {file_id}: the object has hash {obs.hash}, not the expected {expected_hash}"
+        )
     with ctx.write_session() as session:
         accept_db.accept_copy_record(
             session, chosen, size=obs.size, mtime=obs.mtime, hash=obs.hash, user=user

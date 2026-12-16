@@ -22,6 +22,7 @@ from heliopuddle.server.schemas import (
 )
 from heliopuddle.server.services.accept import (
     AmbiguousCopyError,
+    HashMismatchError,
     NotUnknownError,
     accept_copy,
 )
@@ -38,7 +39,8 @@ router = APIRouter()
         404: {"description": "Unknown or deleted file, or unknown storage location"},
         409: {
             "model": StorageLocationIncompleteError,
-            "description": "The copy is not unknown, or its object is not in the store; "
+            "description": "The copy is not unknown, its object is not in the store, or "
+            "its md5 is not the ``expected_hash``; "
             f"or {INCOMPLETE}",
         },
         422: {"description": "No storage location given and not exactly one unknown copy"},
@@ -51,14 +53,16 @@ def accept_file(
 
     The copy is re-hashed; the file takes its hash and size, the copy becomes
     ``available`` and ``is_latest`` is recomputed. ``storage_location``
-    defaults to the file's only ``unknown`` copy.
+    defaults to the file's only ``unknown`` copy. With ``expected_hash`` the
+    copy is accepted only if the object's md5 is that hash (``409`` otherwise).
     """
     location = body.storage_location if body is not None else None
+    expected_hash = body.expected_hash if body is not None else None
     try:
-        accept_copy.fn(file_id, location, user)
+        accept_copy.fn(file_id, location, user, expected_hash)
     except models.NotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e)) from None
-    except NotUnknownError as e:
+    except (NotUnknownError, HashMismatchError) as e:
         raise HTTPException(status_code=409, detail=str(e)) from None
     except models.CopyBusy as e:
         return busy(e.copy_id, e.deadline)
