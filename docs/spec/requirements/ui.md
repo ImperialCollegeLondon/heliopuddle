@@ -11,6 +11,8 @@ Files page (UI-12) lists files with path, size, state per storage location,
 created time and created by, with paging. Every page links to the Prefect UI
 (`HELIOPUDDLE_PREFECT_UI_URL`, derived from `PREFECT_API_URL` by default)
 from the header's "Runs" link.
+Every page ends with a small, muted footer showing the running version
+(`heliopuddle vX.Y.Z`).
 *Verify:* FastAPI test client; e2e Playwright screenshot.
 
 **UI-05 (M1)** The UI reads data only through `heliopuddle.client`, never the DB
