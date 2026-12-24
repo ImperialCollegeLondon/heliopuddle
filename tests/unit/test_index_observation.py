@@ -31,6 +31,7 @@ from tests.unit._index_hardening_helpers import (
     set_copy,
 )
 from tests.unit._index_helpers import index_entries
+from tests.unit._index_paths_helpers import file_paths
 
 _FIXTURES = (root,)  # referenced so ruff sees the imports used
 
@@ -262,3 +263,24 @@ def test_new_file_hash_bumps_other_copies_but_not_owned_ones(
     assert other.state == FileState.UNKNOWN
     assert other.generation == secondary.generation + 1
     assert file_row(ctx, "h/a.dat").hash == _md5(b"new content")
+
+
+# --- SVC-14: files still being written ----------------------------------------------------
+
+
+@pytest.mark.req("SVC-14")
+def test_a_settling_file_is_left_to_the_next_index_and_a_wrong_clock_is_not_waited_for(
+    ctx: AppContext, root: Path
+) -> None:
+    ctx.projects["demo"].index.settle_time = timedelta(minutes=5)
+    put(root, "writing.dat", b"half", age=timedelta(seconds=10))
+    put(root, "future.dat", b"x", age=-timedelta(days=400))
+
+    first = index.fn("demo", "primary")
+    assert (first.skipped, first.added) == (1, 1)
+    assert set(file_paths(ctx)) == {"future.dat"}
+
+    put(root, "writing.dat", b"whole", age=timedelta(minutes=6))
+    second = index.fn("demo", "primary")
+    assert (second.skipped, second.added) == (0, 1)
+    assert set(file_paths(ctx)) == {"future.dat", "writing.dat"}
