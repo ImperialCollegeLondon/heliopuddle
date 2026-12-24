@@ -57,9 +57,11 @@ limited in memory (`HELIOPUDDLE_ANALYSIS_MEMORY`) and time
 is reported on the file and tried again only when the file or its settings
 change, or on request. A file that cannot be read for a reason of the storage
 location is tried again by the next analysis. A storage location that does not
-answer fails the run once the other files are done, and Prefect tries it again
-3 times, 5 minutes apart. Storage without local file paths is read through a
-temporary copy of at most `HELIOPUDDLE_ANALYSIS_MAX_BYTES`.
+answer ends the run once the other files are done, and another run is scheduled
+5 minutes later, up to 3 times; the analyses of other projects go on meanwhile.
+A result that the database refuses is reported on its file. Storage without local file paths is read through a
+temporary copy of at most `HELIOPUDDLE_ANALYSIS_MAX_BYTES`, made within
+`HELIOPUDDLE_ANALYSIS_TIMEOUT`.
 *Verify:* flow tests of each case.
 
 **ANA-07 (M8)** **Every change is analysed, without anyone asking.** A file is
@@ -68,7 +70,8 @@ apply to it are others than those its analysis was made from. Adding,
 overwriting, accepting, indexing or restoring a file starts an analysis within
 a minute; so do every index, the start of the server and the optional
 schedule. Files asked for by a person come first, then the newest. A result for
-content that was replaced meanwhile is not stored. A file that the settings no
+content that was replaced meanwhile is not stored; the file is left out until it
+is indexed again. A file that the settings no
 longer select loses its analysis.
 *Verify:* flow and submission tests.
 
@@ -77,7 +80,9 @@ analysis at a time for all projects, one file at a time, at the lowest CPU
 priority, without locking a storage location. A run ends after
 `HELIOPUDDLE_ANALYSIS_MAX_RUN_TIME` (default `15m`) and the next continues. It
 also ends as soon as an index, rule, verify, delete or reconcile run is late,
-and continues a minute later. At most one run waits per project.
+and continues a minute later. If several projects are analysed, each run is
+followed by one of another project that waits. At most one run waits per project.
+A server that was killed goes on within minutes after its next start.
 *Verify:* flow tests of both ends; submission tests; an integration test with
 real Prefect.
 

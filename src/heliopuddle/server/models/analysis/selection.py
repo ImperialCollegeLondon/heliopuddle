@@ -10,12 +10,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from datetime import datetime
-from typing import Any, cast
+from typing import Any
 
 from sqlalchemy import and_, case, delete, exists, not_, or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from heliopuddle.config.models import FileAnalysisConfig
 from heliopuddle.globs import LIKE_ESCAPE, glob_match, like_escape, literal_prefix
@@ -33,7 +33,6 @@ OLD_SETTINGS = "old settings"
 """``config_hash`` of a file whose settings changed since."""
 ANALYSER_VERSION = 1
 """Raise it when the analyser finds something else in the same file: all are analysed again."""
-_BATCH = 500
 
 
 def config_hash(config: FileAnalysisConfig, path: str) -> str:
@@ -60,6 +59,11 @@ def _hash_at(config: FileAnalysisConfig, index: int) -> str:
     return hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
 
 
+def _current(config: FileAnalysisConfig) -> list[str]:
+    """Every ``config_hash`` that a file can have with the settings of now."""
+    return [_hash_at(config, i) for i in range(len(config.file_patterns) + 1)]
+
+
 def files_to_analyse(
     session: Session,
     project_id: int,
@@ -69,6 +73,7 @@ def files_to_analyse(
     storage_locations: Collection[str] | None = None,
     failed_before: datetime | None = None,
     skip: Collection[int] = (),
+    asked_for: bool = False,
     limit: int | None = None,
 ) -> list[int]:
     """The ids of the files to analyse.
@@ -84,9 +89,10 @@ def files_to_analyse(
         storage_locations: only files with a copy in one of these.
         failed_before: leave out files that could not be read since then.
         skip: files to leave out.
+        asked_for: only those that a person asked for.
         limit: return at most this many.
     """
-    current = [_hash_at(config, i) for i in range(len(config.file_patterns) + 1)]
+    current = _current(config)
     stale = or_(
         FileAnalysis.id.is_(None),
         FileAnalysis.file_hash != File.hash,
@@ -110,6 +116,9 @@ def files_to_analyse(
     )
     if file_ids is not None:
         query = query.where(File.id.in_(list(file_ids)))
+    if asked_for:
+        asked = select(FileAnalysis.file_id).where(FileAnalysis.config_hash == ASKED_FOR)
+        query = query.where(File.id.in_(asked))
     if failed_before is not None:
         query = query.where(
             or_(
@@ -128,6 +137,26 @@ def files_to_analyse(
     return found
 
 
+def as_indexed(file: File) -> str:
+    """What the index knows of a file's content: this changes whenever the index sees a change."""
+    copies = sorted(
+        (copy.storage_location_id, str(copy.state), copy.size or 0, str(copy.mtime))
+        for copy in file.copies
+    )
+    return hashlib.sha256(repr((file.hash, copies)).encode()).hexdigest()[:12]
+
+
+def still_as_indexed(session: Session, seen: Mapping[int, str]) -> dict[int, str]:
+    """Those of ``seen`` (file id to :func:`as_indexed`) that were not indexed anew since."""
+    ids, same = sorted(seen), {}
+    for start in range(0, len(ids), 500):
+        query = select(File).where(File.id.in_(ids[start : start + 500]))
+        for file in session.scalars(query.options(selectinload(File.copies))):
+            if as_indexed(file) == seen[file.id]:
+                same[file.id] = seen[file.id]
+    return same
+
+
 def _path_condition(globs: Sequence[str]) -> Any:
     """Narrow the paths in SQL by the start of each glob; the globs decide in Python."""
     starts = {like_escape(literal_prefix(glob)) + "%" for glob in globs}
@@ -141,67 +170,56 @@ def unknown_files(session: Session, project_id: int, file_ids: Collection[int]) 
     return sorted(set(file_ids) - set(found))
 
 
-def forget(
-    session: Session,
-    project_id: int,
-    *,
-    file_ids: Collection[int] | None = None,
-    path: str | None = None,
-) -> int:
-    """Have files analysed again that did not change, before all others.
+def rows_to_ask_for(
+    session: Session, project_id: int, *, file_ids: Collection[int] = (), path: str | None = None
+) -> list[int]:
+    """The analyses of these live files, and of those matching the glob, by row id."""
+    wanted = set(file_ids)
+    return [
+        row_id
+        for row_id, file_id, file_path in _rows(session, project_id)
+        if file_id in wanted or (path is not None and glob_match(file_path, path))
+    ]
 
-    What was found stays until then.
 
-    Args:
-        session: a session in a write transaction; the caller commits.
-        project_id: the project.
-        file_ids: these files.
-        path: and those matching this glob.
+def rows_with_old_settings(
+    session: Session, project_id: int, config: FileAnalysisConfig
+) -> list[int]:
+    """The analyses made with other settings than now, except those marked already."""
+    marked = [*_current(config), ASKED_FOR, OLD_SETTINGS]
+    query = select(FileAnalysis.id).join(File, File.id == FileAnalysis.file_id)
+    query = query.where(File.project_id == project_id, FileAnalysis.config_hash.not_in(marked))
+    return list(session.scalars(query))
 
-    Returns:
-        How many files are to be analysed again.
-    """
-    rows = session.execute(
+
+def rows_not_selected(
+    session: Session, project_id: int, config: FileAnalysisConfig | None
+) -> list[int]:
+    """The analyses of live files that the config no longer selects (None: all)."""
+    rows = _rows(session, project_id)
+    return [row_id for row_id, _, path in rows if config is None or not config.selects(path)]
+
+
+def _rows(session: Session, project_id: int) -> Iterator[tuple[int, int, str]]:
+    query = (
         select(FileAnalysis.id, File.id, File.path)
         .join(File, File.id == FileAnalysis.file_id)
         .where(File.project_id == project_id, File.deleted_at.is_(None))
     )
-    wanted = set(file_ids or ())
-    ids = [
-        row_id
-        for row_id, file_id, file_path in rows
-        if file_id in wanted or (path is not None and glob_match(file_path, path))
-    ]
-    for start in range(0, len(ids), _BATCH):
-        batch = FileAnalysis.id.in_(ids[start : start + _BATCH])
-        session.execute(update(FileAnalysis).where(batch).values(config_hash=ASKED_FOR))
-    return len(ids)
+    for row in session.execute(query.execution_options(yield_per=1000)):
+        yield row[0], row[1], row[2]
 
 
-def mark_old_settings(session: Session, project_id: int, config: FileAnalysisConfig) -> int:
-    """Mark the analyses made with other settings than now, so that they show as out of date."""
-    current = [_hash_at(config, i) for i in range(len(config.file_patterns) + 1)]
-    files = select(File.id).where(File.project_id == project_id)
-    marked = session.execute(
-        update(FileAnalysis)
-        .where(FileAnalysis.file_id.in_(files))
-        .where(FileAnalysis.config_hash.not_in([*current, ASKED_FOR, OLD_SETTINGS]))
-        .values(config_hash=OLD_SETTINGS)
-        .execution_options(synchronize_session=False)
-    )
-    return cast(Any, marked).rowcount
+def mark(session: Session, rows: Collection[int], why: str) -> None:
+    """Have these files analysed again: ``why`` is ``ASKED_FOR`` (first) or ``OLD_SETTINGS``.
+
+    What was found stays until then.
+    """
+    query = update(FileAnalysis).where(FileAnalysis.id.in_(rows)).values(config_hash=why)
+    session.execute(query.execution_options(synchronize_session=False))
 
 
-def drop_unselected(session: Session, project_id: int, config: FileAnalysisConfig | None) -> int:
-    """Delete the analyses of live files that the config no longer selects (None: all)."""
-    rows = session.execute(
-        select(FileAnalysis.id, File.path)
-        .join(File, File.id == FileAnalysis.file_id)
-        .where(File.project_id == project_id, File.deleted_at.is_(None))
-    )
-    ids = [row_id for row_id, path in rows if config is None or not config.selects(path)]
-    for start in range(0, len(ids), _BATCH):
-        session.execute(
-            delete(FileAnalysis).where(FileAnalysis.id.in_(ids[start : start + _BATCH]))
-        )
-    return len(ids)
+def drop(session: Session, rows: Collection[int]) -> None:
+    """Delete these analyses."""
+    query = delete(FileAnalysis).where(FileAnalysis.id.in_(rows))
+    session.execute(query.execution_options(synchronize_session=False))

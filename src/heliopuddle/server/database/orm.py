@@ -327,6 +327,8 @@ class AnalysisProgress(Base):
     total: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     position: Mapped[str | None] = mapped_column(String(2048), nullable=True)
     counts: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    # Files that are not as indexed, by id, with what was indexed: left out until that changes.
+    left_out: Mapped[dict[str, str] | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     flow_run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     updated_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)

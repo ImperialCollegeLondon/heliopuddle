@@ -14,13 +14,14 @@ from sqlalchemy import select
 
 from heliopuddle.sandbox import LimitExceeded
 from heliopuddle.server.context import AppContext
-from heliopuddle.server.database.orm import FileAnalysis
+from heliopuddle.server.database.orm import AnalysisProgress, FileAnalysis, utcnow
 from heliopuddle.server.models import analysis as analysis_db
 from heliopuddle.server.models.run_state import shown_state
 from heliopuddle.server.schemas import FileAnalysisRead
 from heliopuddle.server.services import analysis, analysis_run
 from heliopuddle.server.services.analysis import analyse_files
 from heliopuddle.server.services.analysis_run import AnalysisRun
+from heliopuddle.server.services.analysis_submit import ask_for_files, submit_analysis_runs
 from heliopuddle.server.services.index import index
 from heliopuddle.server.services.index_models import StorageUnavailableError
 from heliopuddle.storage import StorageLocation
@@ -176,10 +177,8 @@ def test_files_asked_for_come_first(demo: AppContext, store: Path, reads: list[s
     analyse_files.fn("demo")
     add(store, "c.csv", GOOD)
     reads.clear()
-    with demo.write_session() as session:
-        ids = [by_path(demo, "a.csv").id]
-        assert analysis_db.forget(session, 1, file_ids=ids) == 1
-        assert analysis_db.forget(session, 1, path="zzz/**") == 0
+    ask_for_files(demo, 1, [by_path(demo, "a.csv").id], None)
+    ask_for_files(demo, 1, [], "zzz/**")
     assert by_path(demo, "a.csv").analysis.out_of_date  # type: ignore[union-attr]
     analyse_files.fn("demo")
     assert reads == ["a.csv", "c.csv"]
@@ -192,12 +191,15 @@ def test_files_no_longer_in_config_lose_their_analysis(
     add(store, "a/x.csv", GOOD)
     add(store, "b/x.csv", GOOD)
     analyse_files.fn("demo")
-    with demo.write_session() as session:
-        assert analysis_db.drop_unselected(session, 1, config(paths_to_match=["a/**"])) == 1
+    demo.projects["demo"].file_analysis = config(paths_to_match=["a/**"])
+    submit_analysis_runs(demo)
     assert analysis_of(demo, "b/x.csv") is None
     assert analysis_of(demo, "a/x.csv") is not None
-    with demo.write_session() as session:
-        assert analysis_db.drop_unselected(session, 1, None) == 1
+    demo.projects["demo"].file_analysis = None
+    submit_analysis_runs(demo)
+    assert analysis_of(demo, "a/x.csv") is None
+    with demo.sessionmaker() as session:
+        assert analysis_db.get_progress(session, 1) is None
 
 
 @pytest.mark.req("ANA-01")
@@ -261,13 +263,13 @@ def test_a_run_makes_room_for_more_urgent_work(
 
 @pytest.mark.req("ANA-08")
 def test_progress_that_stops_moving_is_shown_as_stalled(demo: AppContext) -> None:
-    from heliopuddle.server.database.orm import utcnow
-
     now = utcnow()
     assert shown_state("running", now, now) == "running"
     assert shown_state("running", now - timedelta(minutes=6), now) == "stalled"
     assert shown_state("retrying", now - timedelta(minutes=6), now) == "retrying"
     assert shown_state(None, None, now) == "never"
+    waits = AnalysisProgress(status="waiting", updated_at=now - timedelta(minutes=30))
+    assert analysis_db.analysis_state(waits, now) == "waiting"  # for the runs of other projects
 
 
 # --- problems --------------------------------------------------------------------------
@@ -359,7 +361,11 @@ def test_a_result_for_replaced_content_is_not_saved(demo: AppContext, store: Pat
 
 @pytest.mark.req("ANA-06")
 def test_storage_that_does_not_answer_is_tried_again_later(
-    demo: AppContext, store: Path, reads: list[str], monkeypatch: pytest.MonkeyPatch
+    demo: AppContext,
+    store: Path,
+    reads: list[str],
+    started: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     for i in range(3):
         add(store, f"{i}.csv", GOOD)
@@ -367,16 +373,25 @@ def test_storage_that_does_not_answer_is_tried_again_later(
     def down(self: StorageLocation) -> bool:
         raise ConnectionError("no route")
 
+    def progress() -> tuple[str | None, int]:
+        with demo.sessionmaker() as session:
+            row = analysis_db.get_progress(session, 1)
+            assert row is not None and row.counts is not None
+            assert "no route" in (row.error or "")
+            return row.status, row.counts["skipped"]
+
     with monkeypatch.context() as patch:
         patch.setattr(StorageLocation, "check_root", down)
+        for attempt in range(3):  # each run ends, so that other projects get their turn
+            assert analyse_files.fn("demo", attempt=attempt).stopped == "failed"
+            assert started[-1]["attempt"] == attempt + 1
+            delay = started[-1]["at"] - utcnow()
+            assert timedelta(minutes=4) < delay <= timedelta(minutes=5)
+            assert progress() == ("retrying", 0)
         with pytest.raises(StorageUnavailableError, match="no route"):
-            analyse_files.fn("demo")
-    assert reads == []
-    with demo.sessionmaker() as session:
-        progress = analysis_db.get_progress(session, 1)
-        assert progress is not None
-        assert progress.status == "failed"
-        assert "no route" in (progress.error or "")
+            analyse_files.fn("demo", attempt=3)
+    assert (len(started), reads) == (3, [])
+    assert progress() == ("failed", 0)
     assert analysis_of(demo, "0.csv") is None  # not the file's fault
     assert analyse_files.fn("demo").analysed == 3
 
@@ -389,8 +404,7 @@ def test_storage_without_local_paths_is_read_through_a_copy(
     monkeypatch.setattr(analysis_run.backends, "local_path", lambda fs, path: None)
     assert analyse_files.fn("demo").with_issues == 1
     demo.settings.analysis_max_bytes = 10  # type: ignore[assignment]
-    with demo.write_session() as session:
-        analysis_db.forget(session, 1, path="**")
+    ask_for_files(demo, 1, [], "**")
     assert analyse_files.fn("demo").failed == 1
     found = analysis_of(demo, "a.csv")
     assert found is not None
@@ -453,10 +467,13 @@ def test_analyses_with_other_settings_show_as_out_of_date(
     same = demo.projects["demo"].file_analysis
     assert same is not None
     other = same.model_copy(update={"nan_sentinel": -5.0})
-    with demo.write_session() as session:
-        assert analysis_db.mark_old_settings(session, 1, same) == 0
-        assert analysis_db.mark_old_settings(session, 1, other) == 1
-        assert analysis_db.mark_old_settings(session, 1, other) == 0
+    with demo.sessionmaker() as session:
+        assert analysis_db.rows_with_old_settings(session, 1, same) == []
+        assert len(analysis_db.rows_with_old_settings(session, 1, other)) == 1
+    demo.projects["demo"].file_analysis = other
+    submit_analysis_runs(demo)
+    with demo.sessionmaker() as session:
+        assert analysis_db.rows_with_old_settings(session, 1, other) == []  # marked
     found = analysis_of(demo, "a.csv")
     assert found is not None
     assert (found.out_of_date, found.record_count) == (True, len(GOOD))

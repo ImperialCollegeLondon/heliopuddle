@@ -26,12 +26,13 @@ from heliopuddle.server.schemas.analysis import AnalysisCounts
 from heliopuddle.server.services.analysis_names import ANALYSIS_FLOW
 from heliopuddle.server.services.analysis_run import AnalysisRun
 from heliopuddle.server.services.analysis_submit import submit
+from heliopuddle.server.services.index_models import StorageUnavailableError
 from heliopuddle.server.services.rule_lookup import _project_id
 
 LOOK_EVERY_S = 30.0
 """How often a run looks whether other work waits for its place."""
 MAKE_ROOM = timedelta(minutes=1)
-"""When the next run starts after one that made room."""
+"""When the next run starts after one that made room, or if other projects may wait."""
 LATE_WITHIN = timedelta(hours=1)
 """Runs that are late for longer do not wait for a place: nothing serves them."""
 MORE_URGENT = (
@@ -43,7 +44,7 @@ MORE_URGENT = (
     "reconcile",
 )
 
-Stopped = Literal["finished", "time", "made room"]
+Stopped = Literal["finished", "time", "made room", "failed"]
 
 
 class AnalysisSummary(AnalysisCounts):
@@ -59,28 +60,28 @@ class AnalysisSummary(AnalysisCounts):
         return self.stopped != "finished"
 
 
-@flow(
-    name=ANALYSIS_FLOW,
-    flow_run_name="analyse-{project}",
-    retries=RETRIES,
-    retry_delay_seconds=RETRY_DELAY.total_seconds(),
-)
-def analyse_files(project: str) -> AnalysisSummary:
+@flow(name=ANALYSIS_FLOW, flow_run_name="analyse-{project}")
+def analyse_files(project: str, attempt: int = 0) -> AnalysisSummary:
     """Analyse the project's new and changed files: their times, gaps and bad data.
 
     A file that cannot be analysed is reported on its page and does not stop
-    the others. If a storage location does not answer, Prefect tries the run
-    again three times, five minutes apart.
+    the others. If a storage location does not answer, or anything else goes
+    wrong, this run ends and another is scheduled 5 minutes later, up to three
+    times. (With the retries of a flow, it would keep its place, and all other
+    projects waiting.)
 
     Args:
         project: project name.
+        attempt: how many runs in a row failed before this one.
 
     Returns:
         The counts so far.
 
     Raises:
         LookupError: the project is not in config.
-        StorageUnavailableError: a storage location with files to analyse does not answer.
+        StorageUnavailableError: a storage location with files to analyse still does not
+            answer at the last attempt.
+        Exception: whatever else went wrong at the last attempt.
     """
     ctx = get_context()
     cfg = ctx.projects.get(project)
@@ -102,7 +103,7 @@ def analyse_files(project: str) -> AnalysisSummary:
         analysis_pass,
         flow_run_id=str(flow_run.id) if flow_run.id else None,
     )
-    stopped = _run(ctx, run)
+    stopped = _run(ctx, run, attempt)
     summary = AnalysisSummary(
         project=project, runs=analysis_pass.runs, stopped=stopped, **run.counts.model_dump()
     )
@@ -112,11 +113,11 @@ def analyse_files(project: str) -> AnalysisSummary:
         summary.analysed, summary.with_issues, summary.failed, summary.skipped,
     )  # fmt: skip
     if summary.remaining:
-        _start_next(run, stopped)
+        _start_next(run, stopped, attempt)
     return summary
 
 
-def _run(ctx: AppContext, run: AnalysisRun) -> Stopped:
+def _run(ctx: AppContext, run: AnalysisRun, attempt: int) -> Stopped:
     try:
         run.count_files()
         run.save()
@@ -129,12 +130,18 @@ def _run(ctx: AppContext, run: AnalysisRun) -> Stopped:
             analysis_db.finish_pass(session, run.project_id, run.analysis_pass, run.flow_run_id)
         return "finished"
     except Exception as error:
-        retried = bool(flow_run.id) and (flow_run.run_count or 0) <= RETRIES
+        again = attempt < RETRIES
         try:
-            run.save("retrying" if retried else "failed", short_error(error))
+            run.save("retrying" if again else "failed", short_error(error))
         except Exception:
             get_run_logger().warning("the failure could not be recorded", exc_info=True)
-        raise
+        if not again:
+            raise
+        expected = isinstance(error, StorageUnavailableError)
+        get_run_logger().warning(
+            "%s; trying again in %s", short_error(error), RETRY_DELAY, exc_info=not expected
+        )
+        return "failed"
 
 
 def _work(run: AnalysisRun) -> Stopped:
@@ -183,8 +190,21 @@ def _others_wait() -> bool:
         return False
 
 
-def _start_next(run: AnalysisRun, stopped: Stopped) -> None:
-    """Start the run that continues; if this fails, the next change or start does."""
+def _start_next(run: AnalysisRun, stopped: Stopped, attempt: int) -> None:
+    """Start the run that continues; if this fails, the next change or start does.
+
+    Prefect lets a run that waits for its turn try again every 30 seconds. So the
+    next run of this project starts a minute later if others may be waiting:
+    else it would always be first.
+    """
+    others = any(
+        cfg.file_analysis is not None
+        for name, cfg in run.ctx.projects.items()
+        if name != run.project
+    )
+    delay = MAKE_ROOM if stopped == "made room" or others else None
+    if stopped == "failed":
+        delay = RETRY_DELAY
     analysis_pass = run.analysis_pass
     started = int(analysis_pass.started_at.timestamp() * 1e6)
     try:
@@ -192,7 +212,8 @@ def _start_next(run: AnalysisRun, stopped: Stopped) -> None:
             run.project,
             run.project_id,
             key=f"analysis-p{run.project_id}-{started}-{analysis_pass.runs}",
-            at=utcnow() + MAKE_ROOM if stopped == "made room" else None,
+            at=utcnow() + delay if delay else None,
+            attempt=attempt + 1 if stopped == "failed" else 0,
         )
     except Exception:
         get_run_logger().exception(

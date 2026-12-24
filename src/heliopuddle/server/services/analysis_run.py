@@ -6,11 +6,15 @@ import errno
 import os
 import re
 import tempfile
+from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from time import monotonic
 from typing import Any, Literal
+
+from sqlalchemy.exc import StatementError
 
 from heliopuddle.config.models import FileAnalysisConfig
 from heliopuddle.preview import error_message
@@ -33,7 +37,9 @@ PRELOAD = ("heliopuddle.analysis.readers",)
 SAVE_EVERY_S = 5.0
 LOG_EVERY_S = 60.0
 BATCH = 50
-"""Files selected at once: what a person asks for waits for no more than these."""
+"""Files handed to the flow at once."""
+LOOK_EVERY_S = 10.0
+"""How often a run looks for files that a person asked for meanwhile."""
 
 
 class TooLargeError(Exception):
@@ -76,6 +82,14 @@ def _is_storage_error(text: str) -> bool:
     return found is not None and int(found[1]) in _STORAGE_ERRNOS
 
 
+def _same_time(a: datetime | None, b: datetime | None) -> bool:
+    """Whether two times of a file agree. Some stores list fractions of a second that they leave
+    out when asked about one file."""
+    if a is None or b is None or (a.microsecond and b.microsecond):
+        return a == b
+    return abs(a - b) < timedelta(seconds=1)
+
+
 def _reason(error: Exception) -> str:
     """The kind of error: its text may name the backend."""
     return error.kind if isinstance(error, _Unreadable) else type(error).__name__
@@ -102,6 +116,10 @@ class AnalysisRun:
         """Storage locations that do not answer, with the error."""
         self._stores: dict[str, StorageLocation] = {}
         self._tried: set[int] = set()
+        self._left: deque[int] = deque()
+        """Files to analyse, chosen at once: choosing takes seconds when there are many."""
+        self._asked: deque[int] = deque()
+        """Files that a person asked for since."""
         settings = ctx.settings
         self._deadline = monotonic() + settings.analysis_max_run_time.total_seconds()
         self._limits = Limits(
@@ -109,13 +127,31 @@ class AnalysisRun:
             settings.analysis_timeout.total_seconds(),
             background=True,
         )
-        self._saved = self._logged = monotonic()
+        self._saved = self._logged = self._looked = monotonic()
         analysis_pass.runs += 1
 
     # --- which files ------------------------------------------------------------------
 
-    def next_files(self, limit: int | None = BATCH) -> list[int]:
-        """The next files to analyse that this run has not tried; empty when it is done."""
+    def next_files(self) -> list[int]:
+        """The next files to analyse that this run has not tried; empty when it is done.
+
+        What a person asked for meanwhile comes first.
+        """
+        if monotonic() - self._looked >= LOOK_EVERY_S:
+            self._asked = deque(self._choose(asked_for=True))
+            self._looked = monotonic()
+        while True:
+            if not self._asked and not self._left:
+                self._left.extend(self._choose())
+            files = self._asked or self._left
+            if not files:
+                return []
+            batch = [files.popleft() for _ in range(min(BATCH, len(files)))]
+            # Some may have been analysed since they were chosen, as someone asked for them.
+            if new := [file_id for file_id in batch if file_id not in self._tried]:
+                return new
+
+    def _choose(self, *, asked_for: bool = False) -> list[int]:
         available_on = [
             loc.name
             for loc in self.ctx.projects[self.project].storage_locations
@@ -128,14 +164,20 @@ class AnalysisRun:
                 self.config,
                 storage_locations=available_on,
                 failed_before=self.analysis_pass.started_at,
-                skip=self._tried,
-                limit=limit,
+                skip=self._tried | self.analysis_pass.left_out.keys(),
+                asked_for=asked_for,
             )
 
     def count_files(self) -> None:
-        """Set the total: what was done, and all that is left."""
+        """Choose the files, and set the total: what was done, and all that is left."""
+        with self.ctx.sessionmaker() as session:
+            self.analysis_pass.left_out = analysis_db.still_as_indexed(
+                session, self.analysis_pass.left_out
+            )
+        self.counts.skipped = len(self.analysis_pass.left_out)
+        self._left = deque(self._choose())
         done = self.counts.analysed + self.counts.failed + self.counts.skipped
-        self.analysis_pass.total = done + len(self.next_files(limit=None))
+        self.analysis_pass.total = done + len(self._left)
 
     def out_of_time(self) -> bool:
         """Whether to stop now. Never before a file was handled: every run gets further."""
@@ -173,13 +215,16 @@ class AnalysisRun:
         self._tried.add(file_id)
         with self.ctx.sessionmaker() as session:
             row = models.get_file(session, file_id)
-            file = models.to_file_read(row) if row is not None and row.deleted_at is None else None
-        if file is None:
-            return
+            if row is None or row.deleted_at is not None:
+                return
+            file, seen = models.to_file_read(row), analysis_db.as_indexed(row)
         self.analysis_pass.position = file.path
         self._save_if_due()
         found = self._read(file)
+        if found is None and self._waits_for_storage(file):
+            return
         if found is None or not self._save_result(file, found):
+            self.analysis_pass.left_out[file_id] = seen
             self.counts.skipped += 1
             return
         if found.error:
@@ -190,7 +235,24 @@ class AnalysisRun:
         issues = ("has_gaps", "has_bad_data", "has_missing_data")
         self.counts.with_issues += any(found.values.get(name) for name in issues)
 
+    def _waits_for_storage(self, file: FileRead) -> bool:
+        """Whether the file has a copy where nothing answers: it is analysed when it does."""
+        return any(
+            copy.state == FileState.AVAILABLE and copy.storage_location in self.unavailable
+            for copy in file.storage_locations
+        )
+
     def _save_result(self, file: FileRead, found: _Found) -> bool:
+        """Save what was found, or, if the database refuses it, that it could not be saved."""
+        try:
+            return self._write_result(file, found)
+        except (StatementError, ValueError) as error:
+            logger.exception("%s: the result could not be saved", file.path)
+            found.values, found.try_again = {}, False
+            found.error = f"The result could not be saved ({type(error).__name__})."
+            return self._write_result(file, found)
+
+    def _write_result(self, file: FileRead, found: _Found) -> bool:
         pattern = self.config.pattern_for(file.path)
         with self.ctx.write_session() as session:
             return analysis_db.save_result(
@@ -255,6 +317,8 @@ class AnalysisRun:
         except Exception as root_error:
             error = root_error
         self.unavailable[name] = short_error(error)
+        self._asked.clear()
+        self._left.clear()  # choose again, without the files that are only there
         logger.warning("storage location %s does not answer: %s", name, self.unavailable[name])
         return True
 
@@ -285,7 +349,7 @@ class AnalysisRun:
             info = store.info(path)
         except FileNotFoundError:
             raise _Changed from None
-        if info.size != copy.size or info.mtime != copy.mtime:
+        if info.size != copy.size or not _same_time(info.mtime, copy.mtime):
             raise _Changed
 
     def _run(self, local_path: str, path: str, root: str | None) -> dict[str, Any]:
@@ -312,12 +376,14 @@ class AnalysisRun:
             raise too_large
         suffix = os.path.splitext(path)[1].lower()
         with tempfile.NamedTemporaryFile(prefix="hp-analysis-", suffix=suffix) as temporary:
-            copied = 0
+            copied, started = 0, monotonic()
             with store.open_read(path) as source:
                 while chunk := source.read(CHUNK_SIZE):
                     copied += len(chunk)
                     if copied > limit:
                         raise too_large
+                    if monotonic() - started > self._limits.timeout:
+                        raise _Unreadable("CopyTimeout", "copying it took too long")
                     temporary.write(chunk)
                     self._save_if_due()
             temporary.flush()
@@ -327,7 +393,7 @@ class AnalysisRun:
         """Raise if files were left because their storage location does not answer.
 
         Raises:
-            StorageUnavailableError: Prefect then tries the run again.
+            StorageUnavailableError: another run then tries again.
         """
         if not self.unavailable:
             return

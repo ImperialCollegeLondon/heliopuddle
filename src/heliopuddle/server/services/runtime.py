@@ -185,6 +185,12 @@ class EmbeddedPrefectServer:
             if k != "PREFECT_API_URL" and not k.upper().startswith("HELIOPUDDLE_")
         }
         env["PREFECT_HOME"] = str(self.home)
+        # In memory (the default), a server that is killed never frees the slots its runs held:
+        # nothing that needs the same lock would run again. On disk, they expire in 5 minutes.
+        env.setdefault(
+            "PREFECT_SERVER_CONCURRENCY_LEASE_STORAGE",
+            "prefect.server.concurrency.lease_storage.filesystem",
+        )
         env["PREFECT_SERVER_API_HOST"] = self.host
         env["PREFECT_SERVER_API_PORT"] = str(self.port)
         return env

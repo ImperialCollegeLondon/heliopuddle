@@ -187,7 +187,10 @@ handling and `StartupError` are in `server/serving.py`) runs, in one process:
      fails.
    - unset → start `prefect server start` as a child process (own session, and
      on Linux it receives SIGTERM if hp dies) with `PREFECT_HOME` at
-     `{DATA_DIR}/prefect` and its log in `{DATA_DIR}/prefect/server.log`; wait
+     `{DATA_DIR}/prefect` and its log in `{DATA_DIR}/prefect/server.log`. Its
+     concurrency leases are files there too
+     (`PREFECT_SERVER_CONCURRENCY_LEASE_STORAGE`): with Prefect's default, in
+     memory, a server that is killed never frees the slots its runs held. Wait
      for `/health`; set `PREFECT_API_URL` in the environment and refresh
      Prefect's process-wide settings so every thread and child process uses it.
    - install the Prefect block resolver (`server/services/blocks.py`) and

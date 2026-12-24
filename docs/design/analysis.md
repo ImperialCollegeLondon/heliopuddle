@@ -94,18 +94,23 @@ project that has one waiting. A thousand uploads start one run.
 
 The hash in the row is that of the file record. If the store holds other content
 (size or modification time differ), the file is left: the next index sees the
-change and starts an analysis.
+change and starts an analysis. Until then it is left out: `left_out` of the
+progress row holds what the index knew of it, so that it neither comes first in
+every run nor waits longer than it must. Times are the same if they agree to the
+second and one has no fraction: some stores list more digits than they give for
+a single file.
 
 ## A run
 
 ```
-count what is left
-while there are files:                        50 at a time
-    stop if 15 minutes are over               -> next run at once
+choose the files that are left                 once: it takes seconds for 500,000
+while there are files:
+    stop if 15 minutes are over               -> next run
+    every 10 s: files a person asked for come first
     every 30 s: stop if urgent work is late   -> next run in 1 minute
     read the file in a limited child process
     save the result, if the file is still the same
-storage did not answer and files were left?   -> fail; Prefect tries again
+storage did not answer and files were left?   -> next run in 5 minutes, 3 times
 ```
 
 - **Lowest priority.** The deployment runs one flow at a time for all projects.
@@ -113,6 +118,11 @@ storage did not answer and files were left?   -> fail; Prefect tries again
   verify, delete or reconcile run is `Late`, and leaves if so. The child process
   runs at `nice 19`. No storage location is locked: reading does no harm to
   others, and a change while reading is noticed afterwards.
+- **Taking turns.** Prefect lets a run that finds no place try again every 30
+  seconds. So with several projects the next run of the same project starts a
+  minute later, and one that waits comes first. For the same reason a failed run
+  ends and submits another: with the retries of a flow it would keep the place
+  while it sleeps.
 - **Limits.** The child ([`sandbox.py`](../../src/heliopuddle/sandbox.py), shared
   with [previews](preview.md#the-cdf-and-parquet-sandbox)) may use
   `HELIOPUDDLE_ANALYSIS_MEMORY` beyond its libraries and
@@ -125,8 +135,10 @@ storage did not answer and files were left?   -> fail; Prefect tries again
 |---|---|
 | The content cannot be read, or needs more than the limits | Kept as `error` on the file. Tried again when the file or its settings change, or on request |
 | The file cannot be read now (permission, I/O) | The same, but every later analysis tries it once |
-| The storage location does not answer | Its files are left, the others done, then the run fails and Prefect tries it again 3 times, 5 minutes apart |
+| The storage location does not answer | Its files are left and the others done. Another run follows 5 minutes later, up to 3 times; the last one fails |
+| The database refuses a result | Kept as `error` on the file, and the next file follows |
 | The run crashes | The next one starts with what is left |
+| The server is killed | Its place becomes free 5 minutes later (the lease is on disk), and the run submitted at the start goes on |
 
 ## Tables
 

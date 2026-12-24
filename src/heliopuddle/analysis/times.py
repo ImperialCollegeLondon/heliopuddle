@@ -44,7 +44,7 @@ def _from_seconds(seconds: np.ndarray, nanoseconds: np.ndarray | float = 0.0) ->
     whole = np.where(known, seconds, 0).astype("int64") * 1_000_000_000
     found = whole + np.round(np.where(known, nanoseconds, 0)).astype("int64")
     times = found.astype("datetime64[ns]")
-    times[~known] = np.datetime64("NaT")
+    times[~known] = np.datetime64("NaT", "ns")
     return times
 
 
@@ -62,7 +62,7 @@ def number_times(values: np.ndarray, name: str, result: AnalysisResult) -> np.nd
         return None
     size = float(np.median(np.abs(values[known].astype(float))))
     if size >= 1e17 and any(word in name.lower() for word in ("epoch", "tt2000")):
-        times = np.full(len(values), np.datetime64("NaT"), dtype="datetime64[ns]")
+        times = np.full(len(values), np.datetime64("NaT", "ns"), dtype="datetime64[ns]")
         times[known] = cdf_times(values[known].astype("int64"), CDF_TT2000)
         return times
     if 6e13 <= size < 7e13:
@@ -112,5 +112,5 @@ def in_range(times: pd.Series) -> np.ndarray:
         times = times.dt.tz_convert("UTC").dt.tz_localize(None)
     found = times.to_numpy(copy=True)
     with np.errstate(invalid="ignore"):
-        found[(found < _FIRST) | (found >= _LAST)] = np.datetime64("NaT")
+        found[(found < _FIRST) | (found >= _LAST)] = np.datetime64("NaT", "ns")
     return found.astype("datetime64[ns]")

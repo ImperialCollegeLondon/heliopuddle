@@ -92,8 +92,14 @@ def test_file_analysis_on_postgres(ctx: AppContext) -> None:
             assert ([f.id for f in files], total) == (expected, len(expected)), wanted
 
     with ctx.write_session() as session:
-        assert analysis.forget(session, 1, path="h_k/*") == 1
+        rows = analysis.rows_to_ask_for(session, 1, path="h_k/*")
+        assert len(rows) == 1
+        analysis.mark(session, rows, analysis.ASKED_FOR)
     with ctx.sessionmaker() as session:
         assert analysis.files_to_analyse(session, 1, CONFIG) == [ids[2], ids[5]]
+        assert analysis.files_to_analyse(session, 1, CONFIG, asked_for=True) == [ids[2]]
     with ctx.write_session() as session:
-        assert analysis.drop_unselected(session, 1, None) == 3
+        rows = analysis.rows_not_selected(session, 1, None)
+        assert len(rows) == 3
+        analysis.drop(session, rows)
+        assert analysis.rows_not_selected(session, 1, None) == []

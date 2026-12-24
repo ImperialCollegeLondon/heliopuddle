@@ -191,8 +191,9 @@ triggered.
 One row per project: the unfinished analysis, if any, and the result of the last
 finished one. The columns are those of `index_progress` that apply (`pass_started_at`,
 `runs`, `total`, `position`, `counts`, `status`, `flow_run_id`, `updated_at`,
-`error`, `last_result`). It only describes: what is left to do follows from
-`file_analysis`.
+`error`, `last_result`), and `left_out`: the files whose content was not what the
+index knew, by id, with a short hash of that. Otherwise it only describes: what is
+left to do follows from `file_analysis`.
 
 ## Copy states
 

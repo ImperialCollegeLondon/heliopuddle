@@ -30,7 +30,6 @@ data files have gaps or bad data and what is in each file.
 | 7 | Read in the worker process | Read in a child process with limits | One broken file could take the worker down |
 | 8 | Failed files were tried again by every run | Again when the file or the settings change, or on request | The same failure would be repeated for ever |
 | 9 | A re-analysis only when the file changed | Also when its settings changed | Otherwise a new range or column applies only to new files |
-
 | 10 | Numbers as times: CDF times only in a column called `epoch`, otherwise nanoseconds since 1970 | Judged by their size, and unknown if they could be two kinds | CDF times under another name were dated 30 years early, without a word |
 | 11 | ISO times read in the form of the first row | Every ISO form in one column | Rows with whole seconds among fractions had no time, which hid gaps |
 | 12 | One time outside 1678 to 2261 failed a CSV or Parquet file | That record has no time, with a note | As in a CDF |
@@ -52,3 +51,21 @@ out of order (change 2), the years of 3 CSV files with CDF times under another n
 `false` for null (change 18). Unit tests per rule; flow tests of every failure; an integration test with real
 Prefect and one with Postgres; a browser test of the pages; then the pull request image on a test
 environment.
+
+## Adversarial review
+
+Three reviews tried to break it: the analyser, the pages with API and client, and the runs with the
+database. What they found is fixed and has tests. The worst:
+
+| Found | Now |
+|---|---|
+| A server killed during an analysis held the only place for ever: no analysis ever again | The embedded Prefect keeps its leases on disk; they expire in 5 minutes. This was so for the locks of indexing, too |
+| 0.8 s per file in a real run, 24 ms in tests | 24 ms: what a child process needs is loaded once |
+| A storage location that did not answer stopped the analysis of every project for 15 minutes | The run ends, and another tries later |
+| A project with many files overtook all others at the end of every run | They take turns |
+| Files that changed before they were indexed kept runs going without an end | Left out until they are indexed |
+| Choosing the next 50 of 500,000 files took 2.5 s each time | Chosen once per run |
+| Times under another name than `epoch` were off by 30 years or missing | Change 10 to 12 above |
+
+Left as it is: a file that matches no pattern is only checked for gaps; one with a single record counts as
+having none; a damaged file that never ends to be read is given up after `HELIOPUDDLE_ANALYSIS_TIMEOUT`.

@@ -70,6 +70,7 @@ def upgrade() -> None:
         _count("total"),
         sa.Column("position", sa.String(2048), nullable=True),
         sa.Column("counts", sa.JSON(), nullable=True),
+        sa.Column("left_out", sa.JSON(), nullable=True),
         sa.Column("status", sa.String(16), nullable=True),
         sa.Column("flow_run_id", sa.String(36), nullable=True),
         sa.Column("updated_at", _TIME, nullable=True),

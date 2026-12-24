@@ -5,7 +5,8 @@
 unset, it starts an embedded Prefect server child process (`PREFECT_HOME`
 under the data dir), waits for `/health`, and stops it on exit. When
 `PREFECT_API_URL` is set and `{url}/health` fails, startup exits non-zero with
-a clear message.
+a clear message. The embedded server keeps the leases of its concurrency limits
+on disk, so that the slots of runs that were killed with it become free again.
 *Verify:* integration tests for both cases.
 
 **SVC-02 (M1)** The Prefect task `verify_file(file_storage_location_id)` re-hashes

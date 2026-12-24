@@ -15,7 +15,7 @@ from heliopuddle.server.auth.roles import ROLE_DELETER, ROLE_OPERATOR
 from heliopuddle.server.context import AppContext
 from heliopuddle.server.models import analysis as analysis_db
 from heliopuddle.server.schemas import AnalysisRunRequest, RunInfo, RunSubmission
-from heliopuddle.server.services import rule_control, runs
+from heliopuddle.server.services import analysis_submit, rule_control, runs
 
 router = APIRouter(tags=["runs"])
 
@@ -105,15 +105,15 @@ def submit_run(
 
 def _submit_analysis(ctx: AppContext, project: str, body: AnalysisRunRequest) -> RunInfo:
     """Mark the named files to be analysed again, then submit a run for them and all others."""
-    with ctx.write_session() as session:
+    with ctx.sessionmaker() as session:
         row = models.get_project(session, project)
-        if row is not None and (body.file_ids or body.path):
-            unknown = analysis_db.unknown_files(session, row.id, body.file_ids or ())
-            if unknown:
-                raise HTTPException(status_code=404, detail=f"file {unknown[0]} not found")
-            analysis_db.forget(session, row.id, file_ids=body.file_ids, path=body.path)
-    if row is None:
-        raise HTTPException(status_code=404, detail=f"project {project!r} not found")
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"project {project!r} not found")
+        unknown = analysis_db.unknown_files(session, row.id, body.file_ids or ())
+    if unknown:
+        raise HTTPException(status_code=404, detail=f"file {unknown[0]} not found")
+    if body.file_ids or body.path:
+        analysis_submit.ask_for_files(ctx, row.id, body.file_ids or (), body.path)
     try:
         return runs.submit_analysis_run(project, row.id, settings=ctx.settings)
     except runs.RunSubmitError as e:
