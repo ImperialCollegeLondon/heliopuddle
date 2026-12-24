@@ -5,12 +5,11 @@ typeahead search, a run with JavaScript off, and screenshots at desktop and phon
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+import time
 from pathlib import Path
-from typing import cast
 
 import pytest
-from playwright.sync_api import Browser, Page, Route, expect
+from playwright.sync_api import Browser, Locator, Page, Route, expect
 
 from heliopuddle.client import HelioPuddleClient
 
@@ -262,44 +261,46 @@ def _status_fragment(label: str, problems: int = 40) -> str:
 @pytest.mark.req("UI-17")
 def test_index_status_refreshes_itself(hp_container: HpContainer, browser: Browser) -> None:
     page = browser.new_page(viewport=DESKTOP)
-    answers = iter(["indexing 10%", "indexing 20%", "indexed"])
-    state: dict[str, object] = {"next": lambda: next(answers, "indexed"), "status": 200}
+    page.clock.install()  # so that the test does not sit out the intervals
+    state: dict[str, object] = {"text": "indexing 10%", "status": 200}
 
     def answer(route: Route) -> None:
         if state["status"] == "signed out":
             route.fulfill(status=302, headers={"Location": "/login"})
         elif state["status"] == 200:
-            body = _status_fragment(cast(Callable[[], str], state["next"])())
+            body = _status_fragment(str(state["text"]))
             route.fulfill(status=200, content_type="text/html", body=body)
         else:
             route.fulfill(status=500, body="broken")
 
+    def wait_for(locator: Locator, text: str) -> None:
+        """Let five minutes (the longest interval) pass at a time until ``text`` is shown."""
+        deadline = time.monotonic() + 20
+        while text not in ((locator.text_content() or "") if locator.count() else ""):
+            assert time.monotonic() < deadline, f"{text!r} was not shown"
+            page.clock.fast_forward(360_000)
+            page.wait_for_timeout(50)
+
     page.route("**/index-status?*", answer)
     try:
-        # A short interval from the first request on.
-        page.route(
-            "**/storage/primary",
-            lambda route: route.fulfill(
-                response=(got := route.fetch()),
-                body=re.sub(r'data-refresh="\d+"', 'data-refresh="2"', got.text()),
-            ),
-        )
         page.goto(f"{hp_container.base_url}/projects/{hp_container.project}/storage/primary")
         pill = page.locator("#index-of-primary .pill")
-        expect(pill).to_have_text("indexing 10%", timeout=10_000)
+        wait_for(pill, "indexing 10%")
         # A reader's place in the list of problems survives the refresh.
         page.locator("#index-of-primary summary").click()
         page.locator("#index-of-primary ul").evaluate("list => { list.scrollTop = 200; }")
-        expect(pill).to_have_text("indexing 20%", timeout=10_000)
+        state["text"] = "indexing 20%"
+        wait_for(pill, "indexing 20%")
         expect(page.locator("#index-of-primary summary")).to_be_focused()
         assert page.locator("#index-of-primary ul").evaluate("list => list.scrollTop") == 200
-        expect(pill).to_have_text("indexed", timeout=10_000)
+        state["text"] = "indexed"
+        wait_for(pill, "indexed")
         expect(page.get_by_role("status")).to_have_text("primary: indexed")
         state["status"] = 500
         note = page.locator("#index-of-primary .ix-note")
-        expect(note).to_contain_text("Not updated since", timeout=20_000)
+        wait_for(note, "Not updated since")
         state["status"] = "signed out"
-        expect(note).to_contain_text("You are signed out", timeout=20_000)
+        wait_for(note, "You are signed out")
         assert page.url.endswith("/storage/primary")
     finally:
         page.close()
