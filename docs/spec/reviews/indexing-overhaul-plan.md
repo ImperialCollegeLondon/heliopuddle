@@ -67,6 +67,12 @@ Three reviewers attacked the first version. What they broke, and the rule that c
 | A failed summary artifact ended the chain | It is only logged |
 | Old clients always send `mode`, which the API refused | It is ignored |
 | Restarting the server un-paused the deployment; a run that died while starting blocked indexing on start | Both fixed |
+| Some 40 status requests at once froze the server: each waits for an API request the same process serves | One request per page, at most 4 answered at once |
+| A signed-out page kept its last status without a word, and its requests broke a sign-in in another window | It stops and says so; after errors it says since when it is not up to date |
+| An index of the recent folders hid the problems of the whole one | They stay until the next index of everything (`last_all_result`) |
+| Backend errors were stored with the credentials they quote | They are redacted (STO-16) |
+| Verifying a large file, or listing folders without files, showed as "stopped" and ignored the time limit | Both save progress; a folder is a position too |
+| Refreshing lost the keyboard focus and the place in the list of problems | Both are kept, and changes of state are announced |
 
 Then, on the owner's request: unreadable files are flagged in the catalogue ("Needs attention"),
 failed runs use Prefect's retries, and an empty storage location is an error unless it is new.

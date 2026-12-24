@@ -6,10 +6,11 @@ from datetime import timedelta
 from typing import Any
 
 from heliopuddle.server.schemas import IndexCounts, IndexResult, IndexStatus
+from heliopuddle.server.schemas.indexing import open_problems
 from heliopuddle.server.ui.shared.format import number, relative_time
 
 ACTIVE_REFRESH_S = 5
-IDLE_REFRESH_S = 30
+IDLE_REFRESH_S = 10
 """How often the page asks again (``hp.js``)."""
 
 _PHASES = {
@@ -43,24 +44,27 @@ def index_view(status: IndexStatus) -> dict[str, Any]:
     Args:
         status: the storage location's ``index`` from the API.
     """
-    unfinished = status.started_at is not None
-    counts = status.counts if unfinished else status.last.counts if status.last else None
-    problems = status.problems if unfinished else status.last.problems if status.last else []
-    tone, label = _pill(status)
+    current = status if status.started_at is not None else status.last
+    failed, problems = 0, []
+    if current is not None:
+        failed, problems = open_problems(
+            current.scope, current.counts, current.problems, status.last_all
+        )
+    tone, label = _pill(status, failed)
     return {
         "status": status,
         "tone": tone,
         "label": label,
         "sentence": _sentence(status),
-        "counts": _count_rows(counts) if counts else [],
-        "failed": counts.failed if counts else 0,
+        "counts": _count_rows(current.counts) if current else [],
+        "failed": failed,
         "problems": problems,
         "active": status.state in ("running", "waiting"),
         "refresh": ACTIVE_REFRESH_S if status.state in ("running", "waiting") else IDLE_REFRESH_S,
     }
 
 
-def _pill(status: IndexStatus) -> tuple[str, str]:
+def _pill(status: IndexStatus, problems: int) -> tuple[str, str]:
     if status.state in ("running", "waiting"):
         percent = "" if status.percent is None else f" {status.percent}%"
         return "pending", f"indexing{percent}"
@@ -72,7 +76,7 @@ def _pill(status: IndexStatus) -> tuple[str, str]:
         return "unknown", "index stopped"
     if status.state == "never":
         return "none", "never indexed"
-    if status.last and status.last.counts.failed:
+    if problems:
         return "unknown", "indexed with problems"
     return "available", "indexed"
 
@@ -90,14 +94,22 @@ def _sentence(status: IndexStatus) -> str:
     if status.state == "stalled":
         return (
             f"The last run stopped {relative_time(status.updated_at)} without finishing. "
-            "The next index continues where it stopped."
+            + _continued(status)
         )
     if status.state == "retrying":
         return (
             f"The last run failed {relative_time(status.updated_at)}. "
             "It is tried again within 5 minutes, from where it stopped."
         )
-    return "The last run failed. The next index continues where it stopped."
+    return f"The last run failed {relative_time(status.updated_at)}. {_continued(status)}"
+
+
+def _continued(status: IndexStatus) -> str:
+    """What continues an index that stopped: a schedule for what it looks at, or a person."""
+    recent = status.scope == "recent" and status.recent_schedule
+    if status.schedule or recent:
+        return "The next scheduled index continues where it stopped."
+    return "No schedule continues it: press an index button to go on where it stopped."
 
 
 def _finished(last: IndexResult) -> str:
@@ -118,7 +130,7 @@ def _took(value: timedelta) -> str:
 def _count_rows(counts: IndexCounts) -> list[tuple[str, str]]:
     """The counts worth showing: files checked always, the others when not zero."""
     return [
-        (number(getattr(counts, name)), label)
+        (number(value), "problem" if name == "failed" and value == 1 else label)
         for name, label in _COUNTS.items()
-        if name == "listed" or getattr(counts, name)
+        if (value := getattr(counts, name)) or name == "listed"
     ]

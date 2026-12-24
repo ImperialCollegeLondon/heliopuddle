@@ -5,10 +5,12 @@ typeahead search, a run with JavaScript off, and screenshots at desktop and phon
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from pathlib import Path
+from typing import cast
 
 import pytest
-from playwright.sync_api import Browser, Page, expect
+from playwright.sync_api import Browser, Page, Route, expect
 
 from heliopuddle.client import HelioPuddleClient
 
@@ -238,12 +240,69 @@ def test_storage_pages(hp_container: HpContainer, browser: Browser) -> None:
             page.goto(f"{hp_container.base_url}/projects/{hp_container.project}/storage")
             page.locator('a[href$="/storage/archive"]').first.click()
             expect(page.get_by_role("heading", name="archive", exact=True)).to_be_visible()
-            expect(page.get_by_role("button", name="Index · full")).to_be_visible()
+            expect(page.get_by_role("button", name="Index now")).to_be_visible()
             expect(page.get_by_text("Rules touching archive")).to_be_visible()
             no_page_scroll(page)
         finally:
             shoot(page, name)
             page.close()
+
+
+def _status_fragment(label: str, problems: int = 40) -> str:
+    items = "".join(f"<li>file {i}</li>" for i in range(problems))
+    return (
+        '<div class="ix" id="index-of-primary" data-name="primary" data-refresh="2" '
+        'data-live="/projects/e2e/index-status?storage_location=primary">'
+        f'<p class="ix-line"><span class="pill">{label}</span></p>'
+        f'<details><summary>problems</summary><ul style="height:60px;overflow:auto">{items}</ul>'
+        "</details></div>"
+    )
+
+
+@pytest.mark.req("UI-17")
+def test_index_status_refreshes_itself(hp_container: HpContainer, browser: Browser) -> None:
+    page = browser.new_page(viewport=DESKTOP)
+    answers = iter(["indexing 10%", "indexing 20%", "indexed"])
+    state: dict[str, object] = {"next": lambda: next(answers, "indexed"), "status": 200}
+
+    def answer(route: Route) -> None:
+        if state["status"] == "signed out":
+            route.fulfill(status=302, headers={"Location": "/login"})
+        elif state["status"] == 200:
+            body = _status_fragment(cast(Callable[[], str], state["next"])())
+            route.fulfill(status=200, content_type="text/html", body=body)
+        else:
+            route.fulfill(status=500, body="broken")
+
+    page.route("**/index-status?*", answer)
+    try:
+        # A short interval from the first request on.
+        page.route(
+            "**/storage/primary",
+            lambda route: route.fulfill(
+                response=(got := route.fetch()),
+                body=re.sub(r'data-refresh="\d+"', 'data-refresh="2"', got.text()),
+            ),
+        )
+        page.goto(f"{hp_container.base_url}/projects/{hp_container.project}/storage/primary")
+        pill = page.locator("#index-of-primary .pill")
+        expect(pill).to_have_text("indexing 10%", timeout=10_000)
+        # A reader's place in the list of problems survives the refresh.
+        page.locator("#index-of-primary summary").click()
+        page.locator("#index-of-primary ul").evaluate("list => { list.scrollTop = 200; }")
+        expect(pill).to_have_text("indexing 20%", timeout=10_000)
+        expect(page.locator("#index-of-primary summary")).to_be_focused()
+        assert page.locator("#index-of-primary ul").evaluate("list => list.scrollTop") == 200
+        expect(pill).to_have_text("indexed", timeout=10_000)
+        expect(page.get_by_role("status")).to_have_text("primary: indexed")
+        state["status"] = 500
+        note = page.locator("#index-of-primary .ix-note")
+        expect(note).to_contain_text("Not updated since", timeout=20_000)
+        state["status"] = "signed out"
+        expect(note).to_contain_text("You are signed out", timeout=20_000)
+        assert page.url.endswith("/storage/primary")
+    finally:
+        page.close()
 
 
 def write_cdf(path: Path, records: int) -> None:

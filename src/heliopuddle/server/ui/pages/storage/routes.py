@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from threading import BoundedSemaphore
 from typing import Any
 from urllib.parse import urlencode
 
@@ -18,6 +19,8 @@ from heliopuddle.server.ui.shared.forms import FormData, SameOrigin
 
 router = APIRouter()
 INDEX_SCOPES = ("all", "recent")
+MAX_REFRESHES = 4
+_refreshes = BoundedSemaphore(MAX_REFRESHES)
 
 
 def storage_context(
@@ -97,26 +100,36 @@ def storage_location_page(
     )
 
 
-@router.get(
-    "/projects/{project}/storage/{name}/index-status",
-    response_class=HTMLResponse,
-    name="ui_index_status",
-)
-def index_status_fragment(
-    request: Request, ui: Ui, project: str, name: str, compact: bool = False
+@router.get("/projects/{project}/index-status", response_class=HTMLResponse, name="ui_index_status")
+def index_status_fragments(
+    request: Request, ui: Ui, project: str, storage_location: str | None = None
 ) -> Response:
-    """What indexing is doing, as an HTML fragment that the page keeps up to date."""
-    with ui.client_for(request, project) as client:
-        sl = next((s for s in client.list_storage_locations() if s.name == name), None)
-    if sl is None:
-        return HTMLResponse('<p class="empty">No such storage location.</p>', status_code=404)
+    """What indexing is doing, as HTML fragments that the page keeps up to date.
+
+    One full fragment for ``storage_location``, or a short one for each active
+    storage location. The page asks again by itself, and every request waits for
+    an API request that this process may serve too. So only a few run at once;
+    the others are told to come back (``503``).
+    """
+    if not _refreshes.acquire(blocking=False):
+        return HTMLResponse("Busy", status_code=503, headers={"Retry-After": "10"})
+    try:
+        with ui.client_for(request, project) as client:
+            found = client.list_storage_locations()
+    finally:
+        _refreshes.release()
+    if storage_location is None:
+        found = [sl for sl in found if sl.active]
+    else:
+        found = [sl for sl in found if sl.name == storage_location]
+        if not found:
+            return HTMLResponse('<p class="empty">No such storage location.</p>', status_code=404)
     return ui.render(
         request,
         "storage/_index_fragment.html",
         project=project,
-        sl=sl,
-        index=index_view(sl.index),
-        compact=compact,
+        items=[{"sl": sl, "index": index_view(sl.index)} for sl in found],
+        compact=storage_location is None,
     )
 
 

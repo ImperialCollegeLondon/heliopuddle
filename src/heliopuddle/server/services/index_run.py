@@ -112,7 +112,7 @@ class IndexRun:
             self.store.fs.invalidate_cache()  # an earlier run in this process
         except Exception as error:
             raise self._unavailable(error) from error
-        self.store.on_read = self._on_read
+        self.store.on_read = self.on_read
         self.store.on_answer = self.succeeded
         self.require_files()
 
@@ -214,9 +214,11 @@ class IndexRun:
                 counts.failed, self.index_pass.cursor or "the start",
             )  # fmt: skip
 
-    def _on_read(self, size: int) -> None:
-        # Called while a file is hashed (outside any transaction), so a large file
-        # shows as progress too. The position still is before it.
+    def on_read(self, size: int) -> None:
+        """Count bytes read while a file is hashed (outside any transaction).
+
+        So a large file shows as progress too. The position still is before it.
+        """
         self.counts.hashed_bytes += size
         if self.save_due():
             self.save()

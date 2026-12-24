@@ -242,6 +242,7 @@ class IndexProgress(Base):
     )
     last_full_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     last_result: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    last_all_result: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     expected_files: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     pass_scope: Mapped[str | None] = mapped_column(String(16), nullable=True)
     pass_started_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)

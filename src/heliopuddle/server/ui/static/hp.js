@@ -6,7 +6,7 @@
  *   - the column chooser (rewrites columns= and reloads);
  *   - resizing the Files table's path column (remembered in localStorage);
  *   - the file preview, fetched after the file page has loaded (/files/{id}/preview);
- *   - keeping what indexing is doing up to date (/storage/{name}/index-status fragments);
+ *   - keeping what indexing is doing up to date (/index-status fragments);
  *   - closing <details> menus on an outside click or Escape, and confirm prompts.
  * Vanilla JavaScript, no build step, no framework.
  */
@@ -73,36 +73,121 @@
 
   /* --- live fragments ------------------------------------------------------------------ */
 
-  /* An element with data-live=<url> is fetched again every data-refresh seconds and
-   * replaced; the new one says when to ask next. Hidden pages wait. */
-  function keepLive(element) {
-    setTimeout(function () {
-      if (!document.contains(element)) return;
-      if (document.hidden) { keepLive(element); return; }
-      fetch(element.getAttribute("data-live"), {
+  /* Elements with data-live=<url> are fetched again, one request for all with the same url,
+   * every data-refresh seconds, and replaced by id if they changed. Hidden pages wait, and
+   * errors make the page wait longer and say so. Being signed out ends it: following the
+   * redirect would start a login that nobody sees. */
+  var announcer = null;
+
+  function announce(text) {
+    if (!announcer) return;
+    announcer.textContent = text;
+  }
+
+  function stateOf(element) {
+    var pill = element.querySelector(".pill");
+    return pill ? pill.textContent.replace(/ \d+%/, "") : "";
+  }
+
+  function replaceLive(old, fresh) {
+    var opened = old.querySelector("details[open]");
+    var details = fresh.querySelector("details");
+    if (opened && details) details.open = true;
+    if (old.outerHTML === fresh.outerHTML) return;
+    var focusable = "a, summary";
+    var focused = Array.prototype.indexOf.call(
+      old.querySelectorAll(focusable), document.activeElement
+    );
+    var list = old.querySelector("details ul");
+    var scrolled = list ? list.scrollTop : 0;
+    if (stateOf(old) !== stateOf(fresh)) {
+      announce(fresh.getAttribute("data-name") + ": " + stateOf(fresh));
+    }
+    old.replaceWith(fresh);
+    if (focused >= 0 && fresh.querySelectorAll(focusable)[focused]) {
+      fresh.querySelectorAll(focusable)[focused].focus({ preventScroll: true });
+    }
+    list = fresh.querySelector("details ul");
+    if (list) list.scrollTop = scrolled;
+  }
+
+  function keepLive(url) {
+    var failures = 0;
+    var updated = new Date();
+
+    function shown() {
+      return Array.prototype.filter.call(
+        document.querySelectorAll("[data-live]"),
+        function (element) { return element.getAttribute("data-live") === url; }
+      );
+    }
+    function note(text) {
+      shown().forEach(function (element) {
+        var line = element.querySelector(".ix-note");
+        if (!line) {
+          line = document.createElement("p");
+          line.className = "ix-note small muted";
+          element.appendChild(line);
+        }
+        line.textContent = text;
+      });
+      announce(text);
+    }
+    function wait() {
+      var elements = shown();
+      if (!elements.length) return;
+      var seconds = Math.min.apply(null, elements.map(function (element) {
+        return Math.max(2, Number(element.getAttribute("data-refresh")) || 30);
+      }));
+      seconds = Math.min(300, seconds * Math.pow(2, failures)) * (1 + Math.random() / 5);
+      setTimeout(ask, seconds * 1000);
+    }
+    function ask() {
+      if (document.hidden) { wait(); return; }
+      fetch(url, {
         credentials: "same-origin",
+        redirect: "manual",
         headers: { Accept: "text/html" }
       })
         .then(function (response) {
-          if (!response.ok || response.redirected) throw new Error("live " + response.status);
-          return response.text();
+          if (response.type === "opaqueredirect" || response.status === 401) {
+            note("You are signed out, so this no longer updates. Reload the page to sign in.");
+            return null;
+          }
+          if (!response.ok) throw new Error("live " + response.status);
+          return response.text().then(function (html) {
+            var holder = document.createElement("div");
+            holder.innerHTML = html;
+            holder.querySelectorAll("[data-live]").forEach(function (fresh) {
+              var old = document.getElementById(fresh.id);
+              if (old) replaceLive(old, fresh);
+            });
+            failures = 0;
+            updated = new Date();
+            wait();
+          });
         })
-        .then(function (html) {
-          var holder = document.createElement("div");
-          holder.innerHTML = html;
-          var fresh = holder.querySelector("[data-live]");
-          if (!fresh) return;
-          var opened = element.querySelector("details[open]");
-          var details = fresh.querySelector("details");
-          if (opened && details) details.open = true;
-          element.replaceWith(fresh);
-          keepLive(fresh);
-        })
-        .catch(function () { keepLive(element); });
-    }, Math.max(2, Number(element.getAttribute("data-refresh")) || 30) * 1000);
+        .catch(function () {
+          failures += 1;
+          if (failures === 2) note("Not updated since " + updated.toLocaleTimeString() + ".");
+          wait();
+        });
+    }
+    wait();
   }
 
-  document.querySelectorAll("[data-live]").forEach(keepLive);
+  var liveUrls = [];
+  document.querySelectorAll("[data-live]").forEach(function (element) {
+    var url = element.getAttribute("data-live");
+    if (liveUrls.indexOf(url) < 0) liveUrls.push(url);
+  });
+  if (liveUrls.length) {
+    announcer = document.createElement("div");
+    announcer.className = "visually-hidden";
+    announcer.setAttribute("role", "status");
+    document.body.appendChild(announcer);
+    liveUrls.forEach(keepLive);
+  }
 
   /* --- typeahead ----------------------------------------------------------------------- */
 

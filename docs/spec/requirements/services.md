@@ -329,9 +329,12 @@ position, counts, runs, problems, flow run and error, and the result of the
 last finished one. The API returns it with the schedules and the next time. An
 unfinished index whose progress was not saved for 5 minutes is `stalled`. The
 share done is estimated from the last whole index and omitted without one.
-Error texts are left out for users who may not see the backend (AUTH-07).
+Problems of an index of everything stay open until the next one of everything,
+whatever the recent index finds. Error texts are redacted (STO-16), and left out
+for users who may not see the backend (AUTH-07).
 *Verify:* unit tests of every state, the estimate, withheld errors, and
-progress saved while one large file is read.
+progress saved while one large file is read or verified and while folders
+without files are listed.
 
 **SVC-35 (M7B)** **Indexing gets past what fails.** A file, folder or repair
 that fails is recorded with its path and reason (the first 100, and the total),

@@ -77,6 +77,31 @@ class IndexResult(BaseModel):
     )
 
 
+def open_problems(
+    scope: IndexScope,
+    counts: IndexCounts,
+    problems: list[IndexProblem],
+    whole: IndexResult | None,
+) -> tuple[int, list[IndexProblem]]:
+    """How many problems are open, and the first of them.
+
+    An index of the recent folders does not look at the rest, so what the last
+    index of everything (``whole``) could not handle stays open after it.
+
+    Args:
+        scope: what the latest index looks at.
+        counts: its counts.
+        problems: its problems.
+        whole: the last finished index of everything.
+    """
+    if scope == "all" or whole is None:
+        return counts.failed, problems
+    seen = {problem.path for problem in problems}
+    others = [problem for problem in whole.problems if problem.path not in seen]
+    again = len(whole.problems) - len(others)
+    return counts.failed + whole.counts.failed - again, problems + others
+
+
 class IndexStatus(BaseModel):
     """What indexing a storage location is doing now, and what it last did."""
 
@@ -105,6 +130,9 @@ class IndexStatus(BaseModel):
     flow_run_id: str | None = None
     flow_run_url: str | None = None
     last: IndexResult | None = Field(default=None, description="The last finished index")
+    last_all: IndexResult | None = Field(
+        default=None, description="The last finished index of the whole storage location"
+    )
     last_full_at: datetime | None = Field(
         default=None, description="Start of the last finished index of the whole storage location"
     )
@@ -113,6 +141,7 @@ class IndexStatus(BaseModel):
         default=None, description="When the schedule is next due (unless paused in Prefect)"
     )
     recent_schedule: str | None = None
+    recent_next_at: datetime | None = None
     recent_folders: list[str] = Field(
         default_factory=list, description="index.recent.folders; empty: no recent index"
     )

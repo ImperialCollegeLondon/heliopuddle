@@ -173,8 +173,9 @@ location says in words what indexing is doing (SVC-34): the state, step, share
 done, current file, counts, number of runs, problem files with their reasons,
 the last finished index and what comes next, with a link to the flow run. The
 storage list shows the state of each storage location. Both refresh themselves,
-often while an index runs, and are complete without JavaScript. A storage location
+often while an index runs, with one request per page and few at once, and say so
+when they no longer can. They are complete without JavaScript. A storage location
 whose index failed, stalled or has problems is in the "Needs attention" lists,
 and a file that could not be read says why on its page.
-*Verify:* UI tests of every state, of the fragment that is refreshed, and of
-withheld errors.
+*Verify:* UI tests of every state, of the fragments that are refreshed, and of
+withheld errors; e2e test of the refresh, a signed-out page and errors.

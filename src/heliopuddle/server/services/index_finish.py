@@ -231,9 +231,8 @@ def _repair(run: IndexRun, copies: list[tuple[int, int]]) -> bool:
             continue
         if run.out_of_time():
             return False
-        with count_hash_reads() as reads:
+        with count_hash_reads(run.on_read):
             error = _repair_one(run, copy_id, file_id)
-        run.counts.hashed_bytes += reads.bytes
         if error is None:
             run.succeeded()
         else:

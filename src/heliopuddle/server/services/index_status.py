@@ -46,6 +46,7 @@ def index_status(
         status.next_at = next_time(config.schedule, now)
         if config.recent is not None:
             status.recent_schedule = config.recent.schedule
+            status.recent_next_at = next_time(config.recent.schedule, now)
             status.recent_folders = config.recent.folders
     if progress is None:
         return status
@@ -59,6 +60,8 @@ def index_status(
         status.flow_run_url = flow_run_url(progress.flow_run_id, settings)
     if progress.last_result:
         status.last = IndexResult.model_validate(progress.last_result)
+    if progress.last_all_result:
+        status.last_all = IndexResult.model_validate(progress.last_all_result)
     if progress.pass_started_at is not None:
         status.scope = cast(IndexScope, progress.pass_scope or "all")
         status.phase = cast(IndexPhase, progress.phase or "prune")
@@ -71,19 +74,20 @@ def index_status(
     if not show_errors:
         if status.error is not None:
             status.error = "The last run failed."
-        for problem in [*status.problems, *(status.last.problems if status.last else [])]:
+        results = [result for result in (status.last, status.last_all) if result]
+        for problem in [*status.problems, *(p for result in results for p in result.problems)]:
             problem.error = ""
     return status
 
 
 def _percent(status: IndexStatus, expected: int | None) -> int | None:
     """The share of the files looked at, while nothing says it is a whole or a first index."""
-    if status.phase == "prune":
-        return 0 if expected else None
-    if status.phase != "files":
-        return 99
     if not expected or status.scope != "all":
         return None
+    if status.phase == "prune":
+        return 0
+    if status.phase != "files":
+        return 99
     return min(99, status.counts.listed * 100 // expected)
 
 

@@ -274,10 +274,12 @@ On `server start` with services, after Prefect is up (`deploy.py`):
    at the same time creates the limit first (a conflict), hp reads it again
    and updates it (SVC-18).
 2. **Clean up.** The deployments of releases up to 0.3 (flows `index_full` and
-   `index_incremental`, one of each per storage location) are deleted, and so
-   are the index deployment's schedules that are not in config: registering a
-   deployment again would keep them. One that another process deleted
-   meanwhile is fine.
+   `index_incremental`, one of each per storage location) are deleted, after
+   their waiting runs are cancelled, which nothing would start any more. The
+   index deployment's schedules that are not in config are deleted too:
+   registering a deployment again would keep them. One that another process
+   deleted meanwhile is fine. Two installations must therefore not share one
+   Prefect server: each would remove the other's index schedules.
 3. **Serve.** One deployment, `index_storage_location/index-storage-location`,
    tag `heliopuddle-index`. For each active storage location it has a schedule
    from `index.schedule` and one from `index.recent.schedule` (none when
@@ -285,17 +287,20 @@ On `server start` with services, after Prefect is up (`deploy.py`):
    and the slug `p<project id>-sl<sl id>-<p>-<sl>-<scope>`. The DB ids make
    the slugs unique, so `alpha-beta`/`primary` and `alpha`/`beta-primary`
    never collide (SVC-13). A changed cron updates the schedule in place, and a
-   schedule paused in Prefect stays paused. The deployment has no concurrency
+   schedule paused in Prefect stays paused, and so does the whole deployment.
+   The deployment has no concurrency
    limit of its own: storage locations are indexed side by side.
 4. **Index on start (D10, SVC-18).** For each active storage location that was
    never fully indexed (no `index_progress.last_full_at`; a storage URL change
    deletes the row) or has an unfinished index, a run is submitted with
    `run_deployment(..., timeout=0)`, explicit parameters, the tag
-   `heliopuddle-index-on-start` and the Prefect idempotency key
-   `index-sl<sl id>-g<n>`. `n` comes from the Prefect run history, not the DB:
+   `heliopuddle-index-on-start`, a second tag that adds `-<sl id>` to it, and
+   the Prefect idempotency key `index-sl<sl id>-g<n>`. `n` comes from the Prefect run history, not the DB:
    while such a run waits to start its key is used again (so nothing new is
    created); otherwise `n` is one more than the highest of that storage
-   location (1 if none). Several processes starting together compute the same
+   location (1 if none), found by the second tag. A run that has been pending
+   for over 5 minutes died with an earlier server and does not count as
+   waiting. Several processes starting together compute the same
    key, so Prefect creates one run. A run shown as running does not count: it
    may have died with the previous server, and if it did not, the new run
    finds the storage location busy and leaves it to it. A block root that

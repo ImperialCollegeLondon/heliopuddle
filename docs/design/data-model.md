@@ -114,6 +114,7 @@ finished one (migration `0006`; [indexing](indexing.md)).
 | storage_location_id | FK storage_location PK | |
 | last_full_at | datetime, nullable | start of the last finished index of the whole storage location; null: never fully indexed |
 | last_result | JSON, nullable | the last finished index (scope, start, end, runs, counts, problems) |
+| last_all_result | JSON, nullable | the same for the last index of everything: its problems stay open after one of the recent folders |
 | expected_files | bigint, nullable | files listed by the last whole index, to estimate the share done |
 | pass_scope | str, nullable | `all` or `recent` |
 | pass_started_at | datetime, nullable | start of the unfinished index; null: there is none |

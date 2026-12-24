@@ -68,6 +68,8 @@ def test_state(values: dict[str, Any], state: str) -> None:
         ({"phase": "prune"}, 0),
         ({"phase": "removals"}, 99),
         ({"expected_files": None}, None),
+        ({"expected_files": None, "phase": "removals"}, None),
+        ({"pass_scope": "recent", "phase": "removals"}, None),
         ({"pass_scope": "recent"}, None),
     ],
 )

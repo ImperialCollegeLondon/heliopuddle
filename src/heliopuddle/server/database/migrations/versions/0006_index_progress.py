@@ -24,6 +24,7 @@ depends_on: str | Sequence[str] | None = None
 _TIME = sa.DateTime(timezone=True)
 _NEW = (
     ("last_result", sa.JSON()),
+    ("last_all_result", sa.JSON()),
     ("expected_files", sa.BigInteger()),
     ("pass_scope", sa.String(length=16)),
     ("phase", sa.String(length=16)),

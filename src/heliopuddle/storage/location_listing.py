@@ -69,6 +69,7 @@ class ListingMixin:
         *,
         after: str = "",
         on_error: Callable[[str, Exception], None] | None = None,
+        on_folder: Callable[[str], None] | None = None,
     ) -> Iterator[ListEntry]:
         """Yield every file under ``prefix`` (recursively), with size, mtime and native md5.
 
@@ -106,6 +107,9 @@ class ListingMixin:
                 valid text, or its time not a time), and the error; the listing
                 goes on without it. None (the default) raises the error. An
                 error on the root itself is always raised.
+            on_folder: called before a directory is listed with its project path
+                and a final ``/``, which works as ``after`` to continue there.
+                Not called for the root and for what ``after`` has passed.
 
         Raises:
             StorageRootMissingError: the root does not exist.
@@ -125,6 +129,8 @@ class ListingMixin:
             path = pending.pop()
             files: list[tuple[str, dict[str, Any]]] = []
             subdirs: list[str] = []
+            if on_folder is not None:
+                self._tell_folder(path, resume, on_folder)
             for info in self._list_dir(path, failed):
                 if backends.is_special_entry(self.fs, info):
                     continue  # a link may point outside the root; FIFOs etc. are not files
@@ -133,15 +139,31 @@ class ListingMixin:
                     files.append((name, info))
                 elif name and name != path and self._descend(name, resume, failed):
                     subdirs.append(name)
-            for name, info in sorted(files, key=lambda f: f[0]):
-                try:
-                    entry = self._list_entry(info)
-                except Exception as error:
-                    failed(self._project_path(name), error)
-                    continue
-                if entry is not None and (resume is None or listing_order(entry.path) > resume):
+            for entry in self._entries(files, failed):
+                if resume is None or listing_order(entry.path) > resume:
                     yield entry
             pending.extend(sorted(subdirs, reverse=True))  # popped in name order
+
+    def _tell_folder(
+        self, path: str, resume: Position | None, on_folder: Callable[[str], None]
+    ) -> None:
+        """Say that the store directory ``path`` is next, unless it is where the listing began."""
+        position = self._project_path(path) + "/"
+        if path != self._strip(self.root) and (resume is None or listing_order(position) > resume):
+            on_folder(position)
+
+    def _entries(
+        self, files: list[tuple[str, dict[str, Any]]], failed: Failed
+    ) -> Iterator[ListEntry]:
+        """The files of one directory, in name order; those that cannot be used have ``failed``."""
+        for name, info in sorted(files, key=lambda f: f[0]):
+            try:
+                entry = self._list_entry(info)
+            except Exception as error:
+                failed(self._project_path(name), error)
+                continue
+            if entry is not None:
+                yield entry
 
     def _list_dir(self, path: str, failed: Failed) -> list[dict[str, Any]]:
         """The entries of the store directory ``path``; none if it vanished or ``failed``."""

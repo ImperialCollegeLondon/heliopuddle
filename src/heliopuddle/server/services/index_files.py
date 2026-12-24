@@ -6,7 +6,7 @@ diff rules are in ``index_diff.py`` and docs/design/indexing.md.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 from prefect import get_run_logger
 from sqlalchemy import select
@@ -33,6 +33,10 @@ PAGE_SIZE = 500
 """Files looked up in the DB at once. Bounds every statement of this step."""
 
 
+class _TimeUp(Exception):
+    """The run's time was up between two folders."""
+
+
 def index_files(run: IndexRun) -> bool:
     """Compare every listed file with the DB; False if the run's time was up first.
 
@@ -42,8 +46,14 @@ def index_files(run: IndexRun) -> bool:
     """
     page = _Page(run)
     last = run.index_pass.cursor
+
+    def next_folder(position: str) -> None:
+        # Many folders may hold no files: they are progress too, and take time.
+        if (run.save_due() or run.out_of_time()) and not page.process(position):
+            raise _TimeUp
+
     try:
-        for entry in _listing(run):
+        for entry in _listing(run, next_folder):
             last = entry.path
             if run.store.selects(entry.path):
                 page.entries.append(entry)
@@ -52,19 +62,23 @@ def index_files(run: IndexRun) -> bool:
             if (len(page.entries) >= PAGE_SIZE or run.save_due()) and not page.process(last):
                 return False
         return page.process(last, final=True)
+    except _TimeUp:
+        return False
     except StorageUnavailableError:
         page.save_settled()  # what was handled before it went away
         raise
 
 
-def _listing(run: IndexRun) -> Iterator[ListEntry]:
+def _listing(run: IndexRun, next_folder: Callable[[str], None]) -> Iterator[ListEntry]:
     after = run.index_pass.cursor
     for folder in run.folders:
-        files = run.store.list_files(folder, after=after, on_error=run.problem)
+        files = run.store.list_files(
+            folder, after=after, on_error=run.problem, on_folder=next_folder
+        )
         while True:
             try:
                 entry = next(files, None)
-            except StorageUnavailableError:
+            except (StorageUnavailableError, _TimeUp):
                 raise
             except Exception as error:  # the root's: those of folders and files go to on_error
                 run.storage_failed(error)

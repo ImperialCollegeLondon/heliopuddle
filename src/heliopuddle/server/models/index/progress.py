@@ -24,7 +24,9 @@ from heliopuddle.server.schemas.indexing import (
     IndexResult,
     IndexScope,
     IndexState,
+    open_problems,
 )
+from heliopuddle.storage.redact import redact_text
 
 MAX_PROBLEMS = 100
 """Problems kept by path; ``counts.failed`` is the total."""
@@ -43,8 +45,8 @@ _ALIVE_FOR = {
 
 
 def short_error(error: BaseException | str) -> str:
-    """The first line of an error, cut to a length fit for a page or a log line."""
-    text = error if isinstance(error, str) else f"{type(error).__name__}: {error}"
+    """The first line of an error without its secrets (STO-16), short enough for a page or a log."""
+    text = redact_text(error if isinstance(error, str) else f"{type(error).__name__}: {error}")
     line = text.strip().split("\n", 1)[0]
     return line if len(line) <= MAX_ERROR_LENGTH else line[: MAX_ERROR_LENGTH - 1] + "…"
 
@@ -153,12 +155,24 @@ def _is_alive(progress: IndexProgress, now: datetime) -> bool:
 
 
 def index_problem_count(progress: IndexProgress | None) -> int:
-    """The files and folders that failed in the unfinished index, else in the last one."""
+    """How many files and folders need attention (:func:`open_problems`)."""
     if progress is None:
         return 0
-    unfinished = progress.pass_started_at is not None
-    counts = progress.counts if unfinished else (progress.last_result or {}).get("counts")
-    return int((counts or {}).get("failed", 0))
+    whole = progress.last_all_result
+    if progress.pass_started_at is not None:
+        current = {
+            "scope": progress.pass_scope or "all",
+            "counts": progress.counts or {},
+            "problems": progress.problems or [],
+        }
+    else:
+        current = progress.last_result or {}
+    return open_problems(
+        current.get("scope", "all"),
+        IndexCounts.model_validate(current.get("counts", {})),
+        [IndexProblem.model_validate(p) for p in current.get("problems", [])],
+        IndexResult.model_validate(whole) if whole else None,
+    )[0]
 
 
 def is_carried_on(
@@ -243,6 +257,7 @@ def finish_index_pass(
     )
     row.last_result = result.model_dump(mode="json")
     if index_pass.scope == "all":
+        row.last_all_result = row.last_result
         row.last_full_at = index_pass.started_at
         row.expected_files = index_pass.counts.listed
     row.pass_scope = row.pass_started_at = row.phase = row.cursor = None

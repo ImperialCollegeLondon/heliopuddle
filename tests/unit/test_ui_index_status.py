@@ -8,6 +8,8 @@ from typing import Any
 import pytest
 
 from heliopuddle.server.schemas import IndexCounts, IndexProblem, IndexResult, IndexStatus
+from heliopuddle.server.schemas.indexing import IndexScope
+from heliopuddle.server.ui.pages.storage import routes
 from tests.unit import _ui_helpers as _fixtures
 from tests.unit._ui_helpers import Factory, m3_storage_locations, sl_read, ui_client
 
@@ -15,7 +17,8 @@ _no_prefect_env = _fixtures._no_prefect_env
 
 pytestmark = pytest.mark.req("UI-17")
 
-URL = "/projects/demo/storage/primary/index-status"
+LIST_URL = "/projects/demo/index-status"
+URL = f"{LIST_URL}?storage_location=primary"
 
 
 def _now() -> datetime:
@@ -38,9 +41,9 @@ def _status(**values: Any) -> IndexStatus:
     return IndexStatus(**(base | values))
 
 
-def _fragment(status: IndexStatus, query: str = "") -> str:
+def _fragment(status: IndexStatus, url: str = URL) -> str:
     factory = Factory(storage_locations=[sl_read("primary", index=status)])
-    return ui_client(factory).get(URL + query).text
+    return ui_client(factory).get(url).text
 
 
 def test_a_running_index_shows_its_progress() -> None:
@@ -94,7 +97,7 @@ def test_a_finished_index_shows_its_result_and_what_comes_next() -> None:
     assert "0 3 * * *" in html and "2026-04-06 03:00" in html
     assert "unless paused in Prefect" in html
     assert "science/{date:%Y}" in html
-    assert 'data-refresh="30"' in html
+    assert 'data-refresh="10"' in html
 
 
 def test_problem_files_are_listed_with_their_reason() -> None:
@@ -109,7 +112,7 @@ def test_problem_files_are_listed_with_their_reason() -> None:
     )
     html = _fragment(IndexStatus(state="finished", last=result))
     assert "indexed with problems" in html
-    assert "120 problems: tried again by the next index" in html
+    assert "120 problems: tried again by the next index of everything" in html
     assert "a/locked.cdf" in html and "PermissionError: access denied" in html
     assert "a/other.cdf" in html
     assert "The first 2 are shown" in html
@@ -121,16 +124,70 @@ def test_the_page_and_the_list_include_the_fragment() -> None:
     page = client.get("/projects/demo/storage/primary").text
     assert f'data-live="{URL}"' in page and "Checking files" in page
     listing = client.get("/projects/demo/storage").text
-    assert f'data-live="{URL}?compact=1"' in listing
+    assert f'data-live="{LIST_URL}"' in listing
     assert "indexing 42%" in listing and "12,345 files checked" in listing
-    compact = _fragment(_status(), "?compact=1")
+    compact = _fragment(_status(), LIST_URL)
     assert "indexing 42%" in compact and "Now at" not in compact
 
 
 def test_unknown_and_inactive_storage_locations() -> None:
     client = ui_client(Factory(storage_locations=[sl_read("old", active=False)]))
-    assert client.get("/projects/demo/storage/nope/index-status").status_code == 404
+    assert client.get(f"{LIST_URL}?storage_location=nope").status_code == 404
     assert "data-live" not in client.get("/projects/demo/storage/old").text
+
+
+def test_one_request_refreshes_the_whole_list() -> None:
+    names = ["primary", "archive", "old"]
+    factory = Factory(
+        storage_locations=[sl_read(n, active=n != "old", index=_status()) for n in names]
+    )
+    html = ui_client(factory).get(LIST_URL).text
+    assert html.count(f'data-live="{LIST_URL}"') == 2
+    assert 'id="index-of-primary"' in html and 'id="index-of-archive"' in html
+
+
+def test_only_a_few_refreshes_run_at_once() -> None:
+    # Each waits for an API request that the same process may have to serve.
+    client = ui_client(Factory())
+    held = [routes._refreshes.acquire(blocking=False) for _ in range(routes.MAX_REFRESHES)]
+    try:
+        busy = client.get(LIST_URL)
+        assert (busy.status_code, busy.headers["retry-after"]) == (503, "10")
+    finally:
+        for _ in filter(None, held):
+            routes._refreshes.release()
+    assert client.get(LIST_URL).status_code == 200
+
+
+def test_a_recent_index_keeps_showing_the_problems_of_the_whole_one() -> None:
+    def result(scope: IndexScope, *paths: str) -> IndexResult:
+        return IndexResult(
+            scope=scope,
+            started_at=_now(),
+            finished_at=_now(),
+            counts=IndexCounts(failed=len(paths)),
+            problems=[IndexProblem(path=path) for path in paths],
+        )
+
+    status = IndexStatus(
+        state="finished",
+        last=result("recent", "new/a", "both"),
+        last_all=result("all", "old/b", "both"),
+    )
+    html = _fragment(status)
+    assert "indexed with problems" in html and "3 problems" in html
+    assert "new/a" in html and "old/b" in html
+
+
+def test_a_failure_says_when_and_what_continues_it() -> None:
+    last = IndexResult(started_at=_now(), finished_at=_now() - timedelta(days=3))
+    failed = _status(state="failed", last=last, updated_at=_now() - timedelta(minutes=10))
+    assert "10 min ago" in _fragment(failed, LIST_URL)  # not three days
+    assert "No schedule continues it: press an index button" in _fragment(failed)
+    failed.schedule = "0 3 * * *"
+    assert "The next scheduled index continues" in _fragment(failed)
+    failed.schedule, failed.scope, failed.recent_schedule = None, "recent", "*/10 * * * *"
+    assert "The next scheduled index continues" in _fragment(failed)
 
 
 def test_the_script_refreshes_live_fragments() -> None:
