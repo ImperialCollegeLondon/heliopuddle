@@ -65,6 +65,27 @@ def test_progress_is_saved_while_one_large_file_is_read(
     assert any(0 < read < size for read in during)
 
 
+def test_the_position_follows_files_that_each_take_long_to_read(
+    ctx: AppContext, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for i in range(6):
+        put(root, f"{i}.dat", b"%d" % i)
+    clock = [0.0]
+    positions: list[str | None] = []
+    real = StorageLocation.md5
+
+    def md5(self: StorageLocation, path: str) -> str:
+        row = progress_row(ctx)
+        positions.append(row and row.cursor)
+        clock[0] += 60  # each file takes a minute
+        return real(self, path)
+
+    monkeypatch.setattr(index_run, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(StorageLocation, "md5", md5)
+    index.fn("demo", "primary")
+    assert positions == ["", "0.dat", "1.dat", "2.dat", "3.dat", "4.dat"]
+
+
 def test_progress_is_saved_while_a_pending_copy_is_verified(
     ctx: AppContext, root: Path, saves: list[tuple[str, int]]
 ) -> None:

@@ -96,6 +96,7 @@ class IndexRun:
         )
         self._deadline = monotonic() + max_run_time.total_seconds()
         self._saved = self._logged = monotonic()
+        self._position_due = False  # saved during a read, so with the position before it
         self._worked = False
         self._failures_in_a_row = self._problems_in_a_row = 0
         index_pass.runs += 1
@@ -184,7 +185,10 @@ class IndexRun:
         return self.position == item
 
     def save_due(self) -> bool:
-        """Whether it is time to :meth:`save` again."""
+        """Whether it is time to :meth:`save` again, now that an item was handled."""
+        return self._position_due or self._is_old()
+
+    def _is_old(self) -> bool:
         return monotonic() - self._saved >= SAVE_EVERY_S
 
     def save(
@@ -205,6 +209,7 @@ class IndexRun:
                 session, self.loc.storage_location_id, self.index_pass, self.mark, status, error
             )
         self._saved = monotonic()
+        self._position_due = False
         if self._saved - self._logged >= LOG_EVERY_S:
             self._logged = self._saved
             counts = self.counts
@@ -220,8 +225,9 @@ class IndexRun:
         So a large file shows as progress too. The position still is before it.
         """
         self.counts.hashed_bytes += size
-        if self.save_due():
+        if self._is_old():
             self.save()
+            self._position_due = True
 
     # --- problems ---------------------------------------------------------------
 
