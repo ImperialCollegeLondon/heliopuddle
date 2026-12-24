@@ -62,7 +62,7 @@
       {% endif %}
     </section>
 
-    {% if analysis or summary.analysis is not none %}{% include "analysis/_file.html" %}{% endif %}
+    {% if summary.analysis is not none and (analysis or not f.deleted_at) %}{% include "analysis/_file.html" %}{% endif %}
 
     <section class="card preview-card" id="preview" aria-labelledby="preview-heading">
       <div class="card-head card-pad-x"><h2 id="preview-heading">Preview</h2><span class="muted small">the start of the file's content</span></div>

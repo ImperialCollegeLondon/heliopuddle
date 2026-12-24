@@ -190,7 +190,10 @@ statistics per column, the lists behind the timeline, attributes and notes, or w
 it could not be analysed; an operator can have it analysed again. **Files** has a
 "Data issues" view, a filter and a column; the inspector has the headline; the
 Overview counts files with issues and lists them under "Needs attention". Each kind
-of finding has one colour everywhere, always with a word. All of it works without
+of finding has one colour everywhere, always with a word. What is not known is shown
+as such: a file that was not fully checked is "partly checked", one that is to be
+analysed again "out of date", a check that is off "not checked", and the timeline is
+hatched from where the list behind it ends. All of it works without
 JavaScript, and none of it shows in a project without file analysis, except a page
 that says how to switch it on.
 *Verify:* UI tests of each part and state; e2e test with a file that has a gap.

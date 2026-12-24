@@ -80,19 +80,28 @@ def _columns(found: FileAnalysisRead) -> list[dict[str, Any]]:
                 "total": total,
                 "lost": lost,
                 "bad": bad,
+                "checked": {
+                    "lost": stats.get("null_count") is not None,
+                    "bad": stats.get("bad_data_count") is not None,
+                },
                 "outside": stats.get("out_of_range_count") or 0,
                 "lost_share": 100 * lost / total if total else 0,
                 "bad_share": 100 * bad / total if total else 0,
                 "lost_text": _percent(100 * lost / total) if total else "",
                 "bad_text": _percent(100 * bad / total) if total else "",
-                **{key: _figure(stats.get(key)) for key in ("min", "mean", "max")},
+                "figures": [
+                    (_figure(stats.get(key)), stats.get(key)) for key in ("min", "mean", "max")
+                ],
             }
         )
     return rows
 
 
 def _figure(value: Any) -> str:
-    return "—" if value is None else f"{value:.5g}"
+    """A number short enough for the table; its title has all of it."""
+    if value is None:
+        return "—"
+    return f"{value:.5g}" if abs(value) < 1e-4 or abs(value) >= 1e7 else f"{value:,.6g}"
 
 
 def _rows(runs: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -148,7 +157,9 @@ def _pill(status: AnalysisStatus) -> tuple[str, str]:
         "stalled": ("unknown", "stopped"),
         "failed": ("missing", "failed"),
         "never": ("none", "not started"),
-        "finished": ("available", "up to date"),
+        "finished": ("unknown", "some left")
+        if status.last and status.last.counts.skipped
+        else ("available", "up to date"),
     }[status.state]
 
 
@@ -177,12 +188,31 @@ def groups_view(overview: ProjectAnalysis) -> list[dict[str, Any]]:
     return [
         {
             "pattern": group.pattern,
+            "in_config": group.in_config,
             "totals": group.totals,
             "records": group.records,
-            "cells": _cells(group, days),
+            "cells": (cells := _cells(group, days)),
+            "summary": _summary(cells),
         }
         for group in overview.groups
     ]
+
+
+def _summary(cells: list[tuple[str, str]]) -> str:
+    """The row of days in words, for those who do not see it."""
+    kinds = [kind for kind, _ in cells]
+    parts = [
+        f"{kinds.count(kind)} {what}"
+        for kind, what in (
+            ("clean", "without issues"),
+            ("gap", "with gaps"),
+            ("bad", "with bad data"),
+            ("lost", "with missing data"),
+            ("none", "without data"),
+        )
+        if kind in kinds
+    ]
+    return f"{len(cells)} days: {', '.join(parts)}"
 
 
 def _days(first: date | None, last: date | None) -> list[date]:
@@ -198,7 +228,7 @@ def _cells(group: AnalysisGroup, days: list[date]) -> list[tuple[str, str]]:
     for day in days:
         entry = found.get(day)
         if entry is None:
-            cells.append(("none", f"{day}: no files"))
+            cells.append(("none", f"{day}: no data"))
             continue
         problems = [
             (kind, f"{count} with {what}")

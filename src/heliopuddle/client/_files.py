@@ -8,7 +8,7 @@ from enum import StrEnum
 from typing import Any
 
 from heliopuddle.client._base import ClientBase
-from heliopuddle.client.errors import NotFoundError
+from heliopuddle.client.errors import HelioPuddleError, NotFoundError
 from heliopuddle.client.paging import FindAllMixin, Order
 from heliopuddle.server.schemas import (
     AcceptRequest,
@@ -111,7 +111,12 @@ class FilesMixin(FindAllMixin, ClientBase):
             f"/projects/{self._project()}/files",
             params={k: v for k, v in params.items() if v is not None},
         )
-        return FileList.model_validate(response.json())
+        found = response.json()
+        if params["analysis"] and any("analysis" not in item for item in found["items"]):
+            raise HelioPuddleError(
+                501, "the server is older than file analysis: it ignored the analysis filter"
+            )
+        return FileList.model_validate(found)
 
     def list_versions(
         self, path_or_series_id: str | int, include_deleted: bool = False

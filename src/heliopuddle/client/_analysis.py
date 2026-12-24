@@ -36,17 +36,22 @@ class AnalysisMixin(FilesMixin):
         found = self._request("GET", f"/files/{file_id}/analysis").json()
         return None if found is None else FileAnalysisRead.model_validate(found)
 
-    def project_analysis(self, project: str | None = None) -> ProjectAnalysis:
+    def project_analysis(
+        self, project: str | None = None, *, status_only: bool = False
+    ) -> ProjectAnalysis:
         """Return how file analysis stands in a project (``GET /projects/{p}/analysis``).
 
         Args:
             project: the project; defaults to the client's project.
+            status_only: only what it is doing, which is quicker: the totals and
+                groups are left empty.
 
         Raises:
             NotFoundError: if the project is unknown or not readable.
         """
         name = self._project() if project is None else quote(project, safe="")
-        response = self._request("GET", f"/projects/{name}/analysis")
+        params = {"status_only": "true"} if status_only else None
+        response = self._request("GET", f"/projects/{name}/analysis", params=params)
         return ProjectAnalysis.model_validate(response.json())
 
     def analyse_files(

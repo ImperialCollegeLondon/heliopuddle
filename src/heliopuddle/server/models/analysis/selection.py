@@ -12,7 +12,7 @@ import hashlib
 import json
 from collections.abc import Collection, Sequence
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import and_, case, delete, exists, not_, or_, select, update
 from sqlalchemy.orm import Session
@@ -27,6 +27,10 @@ from heliopuddle.server.database.orm import (
 )
 from heliopuddle.server.schemas import FileState
 
+ASKED_FOR = "asked for"
+"""``config_hash`` of a file that a person wants analysed again: before all others."""
+OLD_SETTINGS = "old settings"
+"""``config_hash`` of a file whose settings changed since."""
 ANALYSER_VERSION = 1
 """Raise it when the analyser finds something else in the same file: all are analysed again."""
 _BATCH = 500
@@ -94,10 +98,9 @@ def files_to_analyse(
     )
     if storage_locations is not None:
         copies = copies.join(StorageLocation).where(StorageLocation.name.in_(storage_locations))
-    # Without a config_hash: a person asked for it, or, with an error, it could not be read.
-    again = and_(FileAnalysis.id.is_not(None), FileAnalysis.config_hash.is_(None))
-    unreadable = and_(again, FileAnalysis.error.is_not(None))
-    order = case((unreadable, 2), (again, 0), else_=1)
+    # Without a config_hash the file could not be read.
+    unreadable = and_(FileAnalysis.id.is_not(None), FileAnalysis.config_hash.is_(None))
+    order = case((unreadable, 2), (FileAnalysis.config_hash == ASKED_FOR, 0), else_=1)
     query = (
         select(File.id, File.path)
         .outerjoin(FileAnalysis, FileAnalysis.file_id == File.id)
@@ -131,6 +134,13 @@ def _path_condition(globs: Sequence[str]) -> Any:
     return or_(*(File.path.like(start, escape=LIKE_ESCAPE) for start in sorted(starts)))
 
 
+def unknown_files(session: Session, project_id: int, file_ids: Collection[int]) -> list[int]:
+    """Those of ``file_ids`` that are no live file of the project."""
+    live = select(File.id).where(File.project_id == project_id, File.deleted_at.is_(None))
+    found = session.scalars(live.where(File.id.in_(list(file_ids))))
+    return sorted(set(file_ids) - set(found))
+
+
 def forget(
     session: Session,
     project_id: int,
@@ -140,7 +150,7 @@ def forget(
 ) -> int:
     """Have files analysed again that did not change, before all others.
 
-    What was found stays until then, but not an error.
+    What was found stays until then.
 
     Args:
         session: a session in a write transaction; the caller commits.
@@ -164,8 +174,22 @@ def forget(
     ]
     for start in range(0, len(ids), _BATCH):
         batch = FileAnalysis.id.in_(ids[start : start + _BATCH])
-        session.execute(update(FileAnalysis).where(batch).values(config_hash=None, error=None))
+        session.execute(update(FileAnalysis).where(batch).values(config_hash=ASKED_FOR))
     return len(ids)
+
+
+def mark_old_settings(session: Session, project_id: int, config: FileAnalysisConfig) -> int:
+    """Mark the analyses made with other settings than now, so that they show as out of date."""
+    current = [_hash_at(config, i) for i in range(len(config.file_patterns) + 1)]
+    files = select(File.id).where(File.project_id == project_id)
+    marked = session.execute(
+        update(FileAnalysis)
+        .where(FileAnalysis.file_id.in_(files))
+        .where(FileAnalysis.config_hash.not_in([*current, ASKED_FOR, OLD_SETTINGS]))
+        .values(config_hash=OLD_SETTINGS)
+        .execution_options(synchronize_session=False)
+    )
+    return cast(Any, marked).rowcount
 
 
 def drop_unselected(session: Session, project_id: int, config: FileAnalysisConfig | None) -> int:

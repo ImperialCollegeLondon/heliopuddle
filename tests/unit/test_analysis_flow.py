@@ -427,3 +427,36 @@ def test_looking_for_late_runs(monkeypatch: pytest.MonkeyPatch, late: list[Any])
 @pytest.mark.req("ANA-08")
 def test_not_reaching_prefect_does_not_stop_an_analysis() -> None:
     assert analysis._others_wait() is False
+
+
+@pytest.mark.req("ANA-06")
+@pytest.mark.parametrize(
+    ("text", "storage"),
+    [
+        ("[Errno 5] Input/output error", True),
+        ("[Errno 13] Permission denied", True),
+        ("[Errno 22] Invalid argument", False),  # what a damaged file can cause
+        ("no errno", False),
+    ],
+)
+def test_which_errors_are_the_storages_fault(text: str, storage: bool) -> None:
+    assert analysis_run._is_storage_error(text) is storage
+
+
+@pytest.mark.req("ANA-07")
+def test_analyses_with_other_settings_show_as_out_of_date(
+    demo: AppContext, store: Path, reads: list[str]
+) -> None:
+    add(store, "a.csv", GOOD)
+    index.fn("demo", "primary")
+    analyse_files.fn("demo")
+    same = demo.projects["demo"].file_analysis
+    assert same is not None
+    other = same.model_copy(update={"nan_sentinel": -5.0})
+    with demo.write_session() as session:
+        assert analysis_db.mark_old_settings(session, 1, same) == 0
+        assert analysis_db.mark_old_settings(session, 1, other) == 1
+        assert analysis_db.mark_old_settings(session, 1, other) == 0
+    found = analysis_of(demo, "a.csv")
+    assert found is not None
+    assert (found.out_of_date, found.record_count) == (True, len(GOOD))

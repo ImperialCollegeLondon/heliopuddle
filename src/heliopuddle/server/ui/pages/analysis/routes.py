@@ -55,7 +55,7 @@ def analysis_status_fragment(request: Request, ui: Ui, project: str) -> Response
         if not free:
             return HTMLResponse("Busy", status_code=503, headers={"Retry-After": "10"})
         with ui.client_for(request, project) as client:
-            overview = client.project_analysis()
+            overview = client.project_analysis(status_only=True)
     return ui.render(
         request, "analysis/_status.html", project=project, status=status_view(overview.status)
     )

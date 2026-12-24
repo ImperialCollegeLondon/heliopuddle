@@ -196,7 +196,7 @@ server.
 
 | Option | Type | Default | Meaning |
 |---|---|---|---|
-| `paths_to_match` | list of globs | required | Which files to analyse. `*` matches within one folder, `**` across folders. |
+| `paths_to_match` | list of globs | required | Which files to analyse. `*` matches within one folder, `**` across folders. `[...]` is refused. |
 | `file_patterns` | list | none | What to expect in them; the first entry whose `pattern` matches a file applies. Other files are checked for gaps only. |
 | `default_gap_threshold_seconds` | number | `60` | A longer time between two records is a gap, where a pattern sets no `expected_time_between_records`. |
 | `nan_sentinel` | number | `-9.999999848243207e+30` | A number that means "not measured". It counts as bad data. |
@@ -208,7 +208,7 @@ Each entry of `file_patterns`:
 |---|---|---|---|
 | `pattern` | glob | required | The files it applies to. |
 | `datetime_column` | text | found by name | The column or CDF variable with the time of each record. By default the first whose name contains `epoch`, `time`, `timestamp` or `date`. |
-| `expected_time_between_records` | `"HH:MM:SS"` | none | How far apart records are, in quotes; fractions are allowed (`"00:00:00.200"`). More than twice this is a gap. |
+| `expected_time_between_records` | `"HH:MM:SS"` | none | How far apart records are, in quotes; fractions are allowed (`"00:00:00.200"`). More than twice this is a gap. At most 10 years. |
 | `cdf_attributes_to_index` | list | none | CDF global attributes to show on the file's page. |
 | `columns_to_check` | list | none | Columns or CDF variables to check for bad and missing values. |
 
@@ -217,9 +217,9 @@ Each entry of `columns_to_check`:
 | Option | Type | Default | Meaning |
 |---|---|---|---|
 | `column_name` | text | required | The name, exactly as in the file. |
-| `check_for_empty` | bool | `true` | Look for missing values: empty, null or not a number. |
+| `check_for_empty` | bool | `true` | Look for missing values: empty, null or not a number. In a CSV file the texts `NULL`, `None`, `NaN` and `#N/A` are empty too. |
 | `check_for_bad_data` | bool | `true` | Look for fill values, the texts below and values out of range. |
-| `match_as_bad_data` | list of texts | `NA`, `N/A`, `-` and the sentinel | Texts in CSV and Parquet files that stand for bad data. |
+| `match_as_bad_data` | list of texts | `NA`, `N/A`, `-` and the sentinel | Texts in CSV and Parquet files that stand for bad data. One that is a number, such as `"-999"`, also matches `-999.0`. |
 | `expected_range` | `[min, max]` | none | Values outside are bad data. |
 
 What happens when something is wrong:
@@ -227,7 +227,8 @@ What happens when something is wrong:
 | Problem | What happens |
 |---|---|
 | A file cannot be read, or needs too much time or memory | It is listed under **Data issues** with the reason, and tried again when it or its settings change, or with **Analyse again** on its page. The limits are [environment variables](environment.md). |
-| A column is not in the file | The rest is analysed; a note on the file's page says so. |
+| A column is not in the file | The rest is analysed; a note on the file's page says so. You can list the names that a column has in one file or another. |
+| Something could not be checked: the file has no times, no records or none of the listed columns | It is marked **partly checked**, and its page says why. |
 | The storage location does not answer | The run is tried again 3 times, 5 minutes apart, and then with the next change or index. |
 
 ## Versions (`versioning`)

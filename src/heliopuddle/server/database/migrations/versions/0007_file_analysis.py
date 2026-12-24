@@ -40,6 +40,7 @@ def upgrade() -> None:
         sa.Column("pattern", sa.String(1024), nullable=True),
         sa.Column("error", sa.String(300), nullable=True),
         sa.Column("notes", sa.JSON(), nullable=True),
+        sa.Column("incomplete", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("record_count", sa.BigInteger(), nullable=True),
         sa.Column("first_timestamp", _TIME, nullable=True),
         sa.Column("last_timestamp", _TIME, nullable=True),

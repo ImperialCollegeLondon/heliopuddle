@@ -16,8 +16,9 @@ unknown keys stop the start with a message (DEP-07).
 **ANA-02 (M8)** **One analysis per file is stored**, in `file_analysis`
 (DB-11): record count, first and last time, gaps, time between records, gaps
 of bad and missing data, statistics per checked column, chosen CDF global
-attributes, the pattern used, and notes on what could not be checked. Only the
-analysis of the current content is kept.
+attributes, the pattern used, and notes on what could not be checked. A file of
+which something could not be checked is `incomplete`, and is not called free of
+issues. Only the latest analysis is kept.
 *Verify:* flow tests that read a file through to the row.
 
 **ANA-03 (M8)** **Gaps in time.** A gap is a time between two records of more
@@ -27,23 +28,27 @@ length; the analysis also has the total length of the gaps, the time without
 gaps, and the least, greatest, mean and median time between records. The time
 column is the configured one, else the first whose name looks like a time.
 Records out of order are sorted first, and that is noted. A file without times
-says so (`has_gaps` null) and is not called free of gaps. At most 1,000 gaps are
-listed, and all are counted.
+says so (`has_gaps` null) and is not called free of gaps. A time that is not
+known or lies outside the years 1678 to 2261 is left out and noted. At most 1,000
+gaps are listed, the earliest, and all are counted.
 *Verify:* unit tests per rule.
 
 **ANA-04 (M8)** **Bad and missing data.** For each column in
 `columns_to_check`: missing values (empty, null, not a number), bad values
 (fill values, the sentinel, the texts of `match_as_bad_data`, values outside
 `expected_range`), and least, greatest and mean good value. Runs of records
-with missing or bad values are listed with their times. Each check can be
-switched off. A column that is not in the file is noted and does not fail the
-analysis.
+with missing or bad values are listed with their times, in time order, at most
+1,000. Each check can be switched off; then its count is null, not 0. A column
+that is not in the file is noted and does not fail the analysis; if none of them
+is there, the file is `incomplete`.
 *Verify:* unit tests per kind of value.
 
 **ANA-05 (M8)** **CDF, CSV and Parquet** files with the same content give the
 same analysis. CDF variables with several values per record, `FILLVAL`,
-all CDF time types and CSV files holding raw CDF times
-are supported.
+all CDF time types and columns of lists of equal length are supported. Times may
+be ISO 8601 text, with or without a fraction in the same column, or numbers: CDF
+times, or seconds, milliseconds or microseconds since 1970, told apart by their
+size. A number that could be two of them is not guessed at but noted.
 *Verify:* unit tests with files of each format.
 
 **ANA-06 (M8)** **A bad file harms nothing.** A file is read in a child process

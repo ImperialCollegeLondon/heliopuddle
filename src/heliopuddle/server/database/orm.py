@@ -283,6 +283,8 @@ class FileAnalysis(Base):
     pattern: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     error: Mapped[str | None] = mapped_column(String(300), nullable=True)
     notes: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    # Something was to be checked and could not be: the notes say what.
+    incomplete: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     record_count: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     first_timestamp: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     last_timestamp: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)

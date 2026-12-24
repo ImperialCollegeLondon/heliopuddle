@@ -24,19 +24,31 @@ data files have gaps or bad data and what is in each file.
 | 1 | `max_files_per_run` | Runs of at most 15 minutes that follow each other | Same strategy as indexing; nothing to tune. The key is refused |
 | 2 | Records out of time order: a negative step, and gaps between unsorted records | Sorted first, with a note | A step back hid gaps and gave a negative interval |
 | 3 | Percentages of values used the number of records | The number of values | A variable with 3 values per record could be 300% bad |
-| 4 | Globs from `fnmatch`: `*` spans folders | heliopuddle globs: `*` stays in a folder, `**` spans | One meaning in one config file. Patterns with `**` select the same files |
+| 4 | Globs from `fnmatch`: `*` spans folders | heliopuddle globs: `*` stays in a folder, `**` spans | One meaning in one config file. For the settings it was moved with, the same sample files are selected; `**/` also matches no folder, and `[...]` is refused |
 | 5 | A text that stands for bad data counted as bad and as missing | Only as bad | It is one value |
 | 6 | Lists of any length | At most 1,000 entries and the full count | A file with a gap at every record made rows of many megabytes |
 | 7 | Read in the worker process | Read in a child process with limits | One broken file could take the worker down |
 | 8 | Failed files were tried again by every run | Again when the file or the settings change, or on request | The same failure would be repeated for ever |
 | 9 | A re-analysis only when the file changed | Also when its settings changed | Otherwise a new range or column applies only to new files |
 
-New columns: `file_hash`, `config_hash`, `pattern`, `error`, `notes` and the counts of the three lists.
+| 10 | Numbers as times: CDF times only in a column called `epoch`, otherwise nanoseconds since 1970 | Judged by their size, and unknown if they could be two kinds | CDF times under another name were dated 30 years early, without a word |
+| 11 | ISO times read in the form of the first row | Every ISO form in one column | Rows with whole seconds among fractions had no time, which hid gaps |
+| 12 | One time outside 1678 to 2261 failed a CSV or Parquet file | That record has no time, with a note | As in a CDF |
+| 13 | A value within 0.1 % of the fill value was bad | Equal to it, in single precision for floats | Good whole numbers near the fill value were bad |
+| 14 | `NA` and `N/A` in a CSV were missing values | Bad data, as `match_as_bad_data` says | The setting had no effect there |
+| 15 | Values out of range were counted, but not where they are | Among the runs of `nan_gaps` | The place is what one looks for |
+| 16 | A column of texts: all missing | Only empty ones, with a note | A status column is not missing |
+| 17 | A row with an extra separator shifted all columns | What is too much is cut off | The wrong column was read as times |
+| 18 | `has_bad_data`, `has_missing_data` null if none was found | `false`; null: not checked | "Not looked for" and "none" differ |
+
+New columns: `file_hash`, `config_hash`, `pattern`, `error`, `notes`, `incomplete` and the counts of the
+three lists.
 
 ## Checks
 
 The origin's analyser and this one ran on the same 54 sample files: the same files were selected with
-the same patterns, and all values agree except the least and median interval of 3 files whose records are
-out of order (change 2). Unit tests per rule; flow tests of every failure; an integration test with real
+the same patterns, and all values agree, except the least and median interval of 3 files whose records are
+out of order (change 2), the years of 3 CSV files with CDF times under another name (change 10) and
+`false` for null (change 18). Unit tests per rule; flow tests of every failure; an integration test with real
 Prefect and one with Postgres; a browser test of the pages; then the pull request image on a test
 environment.

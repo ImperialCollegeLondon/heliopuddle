@@ -23,6 +23,7 @@ class AnalysisFilter(StrEnum):
     BAD_DATA = "bad_data"
     MISSING_DATA = "missing_data"
     FAILED = "failed"
+    INCOMPLETE = "incomplete"
     CLEAN = "clean"
     NOT_ANALYSED = "not_analysed"
 
@@ -37,13 +38,14 @@ class FileAnalysisSummary(BaseModel):
     has_gaps: bool | None = Field(default=None, description="null: the file has no times")
     gap_count: int = 0
     total_gap_duration: timedelta | None = None
-    has_bad_data: bool | None = Field(default=None, description="null: none found, or not checked")
-    has_missing_data: bool | None = Field(
-        default=None, description="null: none found, or not checked"
-    )
+    has_bad_data: bool | None = Field(default=None, description="null: not checked")
+    has_missing_data: bool | None = Field(default=None, description="null: not checked")
     error: str | None = Field(default=None, description="Why the file could not be analysed")
+    incomplete: bool = Field(
+        default=False, description="Something was to be checked and could not be; see notes"
+    )
     out_of_date: bool = Field(
-        default=False, description="The file changed since, or is to be analysed again"
+        default=False, description="The file or the settings changed since, or it is asked for"
     )
 
     @property
@@ -62,7 +64,8 @@ def analysis_matches(found: AnalysisFilter, summary: FileAnalysisSummary | None)
         AnalysisFilter.BAD_DATA: bool(summary.has_bad_data),
         AnalysisFilter.MISSING_DATA: bool(summary.has_missing_data),
         AnalysisFilter.FAILED: summary.error is not None,
-        AnalysisFilter.CLEAN: not summary.has_issues,
+        AnalysisFilter.INCOMPLETE: summary.incomplete and not summary.has_issues,
+        AnalysisFilter.CLEAN: not summary.incomplete and not summary.has_issues,
         AnalysisFilter.NOT_ANALYSED: False,
     }[found]
 
@@ -87,7 +90,7 @@ class FileAnalysisRead(FileAnalysisSummary):
     )
     nan_gaps: list[dict[str, Any]] | None = Field(
         default=None,
-        description="Runs of missing or bad values: "
+        description="Runs of missing, bad or out-of-range values: "
         "{column, start_time, end_time, duration_seconds, count}",
     )
     nan_gap_count: int = 0
@@ -99,17 +102,20 @@ class FileAnalysisRead(FileAnalysisSummary):
     column_stats: dict[str, dict[str, Any]] | None = Field(
         default=None,
         description="Per column null_count, total_count, bad_data_count and, where they apply, "
-        "out_of_range_count, min, max and mean",
+        "out_of_range_count, min, max and mean; a null count was not checked",
     )
     notes: list[str] | None = Field(default=None, description="What could not be checked, and why")
 
     def gap_in_window(self, window_start: datetime, window_end: datetime) -> bool:
         """Whether the file lacks records somewhere between two times (naive ones are UTC).
 
-        True too if the file has no times, or more gaps than are listed and the
-        window reaches past the last listed one.
+        The first and last record may be twice the typical interval from the ends
+        of the window: the last record of a day comes before midnight. True too if
+        the file has no times, or more gaps than are listed and the window reaches
+        past the last listed one.
         """
-        start, end = _utc(window_start), _utc(window_end)
+        spare = 2 * (self.median_delta_between_timestamps or timedelta(0))
+        start, end = _utc(window_start) + spare, _utc(window_end) - spare
         if self.first_timestamp is None or self.last_timestamp is None:
             return True
         if _utc(self.first_timestamp) > start or _utc(self.last_timestamp) < end:
@@ -136,10 +142,11 @@ class AnalysisTotals(BaseModel):
     bad_data: int = 0
     missing_data: int = 0
     failed: int = 0
+    incomplete: int = Field(default=0, description="Files without issues, but not fully checked")
 
 
 class AnalysisDay(BaseModel):
-    """The files of one pattern whose data starts on one day (UTC)."""
+    """The files of one pattern that have data on one day (UTC)."""
 
     day: date
     files: int
@@ -152,6 +159,9 @@ class AnalysisGroup(BaseModel):
     """The figures of the files analysed with one pattern."""
 
     pattern: str | None = Field(default=None, description="null: files that match no pattern")
+    in_config: bool = Field(
+        default=True, description="False: earlier settings; these files are analysed again"
+    )
     totals: AnalysisTotals = Field(default_factory=AnalysisTotals)
     records: int = 0
     days: list[AnalysisDay] = Field(

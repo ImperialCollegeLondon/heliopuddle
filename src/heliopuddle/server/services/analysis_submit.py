@@ -149,7 +149,8 @@ def trigger_analysis(
 def submit_analysis_runs(ctx: AppContext) -> None:
     """Start what is to be analysed when the server starts, such as after a changed config.
 
-    First drops the analyses of files that the config no longer selects.
+    First drops the analyses of files that the config no longer selects, and marks
+    those made with other settings as out of date.
     Failures are logged, not raised.
     """
     for project, cfg in sorted(ctx.projects.items()):
@@ -157,6 +158,8 @@ def submit_analysis_runs(ctx: AppContext) -> None:
             with ctx.write_session() as session:
                 project_id = _project_id(session, project)
                 dropped = analysis_db.drop_unselected(session, project_id, cfg.file_analysis)
+                if cfg.file_analysis is not None:
+                    analysis_db.mark_old_settings(session, project_id, cfg.file_analysis)
             if dropped:
                 logger.info("%s: dropped %d analyses of files not in config", project, dropped)
         except Exception:

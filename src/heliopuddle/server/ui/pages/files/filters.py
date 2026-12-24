@@ -94,6 +94,9 @@ class FileFilters:
         view = first("view").strip() or "all"
         if view not in VIEWS:
             raise BadRequestError(f"Unknown view {view!r}.")
+        analysis = _choices(AnalysisFilter, params.get("analysis", []), "analysis")
+        if analysis and VIEWS[view].analysis:
+            view = "all"  # what was chosen, not what the view looks for
         return cls(
             view=view,
             path=first("path").strip(),
@@ -103,7 +106,7 @@ class FileFilters:
             content_to=_parse_day(first("content_to"), "content_to"),
             latest_only=_flag(first("latest_only")),
             include_deleted=_flag(first("include_deleted")),
-            analysis=_choices(AnalysisFilter, params.get("analysis", []), "analysis"),
+            analysis=analysis,
         )
 
     @property

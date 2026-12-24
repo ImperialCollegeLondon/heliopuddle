@@ -108,6 +108,9 @@ def _submit_analysis(ctx: AppContext, project: str, body: AnalysisRunRequest) ->
     with ctx.write_session() as session:
         row = models.get_project(session, project)
         if row is not None and (body.file_ids or body.path):
+            unknown = analysis_db.unknown_files(session, row.id, body.file_ids or ())
+            if unknown:
+                raise HTTPException(status_code=404, detail=f"file {unknown[0]} not found")
             analysis_db.forget(session, row.id, file_ids=body.file_ids, path=body.path)
     if row is None:
         raise HTTPException(status_code=404, detail=f"project {project!r} not found")

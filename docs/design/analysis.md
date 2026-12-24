@@ -43,14 +43,20 @@ knows no database and no store.
 
 | Step | What it does |
 |---|---|
-| Time column | The configured name in any case, else the first column whose name contains `epoch`, `time`, `timestamp` or `date`. CDF times of all three types, ISO text, and numbers that are CDF times are understood |
+| Time column | The configured name in any case, else the first column whose name contains `epoch`, `time`, `timestamp` or `date`. A CDF variable of a time type goes before one that only has such a name. ISO text is read with and without fractions in one column; for other dates the order of day and month is found from the values, and noted. Numbers are judged by their size (`times.number_times`): CDF_EPOCH, seconds, milliseconds or microseconds since 1970, each noted; from 1e17 on they are TT2000 if the name has `epoch` or `tt2000`, and otherwise unknown, as nanoseconds since 1970 look the same |
 | Gaps | Differences between consecutive times above the threshold: twice the expected interval, else the default. Records are sorted first if they are out of order, with a note, because a step back in time would otherwise hide a gap or invent one |
 | Missing values | NaN, null, an empty field |
 | Bad values | The variable's `FILLVAL`, the project's `nan_sentinel` (both within 0.1%, since a value stored in single precision loses digits), anything below -1e29, the texts of `match_as_bad_data`, and values outside `expected_range` |
-| Runs | Consecutive records with a missing or bad value, with times. `nan_gaps` holds missing and bad ones, `missing_data_gaps` only missing ones. A record with several values counts if any of them does. Values outside the range are counted but not listed as runs |
+| Runs | Consecutive records with a missing or bad value, with times. `nan_gaps` holds missing and bad ones, `missing_data_gaps` only missing ones. Values outside the range are bad ones. A record with several values counts if any of them does. Each list holds the earliest 1,000 of all columns together |
 | Statistics | Per column: values, missing, bad, out of range; least, greatest and mean of the good ones |
 | Attributes | The CDF global attributes named in `cdf_attributes_to_index` |
 | Notes | Columns that are absent or cannot be read, records without a time, and so on. They never fail the file |
+
+`incomplete` says that something was to be checked and could not be, and the
+notes say what: no times, no records, some records without a time, a column that
+cannot be read, or none of the listed columns in the file. A pattern may list
+the names that a column has in one file or another, so one that is absent is
+only noted. The UI shows such a file as "partly checked", never as "no issues".
 
 `null` means "not known", as against `false`, "looked and found none": a file
 without a time column has `has_gaps: null`.
@@ -66,7 +72,11 @@ missed notification or a restart, and nothing is done twice.
 
 `config_hash` covers all that decides the result: the version of the analyser,
 the project-wide values, the globs up to the pattern that applies, and that
-pattern. Changing one pattern re-analyses only its files.
+pattern. Changing one pattern re-analyses only its files. When the server
+starts, analyses made with other settings than now get the `config_hash`
+`old settings`, so that they show as out of date without comparing hashes for
+every file in a list. `asked for` marks the files that a person wants analysed
+again. What was found stays visible in both cases until the new result is there.
 
 The order is: files someone asked for, then the newest, then those that could
 not be read before.
@@ -129,7 +139,7 @@ are loaded with every file record; the lists only by `GET /files/{id}/analysis`.
 - `GET /projects/{p}/analysis`: status, totals, figures per pattern and day.
 - `GET /files/{id}/analysis`: everything found in one file.
 - `GET /projects/{p}/files?analysis=…`: `issues`, `gaps`, `bad_data`,
-  `missing_data`, `failed`, `clean`, `not_analysed`; repeat it for any of several.
+  `missing_data`, `failed`, `incomplete`, `clean`, `not_analysed`; repeat it for any of several.
 - `analysis` in every file record: the headline.
 - Client: `get_file_analysis`, `project_analysis`, `analyse_files`, and
   `find(analysis=…)`. `FileAnalysis.gap_in_window(start, end)` tells whether a

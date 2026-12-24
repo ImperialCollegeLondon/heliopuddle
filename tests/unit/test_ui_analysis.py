@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -11,6 +12,7 @@ import pytest
 from heliopuddle.server.schemas import (
     AnalysisCounts,
     AnalysisDay,
+    AnalysisFilter,
     AnalysisGroup,
     AnalysisRunResult,
     AnalysisStatus,
@@ -22,8 +24,10 @@ from heliopuddle.server.schemas import (
 )
 from heliopuddle.server.ui.pages.analysis.timeline import timeline
 from heliopuddle.server.ui.pages.analysis.view import file_view, groups_view
+from heliopuddle.server.ui.pages.files.filters import FileFilters
 from heliopuddle.server.ui.shared import refresh
 from heliopuddle.server.ui.shared.format import span
+from heliopuddle.server.ui.shared.summary import attention_items
 from tests.unit import _ui_helpers as _fixtures
 from tests.unit._ui_helpers import RUN_ID, SAME_ORIGIN, Factory, make_file, ui_client
 
@@ -122,7 +126,8 @@ def test_a_file_that_could_not_be_analysed_says_why() -> None:
 
 
 def test_a_changed_file_is_marked_until_it_is_analysed_again() -> None:
-    assert "out of date, will be analysed again" in file_page(found(out_of_date=True))
+    page = file_page(found(out_of_date=True))
+    assert "will be analysed again" in page and "out of date" in page
     assert "out of date" not in file_page(found())
 
 
@@ -220,7 +225,8 @@ def test_the_page_shows_the_figures_and_leads_to_the_files() -> None:
     )
     html = ui_client(Factory(files=[analysed(1, bad), make_file(2)], analysis=page)).get(PAGE).text
     assert "1,234" in html and "1,232 without issues" in html and "12,345 records" in html
-    for kind in ("gaps", "bad_data", "missing_data", "failed", "clean"):
+    assert "?analysis=issues&amp;analysis=incomplete&amp;analysis=clean" in html
+    for kind in ("gaps", "bad_data", "missing_data", "failed"):
         assert f'href="/projects/demo/files?analysis={kind}"' in html
     assert "file-1.csv" in html and "file-2.csv" not in html
     assert "/projects/demo/files?view=issues&amp;path=data/%2A.csv" in html.replace("%2F", "/")
@@ -343,3 +349,47 @@ def test_the_overview_counts_files_with_issues() -> None:
     assert "of 3 files analysed" in html
     assert "/projects/demo/files?view=issues" in html
     assert "Data issues" not in ui_client(Factory()).get("/projects/demo").text
+
+
+# --- what is not known is not shown as good (UI-18) ---------------------------------------
+
+
+def test_a_file_that_was_not_fully_checked_is_not_called_free_of_issues() -> None:
+    page = file_page(found(incomplete=True, notes=["Without times"]))
+    assert "partly checked" in page and "no issues" not in page
+
+
+def test_the_timeline_shows_where_the_list_ends() -> None:
+    whole = timeline(found(gaps=[run(100, 200)], gap_count=1))
+    cut = timeline(found(gaps=[run(100, 200)], gap_count=12_345))
+    assert whole is not None and cut is not None
+    assert whole.lanes[0].unlisted is None
+    last = max(mark.left + mark.width for mark in cut.lanes[0].marks)
+    assert cut.lanes[0].unlisted == pytest.approx(last, abs=0.5)
+    assert "an-unlisted" in file_page(found(gaps=[run(100, 200)], gap_count=12_345))
+
+
+def test_a_check_that_is_off_is_not_shown_as_zero() -> None:
+    stats = {"v": {"null_count": None, "total_count": 5, "bad_data_count": None}}
+    assert file_page(found(column_stats=stats)).count("not checked") == 2
+
+
+def test_an_analysis_filter_replaces_the_issues_view() -> None:
+    filters = FileFilters.parse({"view": ["issues"], "analysis": ["clean"]})
+    assert (filters.view, filters.analysis) == ("all", (AnalysisFilter.CLEAN,))
+
+
+def test_a_failed_analysis_needs_attention() -> None:
+    summary = SimpleNamespace(
+        project="demo", storage_locations=[], analysis=AnalysisTotals(), analysis_state="failed"
+    )
+    (item,) = attention_items(summary, str, str, "the page")
+    assert (item.title, item.url) == ("The last file analysis failed", "the page")
+
+
+def test_short_files_have_fractions_on_the_axis() -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    short = found(first_timestamp=start, last_timestamp=start + timedelta(seconds=5))
+    line = timeline(short)
+    assert line is not None
+    assert [text for _, text in line.ticks][:2] == ["00:00:00.0", "00:00:01.2"]

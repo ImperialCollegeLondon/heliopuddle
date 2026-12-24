@@ -64,13 +64,18 @@ def files(ctx: AppContext, client: HelioPuddleClient) -> dict[str, int]:
         "duration_seconds": 3600.0,
     }
     ids = {
-        "clean": found(ctx, "a/clean.csv", "a/**", record_count=5, first_timestamp=NOW),
+        "clean": found(
+            ctx, "a/clean.csv", "a/**", record_count=5, first_timestamp=NOW, last_timestamp=NOW
+        ),
         "gap": found(
             ctx, "a/gap.csv", "a/**", record_count=7, first_timestamp=NOW,
             last_timestamp=NOW + timedelta(hours=5), has_gaps=True, gaps=[gap], gap_count=1,
             total_gap_duration=timedelta(hours=1),
         ),
-        "bad": found(ctx, "b/bad.csv", "b/**", first_timestamp=NOW - day, has_bad_data=True),
+        "bad": found(
+            ctx, "b/bad.csv", "b/**", first_timestamp=NOW - 2 * day, last_timestamp=NOW - day,
+            has_bad_data=True,
+        ),
         "missing": found(
             ctx, "b/old.csv", "b/**", first_timestamp=NOW - 90 * day, has_missing_data=True
         ),
@@ -130,7 +135,9 @@ def test_the_projects_analysis(client: HelioPuddleClient, files: dict[str, int])
     assert (a.records, a.totals.analysed, none.totals.failed) == (12, 3, 1)
     assert overview.last_day == NOW.date()  # a clock in the future does not count
     assert [(d.files, d.gaps) for d in a.days] == [(2, 1)]
-    assert [(d.day, d.bad_data) for d in b.days] == [(NOW.date() - timedelta(days=1), 1)]
+    assert [(d.day, d.bad_data) for d in b.days] == [
+        (NOW.date() - timedelta(days=ago), 1) for ago in (2, 1)
+    ]
     assert (overview.status.state, overview.status.schedule) == ("never", "0 3 * * *")
     assert overview.status.next_at is not None
 
@@ -181,7 +188,9 @@ def test_asking_for_files_again(
     assert out_of_date == {files["failed"], files["gap"]}
     failed = client.get_file(files["failed"]).analysis
     assert failed is not None
-    assert failed.error is None  # it is to be tried again
+    assert failed.error == "OSError: no"  # what is known stays until it was tried again
+    with pytest.raises(NotFoundError):
+        client.analyse_files([99])
 
 
 @pytest.mark.req("API-26")

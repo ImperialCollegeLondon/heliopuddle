@@ -13,7 +13,7 @@
     </tbody>
   </table>
   </div>
-  {% if total > rows | length %}<p class="small muted">The first {{ rows | length }} of {{ total | number }}.</p>{% endif %}
+  {% if total > rows | length %}<p class="small muted">The first {{ rows | length }} of {{ total | number }}. The API lists up to 1,000.</p>{% endif %}
 </details>
 {% endif %}
 {%- endmacro -%}
@@ -21,7 +21,7 @@
   <div class="card-head card-pad-x">
     <h2 id="analysis-heading">Data analysis</h2>
     <span class="an-head-right">
-      {% if analysis %}<span class="muted small">{% if analysis.a.out_of_date %}out of date, will be analysed again · {% endif %}analysed {{ m.when(analysis.a.indexed_date) }}</span>{% endif %}
+      {% if analysis %}<span class="muted small">{% if analysis.a.out_of_date and not f.deleted_at %}will be analysed again · {% endif %}analysed {{ m.when(analysis.a.indexed_date) }}</span>{% endif %}
       {% if analysis and not f.deleted_at and can('hp-operator') %}
       <form class="inline" method="post" action="{{ path_for('ui_analyse_file', project=project, file_id=f.id) }}"><button class="btn btn-sm" type="submit">Analyse again</button></form>
       {% endif %}
@@ -44,12 +44,12 @@
     <div class="an-timeline" role="group" aria-label="Timeline from {{ a.first_timestamp | datetime }} to {{ a.last_timestamp | datetime }} UTC">
       {% for lane in analysis.timeline.lanes %}
       <span class="an-lane-label small">{{ lane.label }}{% if lane.note %}<span class="muted"> {{ lane.note }}</span>{% endif %}</span>
-      <div class="an-lane{% if lane.kind == 'gap' %} an-lane-records{% endif %}">{% for k in lane.marks %}<span class="an-mark an-{{ lane.kind }}" style="left: {{ k.left }}%; width: {{ k.width }}%" title="{{ k.title }}"></span>{% endfor %}</div>
+      <div class="an-lane{% if lane.kind == 'gap' %} an-lane-records{% endif %}">{% for k in lane.marks %}<span class="an-mark an-{{ lane.kind }}" style="left: {{ k.left }}%; width: {{ k.width }}%" title="{{ k.title }}"></span>{% endfor %}{% if lane.unlisted is not none %}<span class="an-unlisted" style="left: {{ lane.unlisted }}%" title="There are more from here on, which are not listed"></span>{% endif %}</div>
       {% endfor %}
       <span></span>
       <div class="an-axis" aria-hidden="true">{% for left, text in analysis.timeline.ticks %}<span style="left: {{ left }}%">{{ text }}</span>{% endfor %}</div>
       <span></span>
-      <ul class="legend an-legend"><li><span class="an-key an-clean"></span> records</li><li><span class="an-key an-gap"></span> gap</li>{% if a.nan_gaps %}<li><span class="an-key an-bad"></span> bad or empty value</li>{% endif %}{% if a.missing_data_gaps %}<li><span class="an-key an-lost"></span> empty value</li>{% endif %}</ul>
+      <ul class="legend an-legend"><li><span class="an-key an-clean"></span> records</li><li><span class="an-key an-gap"></span> gap</li>{% if a.nan_gaps %}<li><span class="an-key an-bad"></span> bad, out-of-range or empty value</li>{% endif %}{% if a.missing_data_gaps %}<li><span class="an-key an-lost"></span> empty value</li>{% endif %}{% if analysis.timeline.lanes | selectattr("note") | list %}<li><span class="an-key an-unlisted-key"></span> more, not listed</li>{% endif %}</ul>
     </div>
     {% endif %}
 
@@ -62,10 +62,10 @@
         <tr>
           <td class="mono strong">{{ c.name }}</td>
           <td class="num mono">{{ c.total | number }}</td>
-          <td class="num mono nowrap">{% if c.bad %}{{ c.bad | number }} <span class="muted">{{ c.bad_text }}</span>{% if c.outside %}<div class="small muted">{{ c.outside | number }} out of range</div>{% endif %}{% else %}<span class="muted">0</span>{% endif %}</td>
-          <td class="num mono nowrap">{% if c.lost %}{{ c.lost | number }} <span class="muted">{{ c.lost_text }}</span>{% else %}<span class="muted">0</span>{% endif %}</td>
+          <td class="num mono nowrap">{% if c.bad %}{{ c.bad | number }} <span class="muted">{{ c.bad_text }}</span>{% if c.outside %}<div class="small muted">{{ c.outside | number }} out of range</div>{% endif %}{% else %}<span class="muted">{{ 0 if c.checked.bad else "not checked" }}</span>{% endif %}</td>
+          <td class="num mono nowrap">{% if c.lost %}{{ c.lost | number }} <span class="muted">{{ c.lost_text }}</span>{% else %}<span class="muted">{{ 0 if c.checked.lost else "not checked" }}</span>{% endif %}</td>
           <td class="an-share-col"><div class="segbar an-share" role="img" aria-label="{{ c.bad_text }} bad, {{ c.lost_text }} missing">{% if c.bad %}<span class="seg an-bad" style="width: {{ c.bad_share }}%"></span>{% endif %}{% if c.lost %}<span class="seg an-lost" style="width: {{ c.lost_share }}%"></span>{% endif %}<span class="seg an-clean" style="flex: 1"></span></div></td>
-          <td class="num mono">{{ c.min }}</td><td class="num mono">{{ c.mean }}</td><td class="num mono">{{ c.max }}</td>
+          {% for text, full in c.figures %}<td class="num mono"{% if full is not none %} title="{{ full }}"{% endif %}>{{ text }}</td>{% endfor %}
         </tr>
         {% endfor %}
       </tbody>
@@ -74,8 +74,8 @@
     {% endif %}
 
     {{ runs("Gaps in time", "gap", analysis.gaps, a.gap_count, false) }}
-    {{ runs("Records with bad or empty values", "bad", analysis.nan_gaps, a.nan_gap_count) }}
-    {{ runs("Records with empty values", "lost", analysis.missing, a.missing_data_gap_count) }}
+    {{ runs("Stretches with bad, out-of-range or empty values", "bad", analysis.nan_gaps, a.nan_gap_count) }}
+    {{ runs("Stretches with empty values", "lost", analysis.missing, a.missing_data_gap_count) }}
 
     <dl class="kv kv-wide">
       {% if a.first_timestamp %}<dt>First record</dt><dd class="mono">{{ time(a.first_timestamp) }} UTC</dd><dt>Last record</dt><dd class="mono">{{ time(a.last_timestamp) }} UTC</dd>{% endif %}

@@ -10,10 +10,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from heliopuddle.analysis import readers
+from heliopuddle.analysis import cdf
 from heliopuddle.analysis.columns import find_runs
-from heliopuddle.analysis.readers import analyse_file, find_datetime_column
+from heliopuddle.analysis.readers import analyse_file
 from heliopuddle.analysis.result import MAX_RANGES
+from heliopuddle.analysis.select import find_datetime_column
 from heliopuddle.config.models import FileAnalysisPatternConfig
 from tests.unit._analysis_helpers import (
     FILL,
@@ -149,6 +150,13 @@ def test_missing_and_bad_values_of_a_csv(tmp_path: Path) -> None:
             "count": 1,
             "duration_seconds": 0.0,
         },
+        {
+            "column": "v",
+            "start_time": "2026-01-01T00:00:07",
+            "end_time": "2026-01-01T00:00:07",
+            "count": 1,
+            "duration_seconds": 0.0,
+        },
     ]
     assert found["missing_data_gaps"] == [
         {
@@ -158,7 +166,7 @@ def test_missing_and_bad_values_of_a_csv(tmp_path: Path) -> None:
             "count": 2,
         }
     ]
-    assert (found["nan_gap_count"], found["missing_data_gap_count"]) == (2, 1)
+    assert (found["nan_gap_count"], found["missing_data_gap_count"]) == (3, 1)
 
 
 @pytest.mark.req("ANA-04")
@@ -167,14 +175,16 @@ def test_checks_can_be_switched_off(tmp_path: Path) -> None:
     check = {"column_name": "v", "check_for_bad_data": False, "check_for_empty": False}
     found = analyse(path, config(check))
     assert (found["has_bad_data"], found["has_missing_data"]) == (None, None)
-    assert found["column_stats"]["v"]["null_count"] == 1
+    stats = found["column_stats"]["v"]
+    assert (stats["null_count"], stats["bad_data_count"]) == (None, None)  # not checked
 
 
 @pytest.mark.req("ANA-04")
 def test_a_clean_column_reports_no_problem(tmp_path: Path) -> None:
     found = analyse(write_csv(tmp_path / "a.csv", seconds(0, 1), v=[1, 2]), config("v"))
-    assert (found["has_bad_data"], found["has_missing_data"]) == (None, None)
+    assert (found["has_bad_data"], found["has_missing_data"]) == (False, False)
     assert found["column_stats"]["v"]["mean"] == 1.5
+    assert not found["incomplete"]
 
 
 @pytest.mark.req("ANA-04")
@@ -188,7 +198,7 @@ def test_a_text_column_is_missing_only_where_it_is_empty(tmp_path: Path) -> None
 @pytest.mark.req("ANA-04")
 def test_the_time_column_itself_can_be_checked(tmp_path: Path) -> None:
     found = analyse(write_csv(tmp_path / "a.csv", seconds(0, 1), v=[1, 2]), config("time"))
-    assert found["has_missing_data"] is None
+    assert found["has_missing_data"] is False
 
 
 @pytest.mark.req("ANA-04")
@@ -209,8 +219,8 @@ def test_a_column_that_is_not_there_is_noted(tmp_path: Path) -> None:
 @pytest.mark.req("ANA-04")
 def test_runs_of_records_with_several_values() -> None:
     mask = np.array([[0, 0], [1, 0], [0, 1], [0, 0], [1, 1]], dtype=bool)
-    assert find_runs(mask) == [(1, 2), (4, 4)]
-    assert find_runs(np.zeros(3, dtype=bool)) == []
+    assert find_runs(mask) == ([(1, 2), (4, 4)], 2)
+    assert find_runs(np.zeros(3, dtype=bool)) == ([], 0)
 
 
 # --- formats ---------------------------------------------------------------------------
@@ -295,14 +305,14 @@ def test_one_unreadable_column_does_not_lose_the_others(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = write_cdf(tmp_path / "a.cdf", seconds(0, 1), {"a": np.ones(2), "b": np.ones(2)})
-    real = readers.cdflib.CDF.varget
+    real = cdf.cdflib.CDF.varget
 
     def varget(self: object, name: str, *args: object) -> object:
         if name == "a":
             raise ValueError("broken")
         return real(self, name, *args)
 
-    monkeypatch.setattr(readers.cdflib.CDF, "varget", varget)
+    monkeypatch.setattr(cdf.cdflib.CDF, "varget", varget)
     found = analyse(path, config("a", "b"))
     assert list(found["column_stats"]) == ["b"]
     assert found["notes"] == ["Column 'a' could not be read (ValueError)."]

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
@@ -10,7 +10,14 @@ from sqlalchemy import ColumnElement, case, func, select
 from sqlalchemy.orm import Session
 
 from heliopuddle.server.database.orm import File, FileAnalysis
-from heliopuddle.server.models.analysis.results import BAD_DATA, FAILED, GAPS, ISSUES, MISSING_DATA
+from heliopuddle.server.models.analysis.results import (
+    BAD_DATA,
+    FAILED,
+    GAPS,
+    INCOMPLETE,
+    ISSUES,
+    MISSING_DATA,
+)
 from heliopuddle.server.schemas import AnalysisDay, AnalysisGroup, AnalysisTotals
 
 DAYS = 60
@@ -28,6 +35,7 @@ _TOTALS = (
     _count(BAD_DATA),
     _count(MISSING_DATA),
     _count(FAILED),
+    _count(INCOMPLETE),
 )
 
 
@@ -47,6 +55,14 @@ def analysis_totals(session: Session, project_id: int) -> AnalysisTotals:
     return _totals(session.execute(query.where(*_live(project_id))).one())
 
 
+def sum_totals(parts: Iterable[AnalysisTotals]) -> AnalysisTotals:
+    """The totals of several groups together."""
+    rows = [part.model_dump().values() for part in parts]
+    return (
+        _totals([sum(column) for column in zip(*rows, strict=True)]) if rows else AnalysisTotals()
+    )
+
+
 def analysis_groups(
     session: Session, project_id: int, patterns: Sequence[str], days: int = DAYS
 ) -> tuple[list[AnalysisGroup], date | None, date | None]:
@@ -59,8 +75,9 @@ def analysis_groups(
         days: the length of the period.
 
     Returns:
-        The groups in the order of ``patterns`` (the files that match none last,
-        if there are any), and the first and last day of the period.
+        The groups in the order of ``patterns``, then, if there are any, the files
+        that match none and those analysed with a pattern of earlier settings; and
+        the first and last day of the period.
     """
     rows = session.execute(
         select(FileAnalysis.pattern, func.sum(FileAnalysis.record_count), *_TOTALS)
@@ -75,6 +92,8 @@ def analysis_groups(
     order: list[str | None] = [*dict.fromkeys(patterns)]
     order += [None] if None in found else []
     groups = [found.get(pattern) or AnalysisGroup(pattern=pattern) for pattern in order]
+    earlier = sorted(pattern for pattern in found if pattern not in order and pattern)
+    groups += [found[pattern].model_copy(update={"in_config": False}) for pattern in earlier]
     now = datetime.now(UTC)
     latest = session.scalar(
         select(func.max(FileAnalysis.first_timestamp))
@@ -103,25 +122,28 @@ def _add_days(
         select(
             FileAnalysis.pattern,
             FileAnalysis.first_timestamp,
+            FileAnalysis.last_timestamp,
             FileAnalysis.has_gaps,
             FileAnalysis.has_bad_data,
             FileAnalysis.has_missing_data,
         )
         .join(File, File.id == FileAnalysis.file_id)
         .where(*_live(project_id))
-        .where(FileAnalysis.first_timestamp >= start, FileAnalysis.first_timestamp < end)
-        .order_by(FileAnalysis.first_timestamp)
+        .where(FileAnalysis.last_timestamp >= start, FileAnalysis.first_timestamp < end)
         .execution_options(yield_per=1000)
     )
-    for pattern, first, gaps, bad, missing in rows:
-        group = groups.get(pattern)
-        if group is None or first is None:
+    found: dict[tuple[str | None, date], AnalysisDay] = {}
+    for pattern, first, last, gaps, bad, missing in rows:
+        if first is None or last is None:
             continue
-        day = first.date()
-        if not group.days or group.days[-1].day != day:
-            group.days.append(AnalysisDay(day=day, files=0))
-        entry = group.days[-1]
-        entry.files += 1
-        entry.gaps += bool(gaps)
-        entry.bad_data += bool(bad)
-        entry.missing_data += bool(missing)
+        day, until = max(first.date(), first_day), min(last.date(), last_day)
+        while day <= until:
+            entry = found.setdefault((pattern, day), AnalysisDay(day=day, files=0))
+            entry.files += 1
+            entry.gaps += bool(gaps)
+            entry.bad_data += bool(bad)
+            entry.missing_data += bool(missing)
+            day += timedelta(days=1)
+    for (pattern, _), entry in sorted(found.items(), key=lambda item: item[0][1]):
+        if pattern in groups:
+            groups[pattern].days.append(entry)

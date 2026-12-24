@@ -8,7 +8,11 @@ See docs/design/analysis.md.
 * ``overview``: figures per project and per pattern
 """
 
-from heliopuddle.server.models.analysis.overview import analysis_groups, analysis_totals
+from heliopuddle.server.models.analysis.overview import (
+    analysis_groups,
+    analysis_totals,
+    sum_totals,
+)
 from heliopuddle.server.models.analysis.progress import (
     AnalysisPass,
     analysis_state,
@@ -28,6 +32,8 @@ from heliopuddle.server.models.analysis.selection import (
     drop_unselected,
     files_to_analyse,
     forget,
+    mark_old_settings,
+    unknown_files,
 )
 
 __all__ = [
@@ -43,8 +49,11 @@ __all__ = [
     "forget",
     "get_analysis",
     "get_progress",
+    "mark_old_settings",
     "save_pass",
     "save_result",
+    "sum_totals",
     "to_summary",
     "unfinished_pass",
+    "unknown_files",
 ]

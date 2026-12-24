@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from heliopuddle import sandbox
 from heliopuddle.sandbox import ChildFailed, LimitExceeded, Limits, run_limited
 
 pytestmark = pytest.mark.req("ANA-06")
@@ -32,6 +36,13 @@ def grow(path: str) -> int:
 
 def die(path: str) -> None:
     os._exit(1)
+
+
+def unpack_and_hang(path: str) -> None:
+    """As a library that unpacks a file into the temporary folder."""
+    with tempfile.NamedTemporaryFile(delete=False) as unpacked:
+        unpacked.write(b"x")
+    time.sleep(60)
 
 
 def sleep(path: str) -> None:
@@ -85,3 +96,28 @@ def test_a_link_is_not_followed_below_a_root(file: str, tmp_path: Path) -> None:
     (root / "link.txt").symlink_to(file)
     with pytest.raises(ChildFailed):
         run_limited(HERE + "describe", str(root / "link.txt"), "x", limits=LIMITS, root=str(root))
+
+
+def test_the_child_leaves_no_files_behind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    with pytest.raises(LimitExceeded):
+        run_limited(HERE + "unpack_and_hang", "x", limits=Limits(LIMITS.memory, 1.5))
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError(errno.ENOMEM, "Cannot allocate memory"), RuntimeError("can't start new thread")],
+)
+def test_errors_that_mean_no_memory(error: Exception) -> None:
+    assert sandbox._is_out_of_memory(error)
+    assert not sandbox._is_out_of_memory(OSError(errno.EINVAL, "Invalid argument"))
+
+
+def test_the_main_module_is_loaded_once_for_all_children(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, wanted in (("prefect.engine", ["prefect.engine"]), ("pytest.__main__", [])):
+        main = SimpleNamespace(__spec__=SimpleNamespace(name=name))
+        monkeypatch.setitem(sys.modules, "__main__", main)
+        assert sandbox._main_module() == wanted
+    monkeypatch.setitem(sys.modules, "__main__", SimpleNamespace(__spec__=None))
+    assert sandbox._main_module() == []

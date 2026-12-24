@@ -53,13 +53,17 @@ from heliopuddle.client._sync import SyncMixin
 from heliopuddle.client.paging import FindAllMixin, Order
 from heliopuddle.server.schemas import (
     AnalysisFilter,
+    AnalysisTotals,
     FileAnalysisRead,
     FileAnalysisSummary,
     FileCheckResult,
     FileList,
     FileState,
     HealthResponse,
+    ProjectAnalysis,
+    RunInfo,
     StorageLocationRead,
+    analysis_matches,
 )
 from heliopuddle.storage.path_settings import PathSettings, PathSettingsRecord
 from heliopuddle.testing._changes import ChangesMixin
@@ -334,7 +338,33 @@ class FakeHelioPuddleClient(SyncMixin, ChangesMixin, FindAllMixin):
     def get_file_analysis(self, path_or_id: str | int) -> FileAnalysisRead | None:
         """What :meth:`set_analysis` recorded for the file, or None."""
         self._enter("get_file_analysis", path_or_id)
-        return self._analyses.get(self._resolve(path_or_id).id)
+        record = self._resolve(path_or_id)
+        found = self._analyses.get(record.id)
+        if found is None or record.analysis is None:
+            return None
+        return found.model_copy(update={"out_of_date": record.analysis.out_of_date})
+
+    def project_analysis(
+        self, project: str | None = None, *, status_only: bool = False
+    ) -> ProjectAnalysis:
+        """The totals of what :meth:`set_analysis` recorded, without groups."""
+        self._enter("project_analysis", None)
+        live = [f.analysis for f in self._files.values() if f.deleted_at is None and f.analysis]
+
+        def count(found: AnalysisFilter) -> int:
+            return sum(analysis_matches(found, analysis) for analysis in live)
+
+        kinds = AnalysisTotals.model_fields.keys() - {"analysed"}
+        found = {name: count(AnalysisFilter(name)) for name in kinds}
+        totals = AnalysisTotals() if status_only else AnalysisTotals(analysed=len(live), **found)
+        return ProjectAnalysis(enabled=True, totals=totals)
+
+    def analyse_files(
+        self, file_ids: Sequence[int] | None = None, path: str | None = None
+    ) -> RunInfo:
+        """Record the call; nothing is analysed."""
+        self._enter("analyse_files", path)
+        return RunInfo(flow_run_id="fake", deployment="analyse_files/analyse-files")
 
     def set_analysis(self, path_or_id: str | int, **found: Any) -> FileAnalysisRead:
         """Test hook: record an analysis of a file, as file analysis would have.

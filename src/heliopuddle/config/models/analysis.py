@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from datetime import timedelta
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -13,7 +12,8 @@ from heliopuddle.globs import glob_match
 ANALYSED_SUFFIXES = (".cdf", ".csv", ".parquet")
 """The file types that are analysed; others are left out, whatever the patterns select."""
 
-_INTERVAL = re.compile(r"(\d+):([0-5]?\d):([0-5]?\d(?:\.\d+)?)")
+_INTERVAL = re.compile(r"(\d+):(\d+):(\d+(?:\.\d+)?)")
+_MAX_INTERVAL_S = 10 * 366 * 86400.0
 
 
 class ColumnCheckConfig(BaseModel):
@@ -65,20 +65,29 @@ class FileAnalysisPatternConfig(BaseModel):
     @field_validator("pattern")
     @classmethod
     def _glob(cls, v: str) -> str:
-        return relative_glob(v)
+        return _analysis_glob(v)
 
     @field_validator("expected_time_between_records")
     @classmethod
     def _interval(cls, v: str | None) -> str | None:
-        if v is not None and not _seconds(v):
-            raise ValueError(f'{v!r}: must be a time above zero such as "00:00:04" (HH:MM:SS)')
+        if v is not None and not 0 < _seconds(v) <= _MAX_INTERVAL_S:
+            raise ValueError(
+                f'{v!r}: must be a time above zero, up to 10 years, such as "00:00:04" (HH:MM:SS)'
+            )
         return v
 
     @property
-    def expected_interval(self) -> timedelta | None:
-        """``expected_time_between_records`` as a duration."""
+    def expected_seconds(self) -> float | None:
+        """``expected_time_between_records`` in seconds; it may be finer than a microsecond."""
         text = self.expected_time_between_records
-        return timedelta(seconds=_seconds(text)) if text is not None else None
+        return _seconds(text) if text is not None else None
+
+
+def _analysis_glob(glob: str) -> str:
+    """A path glob, without the ``[...]`` of other glob dialects, which would match nothing."""
+    if "[" in glob:
+        raise ValueError(f"{glob!r}: [...] is not supported; use *, ? and **")
+    return relative_glob(glob)
 
 
 def _seconds(text: str) -> float:
@@ -99,9 +108,12 @@ class FileAnalysisConfig(BaseModel):
     )
     file_patterns: list[FileAnalysisPatternConfig] = Field(default_factory=list)
     default_gap_threshold_seconds: float = Field(
-        default=60, gt=0, description="A longer time between two records is a gap, where a "
-        "pattern sets no expected_time_between_records",
-    )  # fmt: skip
+        default=60,
+        gt=0,
+        le=_MAX_INTERVAL_S,
+        description="A longer time between two records is a gap, where a pattern sets no "
+        "expected_time_between_records",
+    )
     nan_sentinel: float = Field(
         default=-9.999999848243207e30,
         description="A number stored where there is no measurement; it counts as bad data",
@@ -115,7 +127,7 @@ class FileAnalysisConfig(BaseModel):
     @field_validator("paths_to_match")
     @classmethod
     def _globs(cls, v: list[str]) -> list[str]:
-        return [relative_glob(glob) for glob in v]
+        return [_analysis_glob(glob) for glob in v]
 
     @field_validator("schedule")
     @classmethod

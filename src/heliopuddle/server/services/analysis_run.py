@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import errno
 import os
+import re
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -55,6 +57,23 @@ class _Found:
     values: dict[str, Any]
     error: str | None = None
     try_again: bool = False
+
+
+_STORAGE_ERRNOS = frozenset(
+    getattr(errno, name)
+    for name in (
+        "EACCES", "EPERM", "ENOENT", "EIO", "ENXIO", "ENODEV", "ESTALE", "ETIMEDOUT", "EHOSTDOWN",
+        "EHOSTUNREACH", "ENETDOWN", "ENETUNREACH", "ENOTCONN", "ECONNRESET", "EMFILE", "ENFILE",
+        "ENOSPC", "EBUSY", "EAGAIN",
+    )
+    if hasattr(errno, name)
+)  # fmt: skip
+"""Errors of the storage or the machine. Others, such as EINVAL, come from damaged content."""
+
+
+def _is_storage_error(text: str) -> bool:
+    found = re.match(r"\[Errno (\d+)\]", text)
+    return found is not None and int(found[1]) in _STORAGE_ERRNOS
 
 
 def _reason(error: Exception) -> str:
@@ -276,7 +295,7 @@ class AnalysisRun:
                 limits=self._limits, root=root, preload=PRELOAD,
             )  # fmt: skip
         except ChildFailed as error:
-            if error.text.startswith("[Errno"):  # the storage's fault, not the content's
+            if _is_storage_error(error.text):
                 raise _Unreadable(error.name, error.text) from None
             raise
         return result.values()

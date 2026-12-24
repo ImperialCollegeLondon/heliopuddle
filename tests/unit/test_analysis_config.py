@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -21,7 +20,7 @@ def test_the_defaults() -> None:
     config = _config(file_patterns=[{"pattern": "**", "columns_to_check": [{"column_name": "b"}]}])
     assert (config.default_gap_threshold_seconds, config.schedule) == (60, None)
     pattern = config.file_patterns[0]
-    assert (pattern.datetime_column, pattern.expected_interval) == (None, None)
+    assert (pattern.datetime_column, pattern.expected_seconds) == (None, None)
     check = pattern.columns_to_check[0]
     assert check.check_for_empty and check.check_for_bad_data and check.expected_range is None
     assert "N/A" in check.match_as_bad_data
@@ -49,11 +48,12 @@ def test_the_first_matching_pattern_applies() -> None:
 
 
 @pytest.mark.parametrize(
-    ("text", "seconds"), [("00:00:01", 1), ("00:00:00.200", 0.2), ("01:02:03", 3723)]
+    ("text", "seconds"),
+    [("00:00:01", 1), ("00:00:00.200", 0.2), ("01:02:03", 3723), ("00:00:90", 90)],
 )
 def test_the_expected_interval(text: str, seconds: float) -> None:
     config = _config(file_patterns=[{"pattern": "**", "expected_time_between_records": text}])
-    assert config.file_patterns[0].expected_interval == timedelta(seconds=seconds)
+    assert config.file_patterns[0].expected_seconds == seconds
 
 
 @pytest.mark.parametrize(

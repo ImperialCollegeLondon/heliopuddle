@@ -13,35 +13,27 @@ from heliopuddle.analysis.result import MAX_RANGES, Timing
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
-def to_datetime64(timestamps: pd.Series | pd.DatetimeIndex) -> np.ndarray:
-    """The timestamps as a naive (UTC) nanosecond array; missing ones are ``NaT``."""
-    return pd.Series(timestamps).to_numpy(dtype="datetime64[ns]")
-
-
 def iso(value: np.datetime64) -> str | None:
     """A time as ISO text (UTC, without an offset), or None for ``NaT``."""
     return None if np.isnat(value) else pd.Timestamp(value).isoformat()
 
 
-def find_timing(
-    timestamps: pd.Series | pd.DatetimeIndex | None, gap_threshold: timedelta, notes: list[str]
-) -> Timing:
+def find_timing(times: np.ndarray | None, gap_threshold: timedelta, notes: list[str]) -> Timing:
     """Compare every record's time with the one before.
 
     Records without a time are left out, and records out of order are sorted first.
 
     Args:
-        timestamps: one per record.
+        times: nanosecond times, one per record; ``NaT`` where there is none.
         gap_threshold: a longer time between two records is a gap.
         notes: gets a line if records have no time or are out of order.
     """
-    if timestamps is None:
+    if times is None:
         return Timing()
-    times = to_datetime64(timestamps)
     unknown = int(np.isnat(times).sum())
     times = times[~np.isnat(times)]
     if len(times) == 0:
-        return Timing()
+        return Timing(untimed=unknown)
     if unknown:
         notes.append(f"{unknown:,} of the {unknown + len(times):,} records have no time.")
     diffs = np.diff(times)
@@ -49,10 +41,11 @@ def find_timing(
         notes.append("The records are not in time order; gaps were looked for after sorting.")
         times = np.sort(times)
         diffs = np.diff(times)
-    timing = Timing(_datetime(times[0]), _datetime(times[-1]), has_gaps=False)
+    timing = Timing(_datetime(times[0]), _datetime(times[-1]), has_gaps=False, untimed=unknown)
     if len(times) == 1:
         return timing
-    at = np.flatnonzero(diffs > np.timedelta64(round(gap_threshold.total_seconds() * 1e9), "ns"))
+    threshold = cast(pd.Timedelta, pd.Timedelta(gap_threshold))
+    at = np.flatnonzero(diffs > threshold.as_unit("ns").to_timedelta64())
     timing.gaps = [_gap(times, i) for i in at[:MAX_RANGES]]
     timing.gap_count = len(at)
     timing.has_gaps = len(at) > 0

@@ -336,14 +336,14 @@ to the current patterns). Unknown keys under `paths` are ignored by clients.
 selected paths are unchanged; the record shows the block and `pruning_pending`.
 
 **API-26 (M8)** **File analysis in the API.** `GET /files/{id}/analysis` (read)
-returns everything found in a file, `404` if it was not analysed.
+returns everything found in a file, `null` if it was not analysed.
 `GET /projects/{p}/analysis` (read) returns whether analysis is set up, its
-status, totals, and figures per pattern and day (ANA-09). A file record carries
-`analysis`, the headline, or null; `out_of_date` in it says that the content changed
-since. The file list takes `analysis`, repeatable for any of several: `issues`,
-`gaps`, `bad_data`, `missing_data`, `failed`, `clean`, `not_analysed`.
+status, totals, and figures per pattern and day (ANA-09); with `status_only`, just
+the status. A file record carries `analysis`, the headline, or null; `out_of_date` in
+it says that the content or the settings changed since, or that it was asked for. The file list takes `analysis`, repeatable for any of several: `issues`,
+`gaps`, `bad_data`, `missing_data`, `failed`, `incomplete`, `clean`, `not_analysed`.
 `POST /projects/{p}/runs {kind: "analysis", file_ids?, path?}` (operator)
-starts an analysis, and has the named files analysed again first; `422` if the
-project does not set `file_analysis`. The project summary (API-17) has
+starts an analysis, and has the named files analysed again first; `404` if one is no
+live file of the project, `422` if the project does not set `file_analysis`. The project summary (API-17) has
 `views.data_issues`, `analysis` (totals, or null) and `analysis_state`.
 *Verify:* API tests of each route, filter, role and error.

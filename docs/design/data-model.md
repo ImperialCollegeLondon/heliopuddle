@@ -166,17 +166,18 @@ What [file analysis](analysis.md) found in a file; at most one row per file
 | file_id | FK file, unique | `ON DELETE CASCADE` |
 | indexed_date | datetime | when it was analysed |
 | file_hash | str | the content it was made from; another `file.hash`: analyse again |
-| config_hash | str, nullable | the settings it was made from; null: analyse again |
+| config_hash | str, nullable | the settings it was made from; `old settings`, `asked for`, or null (the file could not be read): analyse again |
 | pattern | str, nullable | the `file_patterns` entry used; null: the defaults |
 | error | str, nullable | why the file could not be analysed; the columns below are then null |
-| notes | JSON, nullable | what could not be checked |
+| notes | JSON, nullable | what could not be checked, or how something was read |
+| incomplete | bool | something was to be checked and could not be |
 | record_count | bigint, nullable | |
 | first_timestamp, last_timestamp | datetime, nullable | earliest and latest record |
-| has_gaps, has_missing_data, has_bad_data | bool, nullable | null: not known |
+| has_gaps, has_missing_data, has_bad_data | bool, nullable | null: not known, or not checked |
 | total_time_without_gaps, total_gap_duration | interval, nullable | |
 | min_, max_, avg_, median_delta_between_timestamps | interval, nullable | time between records |
 | gaps | JSON, nullable | `[{start_time, end_time, duration_seconds}]` |
-| nan_gaps | JSON, nullable | runs of missing or bad values: `[{column, start_time, end_time, duration_seconds, count}]` |
+| nan_gaps | JSON, nullable | runs of missing, bad or out-of-range values: `[{column, start_time, end_time, duration_seconds, count}]` |
 | missing_data_gaps | JSON, nullable | runs of missing values: `[{column, start_time, end_time, count}]` |
 | gap_count, nan_gap_count, missing_data_gap_count | int | full lengths; the lists stop at 1,000 |
 | cdf_attributes | JSON, nullable | the chosen global attributes |

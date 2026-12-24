@@ -66,8 +66,9 @@ def verdict(found: FileAnalysisSummary | None) -> list[tuple[str, str]]:
     """The pills of a file: what was found, as ``(kind, text)``."""
     if found is None:
         return []
+    outdated = [("old", "out of date")] if found.out_of_date else []
     if found.error:
-        return [("failed", "analysis failed")]
+        return [("failed", "analysis failed"), *outdated]
     pills: list[tuple[str, str]] = []
     if found.has_gaps:
         what = "gap" if found.gap_count == 1 else "gaps"
@@ -76,6 +77,8 @@ def verdict(found: FileAnalysisSummary | None) -> list[tuple[str, str]]:
         pills.append(("bad", "bad data"))
     if found.has_missing_data:
         pills.append(("lost", "missing data"))
+    if found.incomplete:
+        pills.append(("partial", "partly checked"))
     if not pills:
         pills.append(("clean", "no issues"))
-    return pills
+    return pills + outdated

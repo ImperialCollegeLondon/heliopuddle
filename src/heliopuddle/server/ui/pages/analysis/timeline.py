@@ -34,6 +34,8 @@ class Lane:
     label: str
     marks: list[Mark]
     note: str = ""
+    unlisted: float | None = None
+    """From where on, in percent, there are more than are listed; None if all are."""
 
 
 @dataclass(frozen=True)
@@ -81,7 +83,11 @@ def _lane(
 ) -> Lane:
     listed = runs or []
     note = f"first {number(len(listed))} of {number(total)}" if total > len(listed) else ""
-    return Lane(kind, label, _marks(listed, start, end - start), note)
+    unlisted = None
+    if note:
+        ends = [when for run in listed if (when := parse_time(run.get("end_time"))) is not None]
+        unlisted = round(100 * ((max(ends, default=start) - start) / (end - start)), 3)
+    return Lane(kind, label, _marks(listed, start, end - start), note, unlisted)
 
 
 def _marks(runs: Iterable[dict[str, Any]], start: datetime, length: timedelta) -> list[Mark]:
@@ -121,7 +127,15 @@ def _ticks(start: datetime, end: datetime) -> list[tuple[float, str]]:
     elif start.date() != end.date():
         form = "%m-%d " + form
     steps = [i / (TICKS - 1) for i in range(TICKS)]
-    return [(100 * step, (start + step * length).strftime(form)) for step in steps]
+    if length >= timedelta(seconds=40):
+        return [(100 * step, (start + step * length).strftime(form)) for step in steps]
+    # Whole seconds would show the same time twice, or cut the one between.
+    places = 1 if length >= timedelta(seconds=4) else 3
+    times = [start + step * length for step in steps]
+    return [
+        (100 * step, f"{at:{form}}.{at.microsecond // 10 ** (6 - places):0{places}d}")
+        for step, at in zip(steps, times, strict=True)
+    ]
 
 
 def parse_time(value: Any) -> datetime | None:

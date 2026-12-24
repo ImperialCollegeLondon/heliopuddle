@@ -31,29 +31,29 @@
 {% else %}
 {%- set t = overview.totals -%}
 <section class="kpis" aria-label="Key figures">
-  <a class="card kpi" href="{{ files }}?analysis=clean"><span class="lbl">Files analysed</span><span class="kpi-value">{{ t.analysed | number }}</span><span class="kpi-sub">{{ (t.analysed - t.issues) | number }} without issues</span></a>
+  <a class="card kpi" href="{{ files }}?analysis=issues&amp;analysis=incomplete&amp;analysis=clean"><span class="lbl">Files analysed</span><span class="kpi-value">{{ t.analysed | number }}</span><span class="kpi-sub">{{ (t.analysed - t.issues - t.incomplete) | number }} without issues{% if t.incomplete %}, {{ t.incomplete | number }} partly checked{% endif %}</span></a>
   <a class="card kpi{% if t.gaps %} kpi-gap{% endif %}" href="{{ files }}?analysis=gaps"><span class="lbl">Gaps</span><span class="kpi-value">{{ t.gaps | number }}</span><span class="kpi-sub">files with a gap in time</span></a>
-  <a class="card kpi{% if t.bad_data %} kpi-bad{% endif %}" href="{{ files }}?analysis=bad_data"><span class="lbl">Bad data</span><span class="kpi-value">{{ t.bad_data | number }}</span><span class="kpi-sub">fill or out-of-range values</span></a>
-  <a class="card kpi{% if t.missing_data %} kpi-lost{% endif %}" href="{{ files }}?analysis=missing_data"><span class="lbl">Missing data</span><span class="kpi-value">{{ t.missing_data | number }}</span><span class="kpi-sub">empty or not-a-number values</span></a>
-  <a class="card kpi{% if t.failed %} kpi-alert{% endif %}" href="{{ files }}?analysis=failed"><span class="lbl">Not readable</span><span class="kpi-value">{{ t.failed | number }}</span><span class="kpi-sub">could not be analysed</span></a>
+  <a class="card kpi{% if t.bad_data %} kpi-bad{% endif %}" href="{{ files }}?analysis=bad_data"><span class="lbl">Bad data</span><span class="kpi-value">{{ t.bad_data | number }}</span><span class="kpi-sub">files with fill or out-of-range values</span></a>
+  <a class="card kpi{% if t.missing_data %} kpi-lost{% endif %}" href="{{ files }}?analysis=missing_data"><span class="lbl">Missing data</span><span class="kpi-value">{{ t.missing_data | number }}</span><span class="kpi-sub">files with empty values</span></a>
+  <a class="card kpi{% if t.failed %} kpi-alert{% endif %}" href="{{ files }}?analysis=failed"><span class="lbl">Not readable</span><span class="kpi-value">{{ t.failed | number }}</span><span class="kpi-sub">files that could not be analysed</span></a>
 </section>
 
 <section class="card card-pad" aria-labelledby="groups-heading">
   <div class="card-head">
     <h2 id="groups-heading">By kind of file</h2>
-    {% if overview.last_day %}<span class="muted small">one cell per day of data, {{ overview.first_day }} to {{ overview.last_day }}</span>{% endif %}
+    {% if overview.last_day %}<span class="muted small">one cell per day, {{ overview.first_day }} to {{ overview.last_day }}</span>{% endif %}
   </div>
   <ul class="legend an-legend" aria-label="Colours of the days">
-    <li><span class="an-key an-clean"></span> no issues</li><li><span class="an-key an-gap"></span> gaps</li><li><span class="an-key an-bad"></span> bad data</li><li><span class="an-key an-lost"></span> missing data</li><li><span class="an-key an-none"></span> no files</li>
+    <li><span class="an-key an-clean"></span> no issues</li><li><span class="an-key an-gap"></span> gaps</li><li><span class="an-key an-bad"></span> bad data</li><li><span class="an-key an-lost"></span> missing data</li><li><span class="an-key an-none"></span> no data</li>
   </ul>
   <div class="an-groups">
     {% for g in groups %}
     <div class="an-group">
       <div class="an-group-head">
-        {% if g.pattern %}<a class="mono wrap strong" href="{{ files }}?path={{ g.pattern | urlencode }}">{{ g.pattern }}</a>{% else %}<span class="strong">Files that match no pattern</span>{% endif %}
-        <span class="small muted">{{ g.totals.analysed | number }} files · {{ g.records | number }} records{% if g.totals.failed %} · {{ g.totals.failed | number }} not readable{% endif %} · {% if g.totals.issues and g.pattern %}<a href="{{ files }}?view=issues&amp;path={{ g.pattern | urlencode }}">{{ g.totals.issues | number }} with issues</a>{% else %}{{ g.totals.issues | number }} with issues{% endif %}</span>
+        {% if g.pattern and not g.in_config %}<span><span class="mono wrap strong">{{ g.pattern }}</span> <span class="muted">earlier settings, will be analysed again</span></span>{% elif g.pattern %}<a class="mono wrap strong" href="{{ files }}?path={{ g.pattern | urlencode }}">{{ g.pattern }}</a>{% else %}<span class="strong">Files that match no pattern</span>{% endif %}
+        <span class="small muted">{{ g.totals.analysed | number }} files · {{ g.records | number }} records{% if g.totals.incomplete %} · {{ g.totals.incomplete | number }} partly checked{% endif %}{% if g.totals.failed %} · {{ g.totals.failed | number }} not readable{% endif %} · {% if g.totals.issues and g.pattern %}<a href="{{ files }}?view=issues&amp;path={{ g.pattern | urlencode }}">{{ g.totals.issues | number }} with issues</a>{% else %}{{ g.totals.issues | number }} with issues{% endif %}</span>
       </div>
-      {% if g.cells %}<div class="an-days" role="img" aria-label="{{ g.totals.gaps }} files with gaps, {{ g.totals.bad_data }} with bad data, {{ g.totals.missing_data }} with missing data">{% for kind, title in g.cells %}<span class="an-day an-{{ kind }}" title="{{ title }}"></span>{% endfor %}</div>{% endif %}
+      {% if g.cells %}<div class="an-days" role="img" aria-label="{{ g.summary }}">{% for kind, title in g.cells %}<span class="an-day an-{{ kind }}" title="{{ title }}"></span>{% endfor %}</div>{% endif %}
     </div>
     {% endfor %}
   </div>
@@ -83,7 +83,7 @@
     </table>
     </div>
     {% elif t.analysed %}
-    <div class="all-clear card-pad"><span class="all-clear-icon">{{ m.icon("check", 18) }}</span><span>No issues found in {{ t.analysed | number }} files.</span></div>
+    <div class="all-clear card-pad"><span class="all-clear-icon">{{ m.icon("check", 18) }}</span><span>No issues found in {{ t.analysed | number }} files{% if t.incomplete %}, of which {{ t.incomplete | number }} could only be checked in part{% endif %}.</span></div>
     {% else %}
     <p class="empty card-pad">Nothing analysed yet.</p>
     {% endif %}

@@ -206,9 +206,9 @@ class StubClient:
     def _analysed(files: list[FileRead], found: AnalysisFilter) -> list[FileRead]:
         return [f for f in files if analysis_matches(found, f.analysis)]
 
-    def project_analysis(self) -> ProjectAnalysis:
+    def project_analysis(self, *, status_only: bool = False) -> ProjectAnalysis:
         self._maybe_raise()
-        self.calls.append(("project_analysis", None))
+        self.calls.append(("project_analysis", status_only or None))
         return self.analysis
 
     def get_file_analysis(self, path_or_id: str | int) -> FileAnalysisRead:

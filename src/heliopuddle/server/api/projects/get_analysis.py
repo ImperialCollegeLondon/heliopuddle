@@ -20,8 +20,13 @@ router = APIRouter()
     response_model=ProjectAnalysis,
     dependencies=[Depends(requires(ROLE_READER))],
 )
-def get_project_analysis(project: str, ctx: Ctx, principal: CurrentPrincipal) -> ProjectAnalysis:
-    """Return what file analysis is doing, and what it found per file pattern and day."""
+def get_project_analysis(
+    project: str, ctx: Ctx, principal: CurrentPrincipal, status_only: bool = False
+) -> ProjectAnalysis:
+    """Return what file analysis is doing, and what it found per file pattern and day.
+
+    ``status_only`` leaves out what it found, which takes longer to add up.
+    """
     config = require_project(ctx, project).file_analysis
     if config is None:
         return ProjectAnalysis(enabled=False)
@@ -29,10 +34,7 @@ def get_project_analysis(project: str, ctx: Ctx, principal: CurrentPrincipal) ->
         row = models.get_project(session, project)
         if row is None:
             return ProjectAnalysis(enabled=True, paths_to_match=config.paths_to_match)
-        groups, first_day, last_day = analysis_db.analysis_groups(
-            session, row.id, [p.pattern for p in config.file_patterns]
-        )
-        return ProjectAnalysis(
+        answer = ProjectAnalysis(
             enabled=True,
             paths_to_match=config.paths_to_match,
             status=analysis_status(
@@ -41,8 +43,10 @@ def get_project_analysis(project: str, ctx: Ctx, principal: CurrentPrincipal) ->
                 ctx.settings,
                 show_errors=sees_paths(principal),
             ),
-            totals=analysis_db.analysis_totals(session, row.id),
-            groups=groups,
-            first_day=first_day,
-            last_day=last_day,
         )
+        if not status_only:
+            answer.groups, answer.first_day, answer.last_day = analysis_db.analysis_groups(
+                session, row.id, [p.pattern for p in config.file_patterns]
+            )
+            answer.totals = analysis_db.sum_totals(group.totals for group in answer.groups)
+        return answer

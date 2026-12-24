@@ -14,12 +14,14 @@ interpreter start, and never forks a multi-threaded server.
 
 from __future__ import annotations
 
+import errno
 import functools
 import importlib
 import logging
 import multiprocessing as mp
 import os
 import sys
+import tempfile
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -71,10 +73,20 @@ def _mp_context(preload: Sequence[str]) -> Any:
         if _context is None:
             if "forkserver" in mp.get_all_start_methods():
                 _context = mp.get_context("forkserver")
-                _context.set_forkserver_preload(list(preload))
+                _context.set_forkserver_preload([*preload, *_main_module()])
             else:  # pragma: no cover - Windows
                 _context = mp.get_context("spawn")
         return _context
+
+
+def _main_module() -> list[str]:
+    """The module this process was started with (``python -m``), if any.
+
+    Every child runs it again, as multiprocessing does. In a flow run that is Prefect's engine:
+    importing it once for all children saves each most of a second.
+    """
+    spec = getattr(sys.modules.get("__main__"), "__spec__", None)
+    return [] if spec is None or spec.name.endswith("__main__") else [spec.name]
 
 
 def _address_space() -> int | None:
@@ -116,6 +128,7 @@ def _child(
     root: str | None,
     args: tuple[Any, ...],
     limits: Limits,
+    temporary: str,
 ) -> None:
     """Child process: open the file, apply the limits, call the function, send the result back.
 
@@ -126,6 +139,8 @@ def _child(
     try:
         if limits.background and hasattr(os, "nice"):
             os.nice(19)
+        # Libraries unpack files here; the parent removes it even if this process is killed.
+        tempfile.tempdir = temporary
         module, _, name = target.partition(":")
         function = getattr(importlib.import_module(module), name)
         if root is not None:
@@ -138,12 +153,20 @@ def _child(
     except MemoryError:
         conn.send(("memory", None))
     except BaseException as error:  # reported to the parent
-        if type(error).__name__ in ("ArrowMemoryError", "OutOfMemoryError", "_ArrayMemoryError"):
+        if _is_out_of_memory(error):
             conn.send(("memory", None))
         else:
             conn.send(("error", (type(error).__name__, str(error))))
     finally:
         conn.close()
+
+
+def _is_out_of_memory(error: BaseException) -> bool:
+    return (
+        type(error).__name__ in ("ArrowMemoryError", "OutOfMemoryError", "_ArrayMemoryError")
+        or getattr(error, "errno", None) == errno.ENOMEM
+        or "can't start new thread" in str(error)
+    )
 
 
 def run_limited(
@@ -172,17 +195,26 @@ def run_limited(
     """
     _warn_if_unlimited()
     ctx = _mp_context(preload)
+    with tempfile.TemporaryDirectory(prefix="hp-child-", ignore_cleanup_errors=True) as temporary:
+        status, value = _answer(ctx, (target, path, root, args, limits, temporary), limits)
+    if status == "ok":
+        return value
+    if status == "memory":
+        raise LimitExceeded("memory")
+    raise ChildFailed(*value)
+
+
+def _answer(ctx: Any, arguments: tuple[Any, ...], limits: Limits) -> tuple[str, Any]:
+    """Run the child and return what it sent."""
     parent, child = ctx.Pipe(duplex=False)
-    process = ctx.Process(
-        target=_child, args=(child, target, path, root, args, limits), daemon=True
-    )
+    process = ctx.Process(target=_child, args=(child, *arguments), daemon=True)
     process.start()
     child.close()
     try:
         if not parent.poll(limits.timeout):
             raise LimitExceeded("time")
         try:
-            status, value = parent.recv()
+            return parent.recv()
         except EOFError:  # the child died without answering (killed for memory)
             raise LimitExceeded("memory") from None
     finally:
@@ -190,8 +222,3 @@ def run_limited(
         if process.is_alive():
             process.kill()
         process.join()
-    if status == "ok":
-        return value
-    if status == "memory":
-        raise LimitExceeded("memory")
-    raise ChildFailed(*value)
