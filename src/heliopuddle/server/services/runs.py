@@ -1,9 +1,8 @@
 """Submit index and rule runs to Prefect without waiting (API-04/API-10).
 
 The runs endpoint resolves and validates the storage location, then calls
-:func:`submit_index_run`, which creates a flow run of the storage location's
-index deployment (named by :mod:`heliopuddle.server.services.index_names`)
-and returns at once.
+:func:`submit_index_run`, which creates a flow run of the index deployment
+(:mod:`heliopuddle.server.services.index_names`) and returns at once.
 """
 
 from __future__ import annotations
@@ -15,7 +14,8 @@ from prefect.exceptions import ObjectNotFound
 
 from heliopuddle.config.models import RuleSpec
 from heliopuddle.server.schemas import RunInfo
-from heliopuddle.server.services.index_names import IndexMode, index_deployment_full_name
+from heliopuddle.server.schemas.indexing import IndexScope
+from heliopuddle.server.services.index_names import INDEX_DEPLOYMENT, index_parameters
 from heliopuddle.settings import Settings, get_settings, prefect_ui_url
 
 if TYPE_CHECKING:
@@ -51,24 +51,16 @@ def flow_run_url(flow_run_id: str, settings: Settings | None = None) -> str | No
 def submit_index_run(
     project: str,
     storage_location: str,
-    mode: IndexMode,
+    scope: IndexScope = "all",
     *,
-    project_id: int,
-    storage_location_id: int,
     settings: Settings | None = None,
 ) -> RunInfo:
-    """Submit a run of a storage location's index deployment and return at once.
-
-    The deployment is named from the ids and the names (SVC-13), and the run
-    gets explicit ``project`` and ``storage_location`` parameters rather than
-    relying on the deployment's defaults.
+    """Submit an index run of a storage location and return at once.
 
     Args:
         project: project name.
         storage_location: storage location name (already validated by the caller).
-        mode: ``full`` or ``incremental``.
-        project_id: the project's DB id.
-        storage_location_id: the storage location's DB id.
+        scope: ``all`` or ``recent``.
         settings: process settings, for the Prefect UI link.
 
     Returns:
@@ -79,11 +71,7 @@ def submit_index_run(
         RunSubmitError: the deployment does not exist (it is registered when
             the services start), or Prefect could not be reached.
     """
-    deployment = index_deployment_full_name(
-        mode, project_id, storage_location_id, project, storage_location
-    )
-    parameters = {"project": project, "storage_location": storage_location}
-    return _submit(deployment, parameters, settings)
+    return _submit(INDEX_DEPLOYMENT, index_parameters(project, storage_location, scope), settings)
 
 
 def submit_rule_run(

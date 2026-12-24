@@ -166,22 +166,25 @@ def _observe(
 
 _TOUCHED_STATES = (FileState.AVAILABLE, FileState.UNKNOWN)
 
+TOUCH_CHUNK = 500
+"""Copies per statement. Postgres parses a list of pairs recursively, so thousands of
+them exceed its stack depth limit (SVC-35)."""
+
 
 def touch_copies(session: Session, copies: Sequence[tuple[int, int]], seen_at: datetime) -> None:
     """Set ``last_seen_at`` on copies found unchanged (no state change, so no series lock).
 
-    One statement for all ``(copy_id, generation)`` pairs. A copy whose
+    One statement per :data:`TOUCH_CHUNK` ``(copy_id, generation)`` pairs. A copy whose
     generation changed meanwhile is left alone, as is any copy that is not
     ``available`` or ``unknown`` (a ``pending`` copy stays "never observed"
     until it is re-checked).
     """
-    if copies:
+    for start in range(0, len(copies), TOUCH_CHUNK):
+        chunk = list(copies[start : start + TOUCH_CHUNK])
         session.execute(
             update(FileStorageLocation)
             .where(
-                tuple_(FileStorageLocation.id, FileStorageLocation.generation).in_(
-                    [(copy_id, generation) for copy_id, generation in copies]
-                ),
+                tuple_(FileStorageLocation.id, FileStorageLocation.generation).in_(chunk),
                 FileStorageLocation.state.in_(_TOUCHED_STATES),
             )
             .values(last_seen_at=seen_at, updated_at=FileStorageLocation.updated_at),

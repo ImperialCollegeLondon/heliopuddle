@@ -205,16 +205,16 @@ def test_invalid_index_config_stops_startup(
 
 
 @pytest.mark.req("SVC-09")
-def test_start_prepares_index_services_then_adopts(env: dict[str, str], fake: FakeRuntime) -> None:
+def test_start_prepares_then_submits_index_runs(env: dict[str, str], fake: FakeRuntime) -> None:
     result = runner.invoke(app, ["server", "start"])
 
     assert result.exit_code == 0, result.output
     assert fake.prepared == [["verify-files"]]
-    assert fake.adopted == [["verify-files"]]
+    assert len(fake.adopted) == 1
 
 
 @pytest.mark.req("SVC-09")
-def test_no_services_means_no_index_preparation_or_adoption(
+def test_no_services_means_no_index_preparation_or_runs(
     env: dict[str, str], fake: FakeRuntime
 ) -> None:
     result = runner.invoke(app, ["server", "start", "--no-services"])

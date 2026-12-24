@@ -22,7 +22,7 @@ from heliopuddle.server.schemas.reconcile import (
     ReconcileSummary,
 )
 from heliopuddle.server.services.concurrency import ensure_concurrency_limit, hp_concurrency
-from heliopuddle.server.services.index import IndexCounts, index_full_chain
+from heliopuddle.server.services.index import index_to_the_end
 from heliopuddle.server.services.index_names import storage_location_lock
 from heliopuddle.server.services.rules import reconcile_rule
 from heliopuddle.server.services.verify import verify_file
@@ -38,10 +38,8 @@ RULE_CHANGE_OUTCOMES = ("copied", "moved", "deleted", "conflict")
 
 
 def _index_changes(project: str, storage_location: str) -> int:
-    total = IndexCounts()
     try:
-        for batch in index_full_chain(project, storage_location):
-            total.add(batch)
+        total = index_to_the_end(project, storage_location)
     except Exception as error:
         raise RuntimeError(
             f"reconcile index of {project}/{storage_location} failed: {error}"

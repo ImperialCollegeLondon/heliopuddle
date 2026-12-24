@@ -11,6 +11,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from heliopuddle.config.models import RuleSpec
+from heliopuddle.server.schemas.indexing import IndexScope
 
 
 class RunRequest(BaseModel):
@@ -22,7 +23,10 @@ class RunRequest(BaseModel):
     storage_location: str | None = Field(
         default=None, description="Defaults to the project's first storage location"
     )
-    mode: Literal["full", "incremental"] = "full"
+    scope: IndexScope = Field(
+        default="all",
+        description="all: the whole storage location; recent: only the index.recent folders",
+    )
 
 
 class RuleRunRequest(BaseModel):

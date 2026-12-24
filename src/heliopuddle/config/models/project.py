@@ -15,7 +15,7 @@ from pydantic import (
     model_validator,
 )
 
-from heliopuddle.config.models.common import NAME_PATTERN, BatchConfig, Size, validate_cron
+from heliopuddle.config.models.common import NAME_PATTERN, Size, validate_cron
 from heliopuddle.config.models.rules import RuleConfig, RuleSpec
 from heliopuddle.config.models.versioning import DEFAULT_VERSION_RULES, VersionRule
 from heliopuddle.config.placeholders import (
@@ -165,34 +165,43 @@ _PREFIX_PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 _PREFIX_PROBE_DATE = datetime(2000, 1, 2, 3, 4, 5, tzinfo=UTC)
 
 
-class IndexConfig(BaseModel):
-    """Project ``index:`` settings. See docs/design/indexing.md."""
+_RENAMED_INDEX_KEYS = {
+    "full_schedule": "use index.schedule",
+    "incremental_schedule": "use index.schedule (every index now also finds what changed), "
+    "or index.recent to look at recent folders more often",
+    "incremental_prefixes": "use index.recent.folders",
+    "incremental_lookback": "use index.recent.lookback",
+    "incremental_overlap": "remove it",
+    "batch_size": "remove it",
+    "batch": "remove it; HELIOPUDDLE_INDEX_MAX_RUN_TIME limits every index run",
+    "retrigger": "remove it",
+    "pause_between_runs": "remove it",
+    "lock_timeout": "remove it",
+}
+"""``index:`` keys of releases up to 0.3, and what replaces each."""
+
+
+class RecentIndexConfig(BaseModel):
+    """``index.recent``: index only the recent folders, more often than everything."""
 
     model_config = ConfigDict(extra="forbid")
 
-    full_schedule: str | None = Field(default=None, description="Cron for index_full")
-    incremental_schedule: str | None = Field(default=None, description="Cron for index_incremental")
-    batch_size: int = Field(default=1, ge=1, description="Listed entries per index_batch task")
-    batch: BatchConfig = Field(default_factory=BatchConfig)
-    retrigger: bool = True
-    pause_between_runs: Duration = Field(default=timedelta(seconds=30), ge=timedelta())
-    settle_time: Duration = Field(default=timedelta(seconds=60))
-    reverify_after: Duration = Field(default=timedelta(hours=1))
-    lock_timeout: Duration = Field(default=timedelta(hours=1))
-    incremental_overlap: Duration = Field(default=timedelta(minutes=5))
-    incremental_lookback: Duration = Field(default=timedelta(days=2))
-    incremental_prefixes: list[str] = Field(
-        default_factory=list, description="strftime templates such as science/{date:%Y/%m/%d}"
+    folders: list[str] = Field(
+        min_length=1, description="strftime templates such as science/{date:%Y/%m/%d}"
+    )
+    schedule: str | None = Field(default=None, description="Cron (UTC)")
+    lookback: Duration = Field(
+        default=timedelta(days=2), ge=timedelta(), description="How many days back to look"
     )
 
-    @field_validator("full_schedule", "incremental_schedule")
+    @field_validator("schedule")
     @classmethod
     def _cron(cls, v: str | None) -> str | None:
         return validate_cron(v)
 
-    @field_validator("incremental_prefixes")
+    @field_validator("folders")
     @classmethod
-    def _prefixes(cls, v: list[str]) -> list[str]:
+    def _folders(cls, v: list[str]) -> list[str]:
         for template in v:
             for placeholder in _PREFIX_PLACEHOLDER.findall(template):
                 if not placeholder.startswith("date:") or len(placeholder) == len("date:"):
@@ -210,6 +219,37 @@ class IndexConfig(BaseModel):
             if probe.startswith("/") or ".." in probe.split("/"):
                 raise ValueError(f"{template!r}: must expand to a relative path, got {probe!r}")
         return v
+
+
+class IndexConfig(BaseModel):
+    """Project ``index:`` settings. See docs/design/indexing.md."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schedule: str | None = Field(default=None, description="Cron (UTC); omit for on demand only")
+    recent: RecentIndexConfig | None = Field(
+        default=None, description="Also index only the recent folders, on their own schedule"
+    )
+    settle_time: Duration = Field(
+        default=timedelta(seconds=60), description="Leave files modified more recently than this"
+    )
+    reverify_after: Duration = Field(
+        default=timedelta(hours=1), description="Re-check copies left pending or deleting this long"
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _renamed(cls, data: Any) -> Any:
+        old = [k for k in _RENAMED_INDEX_KEYS if isinstance(data, dict) and k in data]
+        if old:
+            advice = "; ".join(f"index.{key}: {_RENAMED_INDEX_KEYS[key]}" for key in old)
+            raise ValueError(f"settings of an earlier release: {advice}")
+        return data
+
+    @field_validator("schedule")
+    @classmethod
+    def _cron(cls, v: str | None) -> str | None:
+        return validate_cron(v)
 
 
 class ReconcileConfig(BaseModel):

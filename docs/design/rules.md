@@ -310,13 +310,13 @@ between makes no changes (SVC-06).
 
 ### Phases
 
-1. **Index.** `index_full` for every active storage location, in config
-   order.
+1. **Index.** The whole of every active storage location, in config order,
+   each finished before the next. A file that fails fails the reconcile.
 2. **Verify** (only with `verify=True`). Every `available` copy in every
    storage location is re-hashed with the `verify_file` task, in batches,
    holding that storage location's limit. A mismatch makes the copy
    `unknown`, exactly as verify does elsewhere. This finds corruption that a
-   full index cannot, because the index trusts an unchanged size and mtime.
+   index cannot, because it trusts an unchanged size and mtime.
 3. **Rules.** Every enabled rule (YAML `enabled` and the DB switch) in full
    mode, in config order. `rules` limits this phase to the named rules: an
    unknown name is rejected (`422` at the API), a named disabled rule is
@@ -325,9 +325,10 @@ between makes no changes (SVC-06).
 
 ### Inline chains
 
-An index or rule run normally stops at its batch limits and schedules a
-successor run (R9/R10). Inside reconcile the same batches run **inline**: the
-phase calls the batch function with the returned continuation until no work
+An index run normally stops at its time limit, and a rule run at its batch
+limits, and starts a successor run (R9/R10). Inside reconcile the same work
+runs **inline**: the index phase runs until nothing remains, and the rule phase
+calls the batch function with the returned continuation until no work
 remains, waiting `pause_between_runs` between batches, and never schedules a
 successor. Batch limits still bound each batch and progress is saved after
 each batch exactly as in a normal run, so a failed reconcile resumes cheaply

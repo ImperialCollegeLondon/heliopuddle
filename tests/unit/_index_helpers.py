@@ -4,15 +4,24 @@ from __future__ import annotations
 
 import hashlib
 import os
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import prefect.deployments
 import pytest
 
 from heliopuddle.server import models
 from heliopuddle.server.context import AppContext
-from heliopuddle.server.schemas import FileRead, FileState
+from heliopuddle.server.database.orm import IndexProgress, utcnow
+from heliopuddle.server.models.index import IndexPass, get_index_progress
+from heliopuddle.server.schemas import FileRead, FileState, IndexCounts
+from heliopuddle.server.services import index_run
+from heliopuddle.server.services.index_diff import resolve_location
+from heliopuddle.server.services.index_files import index_files
+from heliopuddle.server.services.index_run import IndexRun
+from heliopuddle.storage.location import ListEntry
 
 OLD = timedelta(hours=2)
 
@@ -68,3 +77,54 @@ def set_index(ctx: AppContext, **values: Any) -> None:
     cfg = ctx.projects["demo"].index
     for key, value in values.items():
         setattr(cfg, key, value)
+
+
+def index_entries(
+    ctx: AppContext, entries: list[ListEntry], location: str = "primary"
+) -> IndexCounts:
+    """Compare these listed files with the DB, as the files step of an index does."""
+    loc = resolve_location(ctx, "demo", location)
+    index_pass = IndexPass(scope="all", started_at=utcnow(), phase="files")
+    run = IndexRun(ctx, loc, index_pass, max_run_time=timedelta(hours=1))
+    run.store.list_files = lambda *a, **k: iter(entries)  # type: ignore[method-assign]
+    assert index_files(run)
+    return run.counts
+
+
+def progress_row(ctx: AppContext, location: str = "primary") -> IndexProgress | None:
+    """The storage location's ``index_progress`` row."""
+    with ctx.sessionmaker() as session:
+        return get_index_progress(session, "demo", location)
+
+
+@pytest.fixture
+def successors(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The runs that index runs submit when their time is up."""
+    submitted: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        prefect.deployments,
+        "run_deployment",
+        lambda name, **kwargs: submitted.append({"name": name, **kwargs}),
+    )
+    return submitted
+
+
+@pytest.fixture
+def items_per_run(
+    monkeypatch: pytest.MonkeyPatch, ctx: AppContext, successors: list[dict[str, Any]]
+) -> Callable[[int], None]:
+    """Make every handled item take a second, and limit runs to so many seconds."""
+    clock = [0.0]
+    real = IndexRun.handled
+
+    def handled(self: IndexRun) -> bool:
+        clock[0] += 1
+        return real(self)
+
+    monkeypatch.setattr(index_run, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(IndexRun, "handled", handled)
+
+    def limit(items: int) -> None:
+        ctx.settings.index_max_run_time = timedelta(seconds=items)
+
+    return limit

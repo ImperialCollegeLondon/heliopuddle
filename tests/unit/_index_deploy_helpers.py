@@ -2,49 +2,19 @@
 
 from __future__ import annotations
 
-import sys
-import types
-from datetime import datetime
+from collections.abc import Mapping
 from typing import Any
 
 import pytest
-from prefect import flow
 
 from heliopuddle.config import ProjectConfig
 from heliopuddle.server.services import deploy
-from heliopuddle.server.services.deploy import (
-    INDEX_MODULE,
-)
-
-
-@flow(name="index_full")
-def index_full(project: str, storage_location: str) -> dict[str, int]:
-    """Stand-in for the real flow."""
-    return {}
-
-
-@flow(name="index_incremental")
-def index_incremental(
-    project: str, storage_location: str, since: datetime | None = None
-) -> dict[str, int]:
-    """Stand-in for the real flow."""
-    return {}
 
 
 @pytest.fixture(autouse=True)
 def _no_reconcile_deployments(monkeypatch: pytest.MonkeyPatch) -> None:
     """Index deployment tests leave the reconcile flow out (see test_reconcile_deploy.py)."""
     monkeypatch.setattr(deploy, "RECONCILE_MODULE", "heliopuddle.server.services.no_reconcile")
-
-
-@pytest.fixture
-def index_module(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
-    """Install stand-in index flows as ``heliopuddle.server.services.index``."""
-    module = types.ModuleType(INDEX_MODULE)
-    module.index_full = index_full  # type: ignore[attr-defined]
-    module.index_incremental = index_incremental  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, INDEX_MODULE, module)
-    return module
 
 
 def _project(name: str, locations: list[str], **index: Any) -> ProjectConfig:
@@ -55,3 +25,14 @@ def _project(name: str, locations: list[str], **index: Any) -> ProjectConfig:
             "index": index,
         }
     )
+
+
+def _ids(projects: Mapping[str, ProjectConfig]) -> dict[tuple[str, str], tuple[int, int]]:
+    """Ids as config sync would give them: projects and storage locations in order."""
+    ids: dict[tuple[str, str], tuple[int, int]] = {}
+    sl_id = 0
+    for pid, name in enumerate(projects, start=1):
+        for loc in projects[name].storage_locations:
+            sl_id += 1
+            ids[(name, loc.name)] = (pid, sl_id)
+    return ids

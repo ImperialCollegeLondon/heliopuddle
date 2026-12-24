@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -17,14 +18,14 @@ from heliopuddle.server.schemas import FileState
 from heliopuddle.server.services import transfer
 from heliopuddle.server.services.reconcile import reconcile
 from tests.adversarial import assert_invariants
-from tests.unit._index_helpers import put
+from tests.unit._index_helpers import items_per_run, put, successors
+
+_FIXTURES = (items_per_run, successors)  # referenced so ruff sees the imports used
 
 pytestmark = pytest.mark.usefixtures("inline_prefect")
 
 CONFIG = """\
 project: demo
-index:
-  pause_between_runs: 0s
 storage_locations:
 {locations}
 """
@@ -431,23 +432,37 @@ def test_the_rule_slot_is_released_while_pausing_between_batches(
     assert present(roots["secondary"]) == {"move/a.dat", "move/b.dat"}
 
 
-@pytest.mark.req("SVC-26")
-def test_a_full_index_chain_finished_by_another_run_is_not_an_error(
-    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.req("SVC-26", "SVC-23")
+def test_reconcile_indexes_to_the_end_whatever_the_time_limit(
+    ctx: AppContext,
+    roots: dict[str, Path],
+    items_per_run: Callable[[int], None],
+    successors: list[dict[str, Any]],
 ) -> None:
-    from heliopuddle.server.services import index as index_service
+    from heliopuddle.server.services.index import index_to_the_end
 
-    calls: list[Any] = []
+    for i in range(5):
+        put(roots["primary"], f"{i}.dat", b"x")
+    items_per_run(2)
 
-    def batch(*args: Any, **kwargs: Any) -> Any:
-        calls.append(args)
-        return index_service.IndexSummary(
-            project="demo", storage_location="primary", mode="full", remaining=True
-        )
+    summary = index_to_the_end("demo", "primary")
 
-    monkeypatch.setattr(index_service, "_run", batch)
-    monkeypatch.setattr(index_service.index_db, "index_checkpoint", lambda *a, **k: None)
+    assert (summary.added, summary.runs, summary.remaining) == (5, 3, False)
+    assert successors == []  # it continues by itself
 
-    summaries = index_service.index_full_chain("demo", "primary")
 
-    assert len(summaries) == 1 and len(calls) == 1
+@pytest.mark.req("SVC-26", "SVC-35")
+def test_reconcile_fails_naming_the_files_that_could_not_be_indexed(
+    ctx: AppContext, roots: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from heliopuddle.server.services.index import index_to_the_end
+    from heliopuddle.storage import StorageLocation
+
+    put(roots["primary"], "bad.dat", b"x")
+
+    def denied(self: StorageLocation, path: str) -> str:
+        raise PermissionError(path)
+
+    monkeypatch.setattr(StorageLocation, "md5", denied)
+    with pytest.raises(RuntimeError, match=r"1 file\(s\) failed: bad\.dat: PermissionError"):
+        index_to_the_end("demo", "primary")

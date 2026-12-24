@@ -33,7 +33,7 @@ CONTROLS = {
     "index": ("/projects/demo", "Index now"),
     "reconcile": ("/projects/demo", "Reconcile now"),
     "ignore": ("/projects/demo/files", "Ignore from all rules"),
-    "index_page": ("/projects/demo/storage/primary", "Index · full"),
+    "index_page": ("/projects/demo/storage/primary", 'value="all">Index now</button>'),
     "inspector": ("/projects/demo/files?file=2", "Accept as is"),
     "accept": ("/projects/demo/files/2", "Accept as is"),
     "ignore_detail": ("/projects/demo/files/2", "Ignore from all rules"),

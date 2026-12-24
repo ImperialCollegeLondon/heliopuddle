@@ -33,10 +33,9 @@ many files and is served as the deployment `delete_files/delete-files`.
 *Verify:* unit tests for the task and flow; integration test submitting the
 deployment.
 
-**SVC-03 (M3)** `index_full(project, storage_location)` streams a listing of the
-whole storage location and diffs it against the DB, processing entries in an
-`index_batch` task per `index.batch_size` entries (default 1). It is the only
-flow that detects removals. With `accept_external_changes: true`: a new file
+**SVC-03 (M3, amended M7B)** There is one index: `index(project,
+storage_location, scope="all")` lists the whole storage location and brings the
+DB in line with it. With `accept_external_changes: true`: a new file
 is added (version from the path rules, md5 hashed — native md5 where the
 backend has one — copy `available`, `created_by` `heliopuddle:index`); same
 size and mtime → `last_seen_at` updated; size or mtime changed → re-hashed and,
@@ -44,43 +43,41 @@ if the hash changed, the file's hash and size are updated (copy stays
 `available`); a file in the DB but gone from the store → copy `deleted`, the
 file soft-deleted when no live copies remain, and latest recomputed. With
 `false`: new → recorded with an `unknown` copy, changed → `unknown`, gone →
-`missing`. Skipped: `*.hp-tmp` owned by an operation (orphans are swept by the full index), files modified within `index.settle_time`, and
-`pending`/`deleting` copies younger than `index.reverify_after`. Adopting an
-existing tree gives every file the right version, series and latest.
+`missing`. Skipped: `*.hp-tmp` owned by an operation (orphans are swept), files
+modified within `index.settle_time`, and `pending`/`deleting` copies younger
+than `index.reverify_after`. Adopting an existing tree gives every file the
+right version, series and latest.
 A backend-reported md5 is only an indexing shortcut to avoid reading objects;
 `verify_file` and accept always read the content.
 *Verify:* unit tests on `file://` for every row of the diff table in both
-modes with batch sizes 1 and 3; a forged native md5 is caught by verify and
-accept; integration tests on Azurite.
+modes; a forged native md5 is caught by verify and accept; integration tests on
+Azurite.
 
-**SVC-08 (M3)** `index_incremental(project, storage_location, since=None)`
-processes only files whose mtime is after the watermark
-(`index_progress.last_incremental_at`, or `since`) minus
-`index.incremental_overlap`. Listing is limited to `index.incremental_prefixes`
-when set (strftime templates such as `science/{date:%Y/%m/%d}`, expanded for
-each day in `index.incremental_lookback`), else the whole storage location. It
-applies the same add and change rules as the full index, never marks anything
-removed, and advances the watermark only on success.
-*Verify:* unit tests: watermark, overlap, prefix templates and lookback, no
-removals.
+**SVC-08 (M3, amended M7B)** With `scope="recent"` an index does the same for
+the folders of `index.recent.folders` only (strftime templates such as
+`science/{date:%Y/%m/%d}`, expanded for each day in `index.recent.lookback`).
+Files gone from those folders are recorded; nothing outside them is touched, and
+`last_full_at` does not change. Without `index.recent` it is refused.
+*Verify:* unit tests: templates and lookback, removals only below the folders.
 
-**SVC-09 (M3)** For every active storage location, hp serves the deployments
-`index-full-p<project id>-sl<storage location id>-<project>-<storage_location>` and
-`index-incremental-p<project id>-sl<storage location id>-<project>-<storage_location>`, scheduled from the project's
-`index.full_schedule` / `index.incremental_schedule` (cron, optional). Index
-deployments no longer in config are deleted from Prefect on start. On first
-start, an `index_full` run is submitted for each active storage location with
-no `last_full_at` (adoption). Both flows hold
-`hp_concurrency("storage-location:<p>:<sl>")`: a full index waits up to
-`index.lock_timeout`; an incremental index skips at once if the lock is busy.
-Each run returns counts (listed, added, changed, removed, missing, unknown,
-skipped, reverified) and publishes them as a Prefect markdown artifact; index
-progress is saved only on success.
-*Verify:* unit tests (deployment specs, schedules); integration tests with
-embedded Prefect (deployments and schedules registered, adoption completes on
-start, an incremental run skips while a full run holds the lock).
+**SVC-09 (M3, amended M7B)** hp serves one index deployment,
+`index_storage_location/index-storage-location`. Every active storage location
+has a schedule on it, with its own parameters, for `index.schedule` (scope
+`all`) and `index.recent.schedule` (scope `recent`), both optional. Schedules
+no longer in config, and the per-storage-location deployments of earlier
+releases, are deleted on start; a schedule paused in Prefect stays paused.
+On start a run is submitted for each active storage location that has no
+`last_full_at` (adoption) or has an unfinished index. A run holds
+`hp_concurrency("storage-location:<p>:<sl>")`; one that finds it busy waits,
+and ends well without doing anything if it stays busy or the work was done
+meanwhile. Each run returns the counts so far and publishes them as a Prefect
+markdown artifact.
+*Verify:* unit tests (deployment, schedules); tests with a real Prefect API
+(schedules and parameters registered, old deployments deleted, a paused
+schedule kept); integration test (adoption completes on start, a run waits
+while the storage location is held).
 
-**SVC-10 (M3)** A full index re-verifies `pending` copies older than
+**SVC-10 (M3)** An index re-verifies `pending` copies older than
 `index.reverify_after` with `verify_file`, and retries `deleting` copies older
 than the same threshold with `delete_file`.
 *Verify:* unit tests.
@@ -93,25 +90,24 @@ live state and expected hash are unchanged since the verify started
 **SVC-12 (M3)** Changing a storage location's URL logs a loud warning; copies
 keep their hash and size but become `pending` (no token) with observations
 cleared, generations bump and index progress resets; startup fails if the new
-root is unusable; the adoption full index re-checks each copy (match →
+root is unusable; the index submitted on start re-checks each copy (match →
 `available`, mismatch → `unknown`, absent → `deleted`/`missing`).
 *Verify:* unit and integration tests.
 
-**SVC-13 (M3)** Index deployment names include the project and storage-location
-ids (`index-full-p<id>-sl<id>-<project>-<sl>`); duplicate identities are
-rejected before registration; API and adoption submissions pass explicit
-parameters.
+**SVC-13 (M3, amended M7B)** The slugs of index schedules include the project
+and storage-location ids (`p<id>-sl<id>-<project>-<sl>-<scope>`), so no two
+storage locations share one; every submission passes explicit parameters.
 *Verify:* unit test with `alpha-beta`/`primary` and `alpha`/`beta-primary`;
-integration test.
+test with a real Prefect API.
 
-**SVC-14 (M3)** The incremental watermark saved is the listing start minus
-`settle_time`, so files skipped while settling are processed by a later run.
-*Verify:* unit test with `settle_time` greater than the overlap.
+**SVC-14 (M3, amended M7B)** A file skipped because it was modified within
+`settle_time` is picked up by the next index, whatever its mtime.
+*Verify:* unit test.
 
-**SVC-15 (M3)** Failure semantics: an expected incomplete delete returns `200`
-with state `deleting`; an unexpected delete error returns `500`; index repair
-results are inspected — an incomplete repair is counted as `repair_failed`, the
-run fails and index progress is not advanced.
+**SVC-15 (M3, amended M7B)** Failure semantics: an expected incomplete delete
+returns `200` with state `deleting`; an unexpected delete error returns `500`;
+index repair results are inspected — an incomplete repair is counted as
+`failed` and listed with the index's problems (SVC-35), never reported as done.
 *Verify:* unit tests.
 
 **SVC-16 (M3)** Observations are consistent: verify checks registered size,
@@ -123,12 +119,13 @@ mtime and hash always describe one observation.
 **SVC-17 (M3)** Index scale: listing streams one directory at a time (`fs.ls(detail=True)`, as `fs.walk(detail=True)` does) without
 building the whole tree in memory or sorting it; removals are detected without
 an in-memory path set (listed copies get `last_seen_at` = listing start;
-removals are older ones); `recompute_latest` selects the top eligible version
+removals are older ones); a run that continues does not list the folders before its
+position; `recompute_latest` selects the top eligible version
 in SQL without loading every member.
 *Verify:* scale tests (e.g. 20k files, a 2k-version series) with time bounds.
 
 **SVC-18 (M3)** Concurrent first starts are idempotent: concurrency-limit
-creation tolerates conflicts by re-reading; adoption runs are submitted with a
+creation tolerates conflicts by re-reading; index runs on start are submitted with a
 Prefect idempotency key per storage location and generation, so racing starts
 create one run.
 *Verify:* unit tests with racing probes; integration test with two processes.
@@ -162,7 +159,7 @@ can be written, owns it with a renewable token, writes directly only when
 absent (otherwise stages/publishes), reads back to verify, and marks available
 under the guard. Move deletes only the original source generation/hash.
 Same-filesystem copies use `fs.copy` when the backend capability allows it;
-others stream. Expired tokens are repaired by full indexing.
+others stream. Expired tokens are repaired by indexing.
 *Verify:* task tests and M3-style interleavings against uploads, overwrites,
 deletes, index and storage URL changes.
 
@@ -183,22 +180,28 @@ store nor DB.
 *Verify:* unit flow/deployment tests and real Prefect integration tests.
 
 **SVC-22 (M4)** `(updated_at, id)` keyset watermarks never skip files sharing
-a timestamp, including across batch and retrigger boundaries in rules and
-incremental index runs.
+a timestamp, including across batch and retrigger boundaries in rules.
 *Verify:* more timestamp-tied files than the batch limit, including 250 files
 through three 100-file batches in the fast unit regressions. The live
 250-file acceptance scenario passed on `03d3393`; the owner accepted that
 evidence and retired the slow integration test.
 
-**SVC-23 (M4)** Every rule/index run stops after the current file at the first
-files/bytes/duration limit (defaults 100/1GB/30m). Rule limits are per rule;
-index limits are per project, counting bytes only when read for hashing.
-Save completed-batch progress. Re-query for work and schedule the same
-deployment after `pause_between_runs` (30s), unless retrigger is off or the
-rule disabled. A full-index chain retains its start and detects removals
-only in its final batch.
-*Verify:* each limit separately and combined, continuation/restart tests,
-late-arriving work, no premature removals.
+**SVC-23 (M4, amended M7B)** Rule and index work is bounded and resumable. A
+rule run stops after the current file at the first files/bytes/duration limit
+(defaults 100/1GB/30m, per rule), saves completed-batch progress, re-queries for
+work and schedules the same deployment after `pause_between_runs` (30s), unless
+retrigger is off or the rule disabled. An index run works for at most
+`HELIOPUDDLE_INDEX_MAX_RUN_TIME` (15m, one setting for all projects), stops
+after the current file and starts the next run at once while work remains; when
+none does, the next run is the next scheduled one. The position is saved every
+few seconds after the last settled file, so no run repeats another's work, also
+after a killed process, and every run gets further. An index keeps its start
+over all its runs and looks for removals only when everything was listed. A
+storage location has at most one unfinished index, which any run continues.
+*Verify:* each limit of a rule run separately and combined; index runs that
+stop after every file, between any two steps and after a crash, giving the same
+result as a single run without reading a file twice; late-arriving work; no
+premature removals.
 
 **SVC-24 (M4)** Trigger is a successful no-op while a scheduled or pending
 run exists (it has not selected its work yet; future runs the Prefect
@@ -206,7 +209,7 @@ scheduler created for the cron do not count). While only a running run
 exists it queues exactly one follow-up incremental run, keyed to the running
 run; otherwise it starts one. Racing triggers create at most one run. Committed file changes (upload/register/publish,
 transfer publication, source deletion, expired-operation repair, accept,
-metadata, un-ignore, index batches and latest flips) best-effort
+metadata, un-ignore, index changes and latest flips) best-effort
 trigger matching enabled rules; failures are logged, never fail the change.
 *Verify:* post-commit notification and failure-isolation unit tests; racing
 triggers and downstream rules after transfer/repair against real Prefect.
@@ -224,7 +227,7 @@ order that needs more than one pass.
 *Verify:* unit tests with `flow.fn`; integration test against real Prefect.
 
 **SVC-26 (M5)** `reconcile(project, verify=False, rules=None)` runs the phases
-in order with inline chains: `index_full` for every active storage location,
+in order with inline chains: an index of every active storage location,
 the optional verify of every `available` copy (a mismatch becomes `unknown`),
 then the enabled rules in full mode, limited to `rules` when given (unknown
 names rejected, named disabled rules skipped and logged). The rule phase
@@ -268,8 +271,8 @@ it is shipped to the Prefect API and visible in the flow-run log view at the
 default level: a transfer (copy or move) naming the file and both storage
 locations, a source copy deleted, a file deleted, a verification (hash ok at
 INFO; mismatch or missing at WARNING), an upload completed, published or
-repaired, an accepted copy, and an index run (a summary per batch that changed
-something and one at the end of every run, never a line per unchanged file).
+repaired, an accepted copy, and an index run (progress once a minute and a
+summary at the end of every run, never a line per unchanged file).
 Anomalies are WARNING and failures ERROR. Service code outside a run (the API
 calling a per-file task inline) falls back to the standard logger and never
 raises. Records carry no credentials.
@@ -278,8 +281,8 @@ verify (ok and mismatch) and an index run (and none per unchanged file); a test
 that the helper uses the standard logger outside a run and the Prefect run
 logger inside one.
 
-**SVC-31 (M7A)** **The index considers only selected files.** Full and
-incremental index runs drop listed files that are not selected (counted as
+**SVC-31 (M7A)** **The index considers only selected files.** Index
+runs drop listed files that are not selected (counted as
 `excluded` in the run summary) and never descend into a directory that an
 exclude covers or that no include could reach. Staging files are matched by
 the path they stand for. A file that is not selected is never added, changed,
@@ -291,7 +294,7 @@ subfolders adopts only selected files; `.git` is not listed (spy on
 **SVC-32 (M7A)** **Changed patterns prune the catalogue, never the store.**
 At startup, a changed pattern hash drops the storage location's index progress
 (not its copy observations) and the watermarks of rules into it, so an
-adoption `index_full` runs. Its first phase hard-deletes the storage
+index runs on start. Its first step hard-deletes the storage
 location's copy rows whose paths are no longer selected, in bounded,
 checkpointed pages under the storage-location lock. A file left with no copy
 rows is deleted and its series' latest version is recomputed. Copies that are
@@ -305,7 +308,7 @@ run.
 file with a copy elsewhere keeps its file row; latest flips to the previous
 version; an owned copy survives one run and is pruned by the next; widen,
 re-adopted; an index started under old patterns does not advance progress; a
-nightly full index with unchanged patterns does not scan for pruning.
+nightly index with unchanged patterns does not scan for pruning.
 
 **SVC-33 (M7A)** **Rules never copy or move into a storage location that does
 not select the file.** Rule selection and change notifications use the
@@ -316,3 +319,24 @@ destination's `paths`.
 matching files; a move leaves excluded files in the source; a limit of N
 counts only selected files; a changed destination pattern makes the next run
 full.
+
+**SVC-34 (M7B)** **Indexing says what it is doing.** `index_progress` holds,
+a few seconds old at most, the state of a storage location's index (never,
+running, waiting for its next run, stalled, failed, finished), its step,
+position, counts, runs, problems, flow run and error, and the result of the
+last finished one. The API returns it with the schedules and the next time. An
+unfinished index whose progress was not saved for 5 minutes is `stalled`. The
+share done is estimated from the last whole index and omitted without one.
+Error texts are left out for users who may not see the backend (AUTH-07).
+*Verify:* unit tests of every state, the estimate, withheld errors, and
+progress saved while one large file is read.
+
+**SVC-35 (M7B)** **A file that fails never stops the index.** A file, folder or
+repair that fails is recorded with its path and reason (the first 100, and the
+total), and the index goes on past it and completes; the next index tries it
+again. After 10 failures in a row the storage location's root is listed: if it
+does not answer, the run fails and the next one starts before those files.
+Database statements are bounded whatever the number of files, and database
+errors carry no parameters.
+*Verify:* unit tests: unreadable files and folders, a storage location that goes
+away midway; Postgres integration test marking 5,000 copies as seen.

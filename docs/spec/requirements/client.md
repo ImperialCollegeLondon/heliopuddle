@@ -46,7 +46,7 @@ violation fails CI.
 process, with database imports blocked, against the API served over HTTP; and
 a unit test that importing `heliopuddle.client` loads no database module.
 
-**CLI-07 (M3)** `trigger_index(storage_location=None, mode="full") -> RunInfo`
+**CLI-07 (M3)** `trigger_index(storage_location=None, scope="all") -> RunInfo`
 (flow run id and URL, and the deployment name) submits
 `POST /projects/{p}/runs {kind: "index", ...}`. `accept_file(path_or_id,
 storage_location=None) -> FileRecord` resolves a path to its live file, then

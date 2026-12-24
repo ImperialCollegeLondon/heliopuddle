@@ -225,7 +225,12 @@ class FileStorageLocation(Base):
 
 
 class IndexProgress(Base):
-    """Watermarks and bounded-run cursors for one storage location."""
+    """What indexing a storage location is doing and last did: one row each (SVC-34).
+
+    ``pass_*``, ``phase``, ``cursor``, ``runs``, ``counts`` and ``problems``
+    describe the unfinished index (``pass_started_at`` is null when there is
+    none); ``status`` to ``error`` its latest run.
+    """
 
     __tablename__ = "index_progress"
 
@@ -233,14 +238,20 @@ class IndexProgress(Base):
         ForeignKey("storage_location.id"), primary_key=True
     )
     last_full_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
-    last_incremental_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
-    full_started_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
-    full_cursor_path: Mapped[str | None] = mapped_column(String(2048), nullable=True)
-    incremental_started_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
-    incremental_since: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
-    incremental_cursor_path: Mapped[str | None] = mapped_column(String(2048), nullable=True)
-    incremental_cursor_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
-    incremental_cursor_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    last_result: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    expected_files: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    pass_scope: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    pass_started_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    phase: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    cursor: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    runs: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    counts: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    problems: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    run_started_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    flow_run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    updated_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    error: Mapped[str | None] = mapped_column(String(1000), nullable=True)
 
 
 Index(

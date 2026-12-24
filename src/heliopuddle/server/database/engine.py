@@ -77,6 +77,8 @@ def create_engine_for(url: str | URL, **kwargs: Any) -> Engine:
     Returns:
         The engine.
     """
+    # An error that quotes its parameters can be megabytes long, and hold any value.
+    kwargs.setdefault("hide_parameters", True)
     sa_url = make_url(url)
     if sa_url.get_backend_name() == "postgresql":
         return _create_postgres_engine(sa_url, **kwargs)

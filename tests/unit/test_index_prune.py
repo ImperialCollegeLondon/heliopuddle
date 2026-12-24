@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -21,11 +22,11 @@ from heliopuddle.server.database.orm import (
 )
 from heliopuddle.server.models import index as index_db
 from heliopuddle.server.schemas import FileState
-from heliopuddle.server.services.index import index_full
-from tests.unit._index_helpers import by_path, put, register, stores
+from heliopuddle.server.services.index import index
+from tests.unit._index_helpers import by_path, items_per_run, put, register, stores, successors
 from tests.unit._index_paths_helpers import copy_paths, file_paths, hashes, set_paths
 
-_FIXTURES = (stores,)  # referenced so ruff sees the imports used
+_FIXTURES = (stores, items_per_run, successors)  # referenced so ruff sees the imports used
 
 pytestmark = [pytest.mark.req("SVC-32"), pytest.mark.usefixtures("inline_prefect")]
 
@@ -43,7 +44,7 @@ def _snapshot(root: Path) -> dict[str, tuple[bytes, int]]:
 def _adopt_all(ctx: AppContext, root: Path) -> None:
     for path, data in FILES.items():
         put(root, path, data)
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
     assert copy_paths(ctx) == set(FILES)
 
 
@@ -57,7 +58,7 @@ def test_narrowing_removes_rows_and_leaves_the_store_untouched(
     assert hashes(ctx)[1] == "" != hashes(ctx)[0]
 
     with caplog.at_level(logging.WARNING):
-        summary = index_full.fn("demo", "primary")
+        summary = index.fn("demo", "primary")
 
     assert copy_paths(ctx) == {"a.cdf", "sub/c.cdf"}
     assert file_paths(ctx) == {"a.cdf", "sub/c.cdf"}
@@ -74,7 +75,7 @@ def test_narrowing_removes_rows_and_leaves_the_store_untouched(
     ]
     assert len(warnings) == 1
     assert "2 copies" in warnings[0]
-    assert "2 files were removed from the catalogue entirely" in warnings[0]
+    assert "removed 2 files from the catalogue entirely" in warnings[0]
 
 
 def test_a_file_with_a_copy_elsewhere_keeps_its_file_row(
@@ -86,12 +87,12 @@ def test_a_file_with_a_copy_elsewhere_keeps_its_file_row(
     set_paths(ctx, exclude=["**/*.tmp"])
 
     with caplog.at_level(logging.WARNING):
-        index_full.fn("demo", "primary")
+        index.fn("demo", "primary")
 
     assert copy_paths(ctx, "primary") == {"a.cdf", "sub/c.cdf"}
     assert copy_paths(ctx, "secondary") == {"b.tmp"}
     assert "b.tmp" in file_paths(ctx) and "sub/d.tmp" not in file_paths(ctx)
-    assert "1 files were removed from the catalogue entirely" in caplog.text
+    assert "removed 1 files from the catalogue entirely" in caplog.text
 
 
 def test_latest_flips_to_the_previous_version_and_an_empty_series_loses_it(
@@ -101,11 +102,11 @@ def test_latest_flips_to_the_previous_version_and_an_empty_series_loses_it(
     put(root, "sci/a_v1.cdf", b"1")
     put(root, "sci/a_v2.cdf", b"2")
     put(root, "solo/s_v1.cdf", b"s")
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
     assert by_path(ctx, "sci/a_v2.cdf").is_latest
     set_paths(ctx, exclude=["sci/a_v2.cdf", "solo/**"])
 
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
 
     assert file_paths(ctx) == {"sci/a_v1.cdf"}
     assert by_path(ctx, "sci/a_v1.cdf").is_latest
@@ -121,13 +122,13 @@ def test_soft_deleted_history_rows_go_with_their_last_copy(
     root = stores["primary"]
     put(root, "gone.tmp", b"g")
     put(root, "kept.cdf", b"k")
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
     (root / "gone.tmp").unlink()
-    index_full.fn("demo", "primary")  # the copy becomes deleted, the file is soft-deleted
+    index.fn("demo", "primary")  # the copy becomes deleted, the file is soft-deleted
     assert by_path(ctx, "gone.tmp", True).deleted_at is not None
     set_paths(ctx, exclude=["**/*.tmp"])
 
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
 
     assert file_paths(ctx) == {"kept.cdf"}
 
@@ -150,7 +151,7 @@ def test_owned_and_in_transition_copies_survive_until_free(
         )
     set_paths(ctx, exclude=["**/*.tmp"])
 
-    first = index_full.fn("demo", "primary")
+    first = index.fn("demo", "primary")
 
     assert copy_paths(ctx) == {"a.cdf", "sub/c.cdf", "b.tmp", "sub/d.tmp"}
     assert first.pruned == 0 and first.skipped >= 2
@@ -162,7 +163,7 @@ def test_owned_and_in_transition_copies_survive_until_free(
                 op_token=None, op_deadline=None, state=FileState.AVAILABLE
             )
         )
-    second = index_full.fn("demo", "primary")
+    second = index.fn("demo", "primary")
 
     assert copy_paths(ctx) == {"a.cdf", "sub/c.cdf"}
     assert second.pruned == 2
@@ -190,7 +191,7 @@ def test_a_copy_named_as_a_moves_destination_is_skipped(
         other.move_destination_id = copy_id
     set_paths(ctx, exclude=["**/*.tmp"])
 
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
     assert "b.tmp" in copy_paths(ctx) and "sub/d.tmp" not in copy_paths(ctx)
     assert summary.pruned == 1 and summary.skipped == 1
@@ -203,12 +204,12 @@ def test_widening_re_adopts_the_files_in_the_same_run(
     root = stores["primary"]
     _adopt_all(ctx, root)
     set_paths(ctx, exclude=["**/*.tmp"])
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
     assert copy_paths(ctx) == {"a.cdf", "sub/c.cdf"}
     old_id = by_path(ctx, "a.cdf").id
 
     set_paths(ctx)  # no patterns again
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
     assert copy_paths(ctx) == set(FILES)
     assert summary.added == 2 and summary.pruned == 0
@@ -221,11 +222,11 @@ def test_narrowing_and_widening_in_one_run(ctx: AppContext, stores: dict[str, Pa
     put(root, "old/x.cdf", b"x")
     put(root, "new/y.cdf", b"y")
     set_paths(ctx, include=["old"])
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
     assert copy_paths(ctx) == {"old/x.cdf"}
 
     set_paths(ctx, include=["new"])
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
     assert copy_paths(ctx) == {"new/y.cdf"}
     assert summary.pruned == 1 and summary.added == 1
@@ -291,20 +292,18 @@ def _observations(ctx: AppContext) -> list[tuple[Any, ...]]:
         ]
 
 
-def test_a_changed_pattern_submits_the_adoption_run(
-    ctx: AppContext, stores: dict[str, Path]
-) -> None:
-    from heliopuddle.server.services.deploy import storage_locations_to_adopt
+def test_a_changed_pattern_submits_an_index_run(ctx: AppContext, stores: dict[str, Path]) -> None:
+    from heliopuddle.server.services.deploy import storage_locations_to_index
 
     _adopt_all(ctx, stores["primary"])
-    adopt = lambda: [t.storage_location for t in storage_locations_to_adopt(ctx)]  # noqa: E731
-    assert adopt() == ["secondary"]  # primary was indexed fully
+    due = lambda: [t.storage_location for t in storage_locations_to_index(ctx)]  # noqa: E731
+    assert due() == ["secondary"]  # primary was indexed fully
 
     ctx.sync_config()
-    assert adopt() == ["secondary"]  # unchanged patterns: nothing new
+    assert due() == ["secondary"]  # unchanged patterns: nothing new
 
     set_paths(ctx, exclude=["**/*.tmp"])
-    assert adopt() == ["primary", "secondary"]  # its progress is gone: adoption runs a full index
+    assert due() == ["primary", "secondary"]  # its progress is gone: adoption runs an index
 
 
 def test_an_unchanged_pattern_does_no_prune_scan(
@@ -318,16 +317,16 @@ def test_an_unchanged_pattern_does_no_prune_scan(
         index_db, "prune_candidates", lambda *a, **k: scans.append(1) or real(*a, **k)
     )
 
-    index_full.fn("demo", "primary")  # no patterns at all
+    index.fn("demo", "primary")  # no patterns at all
     assert scans == []
 
     set_paths(ctx, exclude=["**/*.tmp"])
-    index_full.fn("demo", "primary")  # applies the change
+    index.fn("demo", "primary")  # applies the change
     assert scans
     scans.clear()
 
-    index_full.fn("demo", "primary")  # the nightly one
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")  # the nightly one
+    index.fn("demo", "primary")
     assert scans == []
 
 
@@ -357,14 +356,57 @@ def test_patterns_changed_and_changed_back_before_the_prune_converge(
     root = stores["primary"]
     _adopt_all(ctx, root)
     set_paths(ctx, exclude=["**/*.tmp"])
-    index_full.fn("demo", "primary")  # A applied: the .tmp records are gone
+    index.fn("demo", "primary")  # A applied: the .tmp records are gone
     assert copy_paths(ctx) == {"a.cdf", "sub/c.cdf"}
     a_hash = _hashes_of(ctx, "primary")[0]
 
     set_paths(ctx, exclude=["**/*.cdf"])  # B, never applied
     set_paths(ctx, exclude=["**/*.tmp"])  # back to A before any index ran
     assert _hashes_of(ctx, "primary") == (a_hash, a_hash)  # nothing left to prune
-    assert _progress(ctx) is None  # but its progress was dropped: adoption runs a full index
-    index_full.fn("demo", "primary")
+    assert _progress(ctx) is None  # but its progress was dropped: adoption runs an index
+    index.fn("demo", "primary")
     assert copy_paths(ctx) == {"a.cdf", "sub/c.cdf"}
     assert {p: data for p, (data, _) in _snapshot(root).items()} == FILES  # store untouched
+
+
+def test_a_prune_that_runs_out_of_time_continues_where_it_stopped(
+    ctx: AppContext, stores: dict[str, Path], items_per_run: Callable[[int], None]
+) -> None:
+    for i in range(6):
+        put(stores["primary"], f"{i}.tmp", b"t")
+    put(stores["primary"], "keep.cdf", b"k")
+    index.fn("demo", "primary")
+    set_paths(ctx, exclude=["**/*.tmp"])
+    items_per_run(3)
+
+    first = index.fn("demo", "primary")
+
+    assert first.remaining and first.pruned == 3 and first.listed == 0
+    row = _progress(ctx)
+    assert row is not None and row.phase == "prune"
+    assert hashes(ctx)[1] == ""  # not applied yet
+    while (last := index.fn("demo", "primary")).remaining:
+        pass
+    assert last.pruned == 6  # counted over all the runs
+    assert copy_paths(ctx) == {"keep.cdf"}
+    assert hashes(ctx)[1] == hashes(ctx)[0]
+
+
+def test_a_skip_in_an_earlier_run_keeps_the_patterns_unapplied(
+    ctx: AppContext, stores: dict[str, Path], items_per_run: Callable[[int], None]
+) -> None:
+    for i in range(4):
+        put(stores["primary"], f"{i}.tmp", b"t")
+    index.fn("demo", "primary")
+    with ctx.write_session() as session:
+        session.execute(
+            update(FileStorageLocation)
+            .where(FileStorageLocation.file_id == by_path(ctx, "0.tmp").id)
+            .values(state=FileState.DELETING, op_token=None)
+        )
+    set_paths(ctx, exclude=["**/*.tmp"])
+    items_per_run(2)
+    while index.fn("demo", "primary").remaining:
+        pass
+    assert copy_paths(ctx) == {"0.tmp"}
+    assert hashes(ctx)[1] == ""

@@ -1,0 +1,35 @@
+{# What indexing is doing: on the storage page, and fetched again by hp.js (UI-17). #}
+{%- set x = index.status -%}
+<div class="ix" data-live="{{ path_for('ui_index_status', project=project, name=sl.name) }}{% if compact %}?compact=1{% endif %}" data-refresh="{{ index.refresh }}">
+  {% if compact %}
+  <p class="ix-line"><span class="pill st-{{ index.tone }}">{{ index.label }}</span>
+    <span class="small muted">{% if index.active %}{{ x.counts.listed | number }} files checked{% elif x.last %}{{ x.last.finished_at | ago }}{% endif %}{% if index.failed %} · {{ index.failed | number }} problem{{ "" if index.failed == 1 else "s" }}{% endif %}</span></p>
+  {% else %}
+  <p class="ix-line"><span class="pill st-{{ index.tone }}">{{ index.label }}</span> <span>{{ index.sentence }}</span></p>
+  {% if x.error %}<p class="alert mono wrap ix-error">{{ x.error }}</p>{% endif %}
+  {% if index.active and x.percent is not none %}
+  <div class="segbar" role="progressbar" aria-label="Index of {{ sl.name }}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ x.percent }}"><span class="seg seg-pending" style="width: {{ x.percent }}%"></span></div>
+  {% endif %}
+  {% if index.counts %}
+  <ul class="ix-counts" aria-label="{{ 'This index so far' if x.started_at else 'Last index' }}">{% for value, label in index.counts %}<li><b class="mono">{{ value }}</b> {{ label }}</li>{% endfor %}</ul>
+  {% endif %}
+  <dl class="kv">
+    {% if x.position %}<dt>Now at</dt><dd class="mono wrap">{{ x.position }}</dd>{% endif %}
+    {% if x.started_at %}
+    <dt>Started</dt><dd>{{ x.started_at | datetime }} <span class="muted">· run {{ x.runs }}</span></dd>
+    <dt>Last progress</dt><dd>{{ m.when(x.updated_at) }}</dd>
+    {% endif %}
+    <dt>Everything indexed</dt><dd>{{ m.when(x.last_full_at) }}</dd>
+    <dt>Schedule</dt><dd>{% if x.schedule %}<span class="mono">{{ x.schedule }}</span>{% if x.next_at %} <span class="muted">· next {{ x.next_at | datetime }} UTC, unless paused in Prefect</span>{% endif %}{% else %}<span class="muted">only on demand</span>{% endif %}</dd>
+    {% if x.recent_folders %}<dt>Recent folders</dt><dd>{% if x.recent_schedule %}<span class="mono">{{ x.recent_schedule }}</span>{% else %}<span class="muted">only on demand</span>{% endif %}<span class="muted"> · {{ x.recent_folders | join(", ") }}</span></dd>{% endif %}
+    {% if x.flow_run_url %}<dt>Last run</dt><dd><a href="{{ x.flow_run_url }}" target="_blank" rel="noopener">logs in Prefect ↗</a></dd>{% endif %}
+  </dl>
+  {% if index.failed %}
+  <details class="ix-problems">
+    <summary>{{ index.failed | number }} problem{{ "" if index.failed == 1 else "s" }}: tried again by the next index</summary>
+    <ul>{% for p in index.problems %}<li><span class="mono wrap">{{ p.path }}</span>{% if p.error %} <span class="small muted wrap">{{ p.error }}</span>{% endif %}</li>{% endfor %}</ul>
+    {% if index.failed > index.problems | length %}<p class="small muted">The first {{ index.problems | length }} are shown; the rest are in the logs.</p>{% endif %}
+  </details>
+  {% endif %}
+  {% endif %}
+</div>

@@ -27,7 +27,7 @@ from heliopuddle.server.database.orm import File, FileStorageLocation
 from heliopuddle.server.schemas import FileState
 from heliopuddle.server.services import rules as rule_service
 from heliopuddle.server.services import transfer
-from heliopuddle.server.services.index import index_full
+from heliopuddle.server.services.index import index
 from heliopuddle.server.services.stores import store_for
 from heliopuddle.storage.path_settings import PathSettings
 from tests.unit._rclone_helpers import (  # noqa: F401 - fixtures
@@ -158,7 +158,7 @@ def test_index_adopts_files_under_the_project_folder(ctx: AppContext, mirror: Pa
     found.write_bytes(b"found")
     settled = time.time() - 2 * 3600  # the index adopts settled files only
     os.utime(found, (settled, settled))
-    index_full.fn("demo", "mirror")
+    index.fn("demo", "mirror")
     assert _copies(ctx, "mirror") == {"upload_mirror/sub/found.csv": FileState.AVAILABLE}
 
 
@@ -364,7 +364,7 @@ def test_copies_left_outside_a_new_prefix_are_removed_by_the_index(
         from heliopuddle.server.context import set_context
 
         set_context(moved)
-        index_full.fn("demo", "mirror")  # must not fail on the uncovered copy
+        index.fn("demo", "mirror")  # must not fail on the uncovered copy
         state = _copies(moved, "mirror")["upload_mirror/keep.csv"]
         assert state not in (FileState.AVAILABLE, FileState.PENDING)
     finally:
@@ -373,18 +373,21 @@ def test_copies_left_outside_a_new_prefix_are_removed_by_the_index(
 
 
 def test_a_running_index_stops_when_the_prefix_changed(ctx: AppContext) -> None:
-    from heliopuddle.server.models.index.progress import _check_progress_storage
+    from heliopuddle.server.database.orm import utcnow
+    from heliopuddle.server.models.index import IndexPass, RunMark, save_index_pass
 
     cfg = ctx.storage_location_config("demo", "mirror")
     assert cfg is not None
     with ctx.write_session() as session:
         row = models.get_storage_location(session, "demo", "mirror")
         assert row is not None
-        _check_progress_storage(session, row.id, cfg.identity, row.resolved_root)  # unchanged: fine
+        mark = RunMark(utcnow(), None, cfg.identity, row.resolved_root)
+        index_pass = IndexPass(scope="all", started_at=utcnow())
+        save_index_pass(session, row.id, index_pass, mark)  # unchanged: fine
         row.project_subfolder = "other"
         session.flush()
         with pytest.raises(RuntimeError, match="changed while indexing"):
-            _check_progress_storage(session, row.id, cfg.identity, row.resolved_root)
+            save_index_pass(session, row.id, index_pass, mark)
         session.rollback()
 
 

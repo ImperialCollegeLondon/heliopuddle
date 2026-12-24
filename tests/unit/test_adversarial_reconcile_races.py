@@ -120,9 +120,10 @@ def test_index_failure_stops_before_any_rule(
     def broken(project: str, name: str) -> Any:
         if name == "secondary":
             raise OSError("listing failed")
-        yield from ()
+        return real(project, name)
 
-    monkeypatch.setattr(reconcile_mod, "index_full_chain", broken)
+    real = reconcile_mod.index_to_the_end
+    monkeypatch.setattr(reconcile_mod, "index_to_the_end", broken)
     with pytest.raises(RuntimeError, match="listing failed") as raised:
         reconcile.fn("demo")
     assert isinstance(raised.value.__cause__, OSError)
@@ -148,7 +149,7 @@ def test_two_rules_to_one_destination_converge(ctx: AppContext, roots: dict[str,
 def test_index_failure_names_phase_and_storage_location(
     ctx: AppContext, roots: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A failed index batch must fail the run naming the phase and storage location.
+    """A failed index must fail the run naming the phase and storage location.
 
     docs/design/rules.md "Failures" and SVC-28. ``reconcile._index_changes`` lets the
     raw store error escape (reconcile.py ``_index_changes``/``reconcile``), so the
@@ -162,9 +163,10 @@ def test_index_failure_names_phase_and_storage_location(
     def broken(project: str, name: str) -> Any:
         if name == "secondary":
             raise OSError("listing failed")
-        yield from ()
+        return real(project, name)
 
-    monkeypatch.setattr(reconcile_mod, "index_full_chain", broken)
+    real = reconcile_mod.index_to_the_end
+    monkeypatch.setattr(reconcile_mod, "index_to_the_end", broken)
     with pytest.raises(Exception, match="listing failed") as raised:
         reconcile.fn("demo")
     text = str(raised.value).lower()

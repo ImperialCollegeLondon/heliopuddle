@@ -10,12 +10,14 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from heliopuddle.server.schemas import ProjectSummary, RuleRead
 from heliopuddle.server.ui.pages.storage.bar import bar_segments
+from heliopuddle.server.ui.pages.storage.indexing import index_view
 from heliopuddle.server.ui.shared.context import Ui, UiContext
 from heliopuddle.server.ui.shared.errors import BadRequestError
 from heliopuddle.server.ui.shared.format import scheme
-from heliopuddle.server.ui.shared.forms import RUN_MODES, FormData, SameOrigin
+from heliopuddle.server.ui.shared.forms import FormData, SameOrigin
 
 router = APIRouter()
+INDEX_SCOPES = ("all", "recent")
 
 
 def storage_context(
@@ -34,6 +36,7 @@ def storage_context(
             "read": sl,
             "summary": by_name.get(sl.name),
             "kind": scheme(sl.url),
+            "index": index_view(sl.index),
             "bar": bar_segments(by_name[sl.name], lambda n, s: link(None, n, s))
             if sl.name in by_name
             else [],
@@ -64,9 +67,9 @@ def storage_location_page(
     project: str,
     name: str,
     index_run: str | None = None,
-    index_mode: str | None = None,
+    index_scope: str | None = None,
 ) -> Response:
-    """One storage location: config, index times and buttons, bar, rules touching it."""
+    """One storage location: config, what indexing is doing, bar, rules touching it."""
     shell, items, rules, _ = storage_context(ui, request, project)
     item = next((i for i in items if i["read"].name == name), None)
     if item is None:
@@ -89,8 +92,31 @@ def storage_location_page(
         touching=touching,
         files_url=ui.files_link(request, project)(None, name),
         notice=ui.run_notice(
-            index_run, "index", mode=index_mode if index_mode in RUN_MODES else None
+            index_run, "index", scope=index_scope if index_scope in INDEX_SCOPES else None
         ),
+    )
+
+
+@router.get(
+    "/projects/{project}/storage/{name}/index-status",
+    response_class=HTMLResponse,
+    name="ui_index_status",
+)
+def index_status_fragment(
+    request: Request, ui: Ui, project: str, name: str, compact: bool = False
+) -> Response:
+    """What indexing is doing, as an HTML fragment that the page keeps up to date."""
+    with ui.client_for(request, project) as client:
+        sl = next((s for s in client.list_storage_locations() if s.name == name), None)
+    if sl is None:
+        return HTMLResponse('<p class="empty">No such storage location.</p>', status_code=404)
+    return ui.render(
+        request,
+        "storage/_index_fragment.html",
+        project=project,
+        sl=sl,
+        index=index_view(sl.index),
+        compact=compact,
     )
 
 
@@ -103,13 +129,11 @@ def index_now(
     request: Request, ui: Ui, project: str, storage_location: str, form: dict[str, str] = FormData
 ) -> Response:
     """Start an index run for a storage location and redirect to its page."""
-    mode = form.get("mode", "full")
-    if mode not in RUN_MODES:
-        raise BadRequestError(f"Unknown index mode {mode!r}.")
+    scope = form.get("scope", "all")
+    if scope not in INDEX_SCOPES:
+        raise BadRequestError(f"Unknown index scope {scope!r}.")
     with ui.client_for(request, project) as client:
-        run = client.trigger_index(
-            storage_location, mode="full" if mode == "full" else "incremental"
-        )
+        run = client.trigger_index(storage_location, scope="recent" if scope == "recent" else "all")
     target = ui.url(request, "ui_storage_location", project=project, name=storage_location)
-    params = {"index_run": run.flow_run_id, "index_mode": mode}
+    params = {"index_run": run.flow_run_id, "index_scope": scope}
     return RedirectResponse(f"{target}?{urlencode(params)}", status_code=303)

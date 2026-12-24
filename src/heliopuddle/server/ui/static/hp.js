@@ -6,6 +6,7 @@
  *   - the column chooser (rewrites columns= and reloads);
  *   - resizing the Files table's path column (remembered in localStorage);
  *   - the file preview, fetched after the file page has loaded (/files/{id}/preview);
+ *   - keeping what indexing is doing up to date (/storage/{name}/index-status fragments);
  *   - closing <details> menus on an outside click or Escape, and confirm prompts.
  * Vanilla JavaScript, no build step, no framework.
  */
@@ -69,6 +70,39 @@
   });
 
   if (location.hash.length > 1) openTarget(decodeURIComponent(location.hash.slice(1)));
+
+  /* --- live fragments ------------------------------------------------------------------ */
+
+  /* An element with data-live=<url> is fetched again every data-refresh seconds and
+   * replaced; the new one says when to ask next. Hidden pages wait. */
+  function keepLive(element) {
+    setTimeout(function () {
+      if (!document.contains(element)) return;
+      if (document.hidden) { keepLive(element); return; }
+      fetch(element.getAttribute("data-live"), {
+        credentials: "same-origin",
+        headers: { Accept: "text/html" }
+      })
+        .then(function (response) {
+          if (!response.ok || response.redirected) throw new Error("live " + response.status);
+          return response.text();
+        })
+        .then(function (html) {
+          var holder = document.createElement("div");
+          holder.innerHTML = html;
+          var fresh = holder.querySelector("[data-live]");
+          if (!fresh) return;
+          var opened = element.querySelector("details[open]");
+          var details = fresh.querySelector("details");
+          if (opened && details) details.open = true;
+          element.replaceWith(fresh);
+          keepLive(fresh);
+        })
+        .catch(function () { keepLive(element); });
+    }, Math.max(2, Number(element.getAttribute("data-refresh")) || 30) * 1000);
+  }
+
+  document.querySelectorAll("[data-live]").forEach(keepLive);
 
   /* --- typeahead ----------------------------------------------------------------------- */
 

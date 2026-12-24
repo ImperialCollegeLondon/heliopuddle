@@ -117,10 +117,10 @@ src/heliopuddle/
   render an error page with the API's status; an unreachable API gives `502`.
   From M3 the project page also has a storage-locations panel
   (`client.list_storage_locations()`: URL, whether external changes are
-  accepted, last full and incremental index times) with "Index now" buttons:
-  a form `POST /projects/{p}/storage-locations/{sl}/index` (field `mode`,
-  `full` or `incremental`) calls `client.trigger_index` and redirects (`303`)
-  back to the project page with `index_run`, `index_sl` and `index_mode` query
+  accepted, what indexing is doing) with "Index now" buttons:
+  a form `POST /projects/{p}/storage-locations/{sl}/index` (field `scope`,
+  `all` or `recent`) calls `client.trigger_index` and redirects (`303`)
+  back to the project page with `index_run` and `index_scope` query
   parameters. The page shows them as a notice with a link to the flow run in
   the Prefect UI (the run id must be a UUID; the link is built by the UI, not
   taken from the query). On the detail page each `unknown` copy of a live file
@@ -235,8 +235,7 @@ handling and `StartupError` are in `server/serving.py`) runs, in one process:
   see [storage](storage.md#sessions-one-rcd-per-config-started-locally))
   (Prefect limit names cannot contain `/`). Deployments whose runs must not overlap use
   `concurrency_limit=1`. `hp_concurrency(..., wait=False)` tries once and
-  raises `ConcurrencyBusyError` if the limit is full (the incremental index
-  uses it to skip a run). `ensure_concurrency_limit(name)` creates a missing
+  raises `ConcurrencyBusyError` if the limit is full. `ensure_concurrency_limit(name)` creates a missing
   limit with one slot; the index flows call it before taking their lock, so
   the storage-location limit exists without any setup.
 - **Row locks:** per-series and per-file updates lock rows

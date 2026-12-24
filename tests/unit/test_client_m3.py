@@ -66,16 +66,14 @@ def test_trigger_index_defaults(hp: HelioPuddleClient, submitted: list[str]) -> 
     assert isinstance(info, RunInfo)
     assert info.flow_run_id == str(RUN_ID)
     assert info.flow_run_url == f"http://prefect:4200/runs/flow-run/{RUN_ID}"
-    assert submitted == ["index_full/index-full-p1-sl1-demo-primary"]
+    assert submitted == ["index_storage_location/index-storage-location"]
 
 
 @pytest.mark.req("CLI-07")
-def test_trigger_index_named_storage_location_incremental(
-    hp: HelioPuddleClient, submitted: list[str]
-) -> None:
-    info = hp.trigger_index("secondary", mode="incremental")
-    assert info.deployment == "index_incremental/index-incremental-p1-sl2-demo-secondary"
-    assert submitted == ["index_incremental/index-incremental-p1-sl2-demo-secondary"]
+def test_trigger_index_named_storage_location(hp: HelioPuddleClient, submitted: list[str]) -> None:
+    info = hp.trigger_index("secondary", scope="all")
+    assert info.deployment == "index_storage_location/index-storage-location"
+    assert submitted == ["index_storage_location/index-storage-location"]
 
 
 @pytest.mark.req("CLI-07")

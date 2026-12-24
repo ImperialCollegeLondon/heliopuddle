@@ -31,14 +31,21 @@
         <a class="btn" href="{{ files_url }}">Browse files</a>
         {% if sl.active and can('hp-operator') %}
         <form class="inline" method="post" action="{{ path_for('ui_index_now', project=project, storage_location=sl.name) }}">
-          <button class="btn" type="submit" name="mode" value="full">Index · full</button>
-          <button class="btn btn-pri" type="submit" name="mode" value="incremental">Index · incremental</button>
+          {% if sl.index.recent_folders %}<button class="btn" type="submit" name="scope" value="recent" title="{{ sl.index.recent_folders | join(', ') }}">Index recent folders</button>{% endif %}
+          <button class="btn btn-pri" type="submit" name="scope" value="all">Index now</button>
         </form>
         {% endif %}
       </div>
     </div>
     {{ m.notice(notice) }}
     {{ m.incomplete(sl) }}
+
+    {% if sl.active %}
+    <section class="card card-pad" aria-labelledby="ix-heading">
+      <div class="card-head"><h2 id="ix-heading">Indexing</h2><span class="muted small">keeps the catalogue in step with the files in the store</span></div>
+      {% with index = item.index, compact = false %}{% include "storage/_index_status.html" %}{% endwith %}
+    </section>
+    {% endif %}
 
     {% if s %}
     {%- set busy = s.states.get('pending', 0) + s.states.get('overwriting', 0) + s.states.get('deleting', 0) -%}
@@ -78,8 +85,6 @@
           <dt>Create root</dt><dd class="mono">{{ sl.create_root | lower }}</dd>
           <dt>Files held</dt><dd>{{ m.paths(sl) }}</dd>
           <dt>Quota</dt><dd>{{ sl.quota | human_size if sl.quota else "none" }}</dd>
-          <dt>Last full index</dt><dd>{% if sl.last_full_index_at %}{{ sl.last_full_index_at | datetime }} <span class="muted">· {{ sl.last_full_index_at | ago }}</span>{% else %}<span class="muted">never</span>{% endif %}</dd>
-          <dt>Last incremental</dt><dd>{% if sl.last_incremental_index_at %}{{ sl.last_incremental_index_at | datetime }} <span class="muted">· {{ sl.last_incremental_index_at | ago }}</span>{% else %}<span class="muted">never</span>{% endif %}</dd>
         </dl>
         {{ m.pruning(sl) }}
       </section>

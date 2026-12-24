@@ -116,13 +116,13 @@ newest version first, and with `include_deleted` also the deleted ones.
 totals.
 
 **API-10 (M3)** `POST /projects/{p}/runs {kind: "index", storage_location?,
-mode: "full" | "incremental"}` submits the storage location's index deployment
-run without waiting and returns `202 {flow_run_id, flow_run_url}`. The default
+scope: "all" | "recent"}` (default `all`) submits a run of the index deployment
+for the storage location without waiting and returns `202 {flow_run_id, flow_run_url}`. The default
 storage location is the project's first. Unknown project or storage location →
-`404`; inactive → `409`; bad kind or mode → `422`; the deployment not
+`404`; inactive → `409`; bad kind or scope, or `recent` without `index.recent` → `422`; the deployment not
 registered or Prefect unreachable → `503`. `GET
-/projects/{p}/storage-locations[/{name}]` also returns `last_full_index_at` and
-`last_incremental_index_at`.
+/projects/{p}/storage-locations[/{name}]` also returns `index`, what
+indexing is doing and last did (SVC-34).
 *Verify:* unit tests with run submission mocked; integration test with a real
 Prefect server.
 

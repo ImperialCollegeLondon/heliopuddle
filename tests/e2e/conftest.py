@@ -190,7 +190,7 @@ def _wait_adoption(hp: HpContainer, prefect_url: str) -> None:
         while time.monotonic() < deadline:
             response = client.post(
                 "/flow_runs/filter",
-                json={"flow_runs": {"tags": {"all_": ["heliopuddle-adoption"]}}},
+                json={"flow_runs": {"tags": {"all_": ["heliopuddle-index-on-start"]}}},
             )
             response.raise_for_status()
             runs = [

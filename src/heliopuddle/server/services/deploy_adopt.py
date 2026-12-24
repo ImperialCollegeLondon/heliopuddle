@@ -1,47 +1,52 @@
-"""Adopt storage locations that were never fully indexed (SVC-10).
+"""Index storage locations as soon as the server runs, without waiting for a schedule (SVC-10).
 
-After serving, :func:`submit_adoption_runs` submits an ``index_full`` run for
-each such storage location, with a Prefect idempotency key so that racing
-starts create one run. :func:`submit_adoption_run` does the same at once for
-one storage location whose block-resolved root moved while serving (STO-19).
+After serving, :func:`submit_index_runs` submits an index run for each storage
+location that was never fully indexed (which adopts the files already there) or
+whose index is unfinished. :func:`submit_index_run_now` does the same for one
+storage location whose block-resolved root moved while serving (STO-19). A
+Prefect idempotency key makes racing starts create one run.
 """
 
 from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable, Iterable
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, cast
 
-from heliopuddle.server.services.deploy_prepare import served_index_deployments
-from heliopuddle.server.services.deploy_state import storage_locations_to_adopt
-from heliopuddle.server.services.index_names import index_deployment_full_name
+from heliopuddle.server.services.deploy_state import IndexTarget, storage_locations_to_index
+from heliopuddle.server.services.index_names import INDEX_DEPLOYMENT, INDEX_FLOW, index_parameters
 
 if TYPE_CHECKING:
     from prefect.client.orchestration import SyncPrefectClient
-    from prefect.client.schemas.objects import FlowRun
-    from prefect.deployments.runner import RunnerDeployment
 
     from heliopuddle.server.context import AppContext
 
 logger = logging.getLogger("heliopuddle.server.services.deploy")
 
-ADOPTION_TAG = "heliopuddle-adoption"
-"""Tag of the ``index_full`` runs submitted on start to adopt a storage location."""
+START_TAG = "heliopuddle-index-on-start"
+"""Tag of the index runs submitted on start."""
+
+_NOT_STARTED_STATES = ("SCHEDULED", "PENDING")
+HISTORY_LIMIT = 200
+"""Earlier runs read to choose the next idempotency key."""
 
 
-_UNFINISHED_STATES = ("SCHEDULED", "PENDING", "RUNNING", "PAUSED", "CANCELLING")
-ADOPTION_HISTORY_LIMIT = 200
-"""Earlier adoption runs read to choose the next idempotency key."""
+def choose_start_key(client: SyncPrefectClient, storage_location_id: int) -> tuple[str, bool]:
+    """Choose the idempotency key of a storage location's next run on start (SVC-18).
 
+    Keys are ``index-sl<id>-g<generation>``; the generation comes from the
+    Prefect run history, so no DB counter is needed. A run that has not started
+    yet gives its key again, so submitting is a no-op that returns that run.
+    Otherwise it is one more than the highest so far. Every process
+    starting at the same time computes the same key, so Prefect creates one
+    run. A run shown as running does not count: it may have died with the
+    previous server, and if it did not, the new one finds the storage
+    location busy and leaves it to it.
 
-def adoption_key(storage_location_id: int, generation: int) -> str:
-    """Return the idempotency key of an adoption run: ``adopt-sl<id>-g<generation>``."""
-    return f"adopt-sl{storage_location_id}-g{generation}"
-
-
-def _adoption_runs(client: SyncPrefectClient, flow_name: str) -> list[FlowRun]:
-    """The adoption runs of ``flow_name`` (any deployment, any state), newest first."""
+    Returns:
+        The key, and True if it is that of a run that has not started.
+    """
     from prefect.client.schemas.filters import (
         FlowFilter,
         FlowFilterName,
@@ -50,75 +55,36 @@ def _adoption_runs(client: SyncPrefectClient, flow_name: str) -> list[FlowRun]:
     )
     from prefect.client.schemas.sorting import FlowRunSort
 
-    return list(
-        client.read_flow_runs(
-            flow_filter=FlowFilter(name=FlowFilterName(any_=[flow_name])),
-            flow_run_filter=FlowRunFilter(tags=FlowRunFilterTags(all_=[ADOPTION_TAG])),
-            sort=FlowRunSort.EXPECTED_START_TIME_DESC,
-            limit=ADOPTION_HISTORY_LIMIT,
-        )
+    runs = client.read_flow_runs(
+        flow_filter=FlowFilter(name=FlowFilterName(any_=[INDEX_FLOW])),
+        flow_run_filter=FlowRunFilter(tags=FlowRunFilterTags(all_=[START_TAG])),
+        sort=FlowRunSort.EXPECTED_START_TIME_DESC,
+        limit=HISTORY_LIMIT,
     )
-
-
-def choose_adoption_key(
-    client: SyncPrefectClient, full_name: str, storage_location_id: int
-) -> tuple[str, bool]:
-    """Choose the idempotency key of the next adoption run of a storage location (SVC-18).
-
-    The generation comes from the Prefect run history, so no DB counter is
-    needed:
-
-    - an unfinished adoption run of this deployment → its key again, so
-      submitting is a no-op that returns that run;
-    - otherwise one more than the highest generation among earlier adoption
-      runs of that storage location (any deployment of the flow, so a reset
-      database never reuses an old run's key), or 1.
-
-    Every process starting at the same time computes the same key, so Prefect
-    creates one run. After a failed adoption, or a storage URL change (which
-    resets index progress), the next start computes a new key.
-
-    Args:
-        client: a Prefect client.
-        full_name: ``index_full/<deployment>``.
-        storage_location_id: the storage location's DB id.
-
-    Returns:
-        The key, and True if it is that of an unfinished run.
-    """
-    deployment = client.read_deployment_by_name(full_name)
-    pattern = re.compile(rf"^adopt-sl{storage_location_id}-g(\d+)$")
+    pattern = re.compile(rf"^index-sl{storage_location_id}-g(\d+)$")
     highest = 0
-    for run in _adoption_runs(client, full_name.split("/", 1)[0]):
+    for run in runs:
         match = pattern.match(run.idempotency_key or "")
-        unfinished = run.state_type is not None and run.state_type.value in _UNFINISHED_STATES
-        if run.deployment_id == deployment.id and unfinished:
-            if match:
-                return run.idempotency_key or "", True
-            return "", True  # an older run without a key: wait for it
-        if match:
-            highest = max(highest, int(match.group(1)))
-    return adoption_key(storage_location_id, highest + 1), False
+        if match is None:
+            continue
+        if run.state_type is not None and run.state_type.value in _NOT_STARTED_STATES:
+            return match.group(0), True
+        highest = max(highest, int(match.group(1)))
+    return f"index-sl{storage_location_id}-g{highest + 1}", False
 
 
-def submit_adoption_runs(
+def submit_index_runs(
     ctx: AppContext,
-    deployments: Iterable[RunnerDeployment],
     client: SyncPrefectClient | None = None,
     run: Callable[..., Any] | None = None,
 ) -> list[str]:
-    """Submit an ``index_full`` run for each storage location never fully indexed (D10).
+    """Submit a run for each storage location never fully indexed or with an unfinished index.
 
-    Called once the deployments are served. A storage location is skipped if
-    its full index deployment is not served, or if an adoption run of it has
-    not finished yet. Each run is submitted with explicit parameters and the
-    idempotency key from :func:`choose_adoption_key`, so processes starting
-    at the same time create one run (SVC-18). Failures are logged, not
-    raised: the next start tries again.
+    Called once the deployments are served. Failures are logged, not raised:
+    the schedule or the next start tries again.
 
     Args:
         ctx: the app context (its database is only read).
-        deployments: the served deployments.
         client: a Prefect client (default: a new one for the current API).
         run: submits a run (default :func:`prefect.deployments.run_deployment`).
 
@@ -129,124 +95,78 @@ def submit_adoption_runs(
         from prefect.client.orchestration import get_client
 
         with get_client(sync_client=True) as new_client:
-            return submit_adoption_runs(ctx, deployments, new_client, run)
-    if run is None:
-        from prefect.deployments import run_deployment
-
-        run = run_deployment
-
-    served = served_index_deployments(deployments)
-    submitted: list[str] = []
-    for target in storage_locations_to_adopt(ctx):
-        full_name = index_deployment_full_name(
-            "full",
-            target.project_id,
-            target.storage_location_id,
-            target.project,
-            target.storage_location,
-        )
-        if full_name not in served:
-            continue
-        flow_run_id = _submit_one(
-            client, run, full_name, target.project, target.storage_location,
-            target.storage_location_id,
-        )  # fmt: skip
-        if flow_run_id is not None:
-            submitted.append(flow_run_id)
-    logger.info("Adoption runs submitted: %d", len(submitted))
-    return submitted
+            return submit_index_runs(ctx, new_client, run)
+    submitted = [_submit_one(client, run, target) for target in storage_locations_to_index(ctx)]
+    ids = [flow_run_id for flow_run_id in submitted if flow_run_id is not None]
+    logger.info("Index runs submitted on start: %d", len(ids))
+    return ids
 
 
-def submit_adoption_run(
+def submit_index_run_now(
     project: str,
     storage_location: str,
-    *,
-    project_id: int,
     storage_location_id: int,
+    *,
     client: SyncPrefectClient | None = None,
     run: Callable[..., Any] | None = None,
 ) -> str | None:
-    """Submit an adoption ``index_full`` run of one storage location now (SVC-12, STO-19).
+    """Submit an index run of one storage location now (SVC-12, STO-19).
 
     Used when a block-configured storage location's root moves while the
     server runs: its copies were reset to pending and its index progress
-    dropped, so a full index re-checks them without waiting for a restart.
-    The idempotency key comes from :func:`choose_adoption_key`, so processes
-    that see the same move create one run. Failures are logged, not raised:
-    the next start adopts the storage location then.
-
-    Args:
-        project: project name.
-        storage_location: storage location name.
-        project_id: the project's DB id.
-        storage_location_id: the storage location's DB id.
-        client: a Prefect client (default: a new one for the current API).
-        run: submits a run (default :func:`prefect.deployments.run_deployment`).
+    dropped, so an index re-checks them without waiting for a restart.
+    Processes that see the same move create one run. Failures are logged, not
+    raised.
 
     Returns:
         The id of the newly submitted flow run, or None (already submitted, or failed).
     """
-    if client is None:
-        from prefect.client.orchestration import get_client
+    target = IndexTarget(project, storage_location, storage_location_id, "all")
+    if client is not None:
+        return _submit_one(client, run, target)
+    from prefect.client.orchestration import get_client
 
-        try:
-            with get_client(sync_client=True) as new_client:
-                return submit_adoption_run(
-                    project, storage_location, project_id=project_id,
-                    storage_location_id=storage_location_id, client=new_client, run=run,
-                )  # fmt: skip
-        except Exception as e:
-            logger.error(
-                "Submitting the adoption run of %s/%s failed: %s: %s",
-                project, storage_location, type(e).__name__, e,
-            )  # fmt: skip
-            return None
+    try:
+        with get_client(sync_client=True) as new_client:
+            return _submit_one(new_client, run, target)
+    except Exception as e:
+        logger.error(
+            "Submitting the index run of %s/%s failed: %s: %s",
+            project, storage_location, type(e).__name__, e,
+        )  # fmt: skip
+        return None
+
+
+def _submit_one(
+    client: SyncPrefectClient, run: Callable[..., Any] | None, target: IndexTarget
+) -> str | None:
+    """Submit one run unless one is waiting to start; the new flow run id, or None."""
     if run is None:
         from functools import partial
 
         from prefect.deployments import run_deployment
 
         # the blocking variant, even in a thread that has an event loop
-        run = partial(run_deployment, _sync=True)  # type: ignore[call-arg]
-    full_name = index_deployment_full_name(
-        "full", project_id, storage_location_id, project, storage_location
-    )
-    return _submit_one(client, run, full_name, project, storage_location, storage_location_id)
-
-
-def _submit_one(
-    client: SyncPrefectClient,
-    run: Callable[..., Any],
-    full_name: str,
-    project: str,
-    sl: str,
-    storage_location_id: int,
-) -> str | None:
-    """Submit one adoption run unless one is unfinished; the new flow run id, or None."""
+        run = partial(cast(Any, run_deployment), _sync=True)
+    project, sl = target.project, target.storage_location
     try:
-        key, unfinished = choose_adoption_key(client, full_name, storage_location_id)
-        if unfinished and not key:
-            logger.info("Adoption of %s/%s is already submitted", project, sl)
+        key, waiting = choose_start_key(client, target.storage_location_id)
+        if waiting:
+            logger.info("An index run of %s/%s is already submitted (%s)", project, sl, key)
             return None
         flow_run = run(
-            full_name,
-            parameters={"project": project, "storage_location": sl},
+            INDEX_DEPLOYMENT,
+            parameters=index_parameters(project, sl, target.scope),
             idempotency_key=key,
             timeout=0,
-            tags=[ADOPTION_TAG],
+            tags=[START_TAG],
             as_subflow=False,
         )
     except Exception as e:
         logger.error(
-            "Submitting the adoption run of %s/%s failed: %s: %s",
-            project, sl, type(e).__name__, e,
-        )  # fmt: skip
+            "Submitting the index run of %s/%s failed: %s: %s", project, sl, type(e).__name__, e
+        )
         return None
-    if unfinished:
-        logger.info("Adoption of %s/%s is already submitted (%s)", project, sl, key)
-        return None
-    logger.info(
-        "Submitted %s (flow run %s, key %s) to adopt %s/%s",
-        full_name, flow_run.id, key, project, sl,
-    )  # fmt: skip
+    logger.info("Submitted an index run of %s/%s (flow run %s, key %s)",
+                project, sl, flow_run.id, key)  # fmt: skip
     return str(flow_run.id)

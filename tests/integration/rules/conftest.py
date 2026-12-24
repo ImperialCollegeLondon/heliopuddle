@@ -90,9 +90,6 @@ def rules_server(
         ],
         "index": {
             "settle_time": "0s",
-            "batch_size": 100,
-            "batch": {"max_files": 100},
-            "pause_between_runs": "1s",
         },
         "rules": rules,
     }
@@ -126,7 +123,7 @@ def rules_server(
                 prefect,
                 "POST",
                 "/flow_runs/filter",
-                json={"flow_runs": {"tags": {"all_": ["heliopuddle-adoption"]}}},
+                json={"flow_runs": {"tags": {"all_": ["heliopuddle-index-on-start"]}}},
             )
             response.raise_for_status()
             for run in response.json():

@@ -21,7 +21,7 @@ from heliopuddle.server.context import AppContext
 from heliopuddle.server.database.orm import File, FileStorageLocation, IndexProgress, utcnow
 from heliopuddle.server.schemas import FileState
 from heliopuddle.server.services import index_finish
-from heliopuddle.server.services.index import index_full
+from heliopuddle.server.services.index import index
 from heliopuddle.server.start import StartupError, ensure_storage_roots
 
 pytestmark = pytest.mark.usefixtures("inline_prefect")
@@ -91,7 +91,7 @@ def adopted(ctx: AppContext, store: Path) -> dict[str, bytes]:
     }
     for path, data in content.items():
         put(store, path, data)
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
     rows = copies(ctx, "primary")
     with ctx.write_session() as session:
         # An overwrite in flight: old content still served, new content staged.
@@ -168,7 +168,7 @@ def test_moved_disk_is_rechecked_to_available(
     shutil.copytree(store, new_root)  # mtimes differ: only content counts
     move_to(ctx, "primary", new_root)
 
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
     assert (summary.added, summary.changed, summary.removed, summary.unknown) == (0, 0, 0, 0)
     assert summary.reverified == 4
@@ -194,7 +194,7 @@ def test_wrong_new_root_marks_differences(
     # m/over.dat and m/gone.dat are absent
     move_to(ctx, "primary", new_root)
 
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
     rows = copies(ctx, "primary")
     assert rows["m/a.dat"].state == FileState.AVAILABLE
@@ -216,12 +216,12 @@ def test_wrong_root_of_non_accepting_location_marks_missing(
     old_root = tmp_path / "store2"
     put(old_root, "n/a.dat", b"a")
     put(old_root, "n/b.dat", b"b")
-    index_full.fn("demo", "secondary")  # unknown copies (does not accept changes)
+    index.fn("demo", "secondary")  # unknown copies (does not accept changes)
     new_root = tmp_path / "store2-new"
     put(new_root, "n/a.dat", b"a")
     move_to(ctx, "secondary", new_root)
 
-    summary = index_full.fn("demo", "secondary")
+    summary = index.fn("demo", "secondary")
 
     rows = copies(ctx, "secondary")
     assert rows["n/a.dat"].state == FileState.AVAILABLE  # content matches the file

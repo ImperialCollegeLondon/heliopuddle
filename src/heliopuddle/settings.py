@@ -159,6 +159,13 @@ class Settings(BaseSettings):
         "expires and may be repaired (renew extends it)",
     )
 
+    index_max_run_time: Duration = Field(
+        default=timedelta(minutes=15),
+        gt=timedelta(),
+        description="How long one index run works, for every project. It stops after the file "
+        "it is on, and the next run starts at once if there is more to do (SVC-23)",
+    )
+
     preview_max_bytes: Size = Field(
         default=ByteSize(1_000_000_000),
         gt=0,

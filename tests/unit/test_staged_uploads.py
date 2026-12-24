@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from heliopuddle.server.context import AppContext
 from heliopuddle.server.models import uploads as uploads_db
 from heliopuddle.server.schemas import FileState
-from heliopuddle.server.services.index import index_full
+from heliopuddle.server.services.index import index
 from heliopuddle.server.services.index_sweep import sweep_temp_file
 from heliopuddle.server.services.upload import RepairResult, repair_expired
 from heliopuddle.server.services.verify import verify_file
@@ -399,7 +399,7 @@ def test_full_index_counts_swept_files_and_leaves_owned_ones(
     orphan = staging_path("p/data.dat", "c09d35fb-afcb-4f15-b2c2-d2d41e2a1bfb")
     put(loc, orphan, b"zombie")
 
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
     assert summary.swept == 1
     assert store_bytes(loc, orphan) is None
@@ -418,7 +418,7 @@ def test_sweep_restores_a_backup_when_the_final_object_is_missing(
     token = "c09d35fb-afcb-4f15-b2c2-d2d41e2a1bfb"
     loc.move(PATH, backup_path(PATH, token))  # a publish died between its two moves
 
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
     assert summary.swept == 1
     assert store_bytes(loc, PATH) == OLD

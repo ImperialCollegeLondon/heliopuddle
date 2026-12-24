@@ -13,8 +13,9 @@ from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING
 
 from heliopuddle.server.services.index_names import (
-    INDEX_FLOW_NAMES,
-    is_index_deployment_name,
+    INDEX_DEPLOYMENT_NAME,
+    INDEX_FLOW,
+    OLD_INDEX_FLOWS,
     storage_location_lock,
 )
 from heliopuddle.server.services.rule_names import RECONCILE_FLOW_NAME
@@ -30,15 +31,6 @@ logger = logging.getLogger("heliopuddle.server.services.deploy")
 
 LIMIT_ATTEMPTS = 3
 """Tries to create or update a concurrency limit when racing another process."""
-
-
-def is_index_deployment(deployment: RunnerDeployment) -> bool:
-    return deployment.flow_name in set(INDEX_FLOW_NAMES.values())
-
-
-def served_index_deployments(deployments: Iterable[RunnerDeployment]) -> set[str]:
-    """Return the ``<flow>/<deployment>`` names of the index deployments in ``deployments``."""
-    return {f"{d.flow_name}/{d.name}" for d in deployments if is_index_deployment(d)}
 
 
 def is_conflict(error: Exception) -> bool:
@@ -76,17 +68,16 @@ def prepare_index_services(
     deployments: Iterable[RunnerDeployment],
     client: SyncPrefectClient | None = None,
 ) -> list[str]:
-    """Get Prefect ready for the index deployments, before they are served.
+    """Get Prefect ready for the index deployment, before it is served.
 
     - Creates (or resets to 1) the global concurrency limit
       ``storage-location:<p>:<sl>`` of every storage location in config; the
-      index flows hold it (D11). A creation race with another process is
+      index holds it (D11). A creation race with another process is
       resolved by re-reading (SVC-18).
-    - Deletes index deployments (flows ``index_full``/``index_incremental``
-      with names ``index-<mode>-...``, current or older format) that are not
-      among ``deployments``.
-    - Removes the schedules of served index deployments that have none in
-      config (re-registering a deployment keeps old schedules).
+    - Deletes the deployments of releases up to 0.3 (flows ``index_full`` and
+      ``index_incremental``, names ``index-...``).
+    - Removes the index deployment's schedules that are not in config:
+      registering it again keeps them.
 
     Args:
         projects: loaded project configs.
@@ -109,28 +100,22 @@ def prepare_index_services(
         for loc in projects[name].storage_locations:
             upsert_limit(client, storage_location_lock(name, loc.name), 1)
 
-    deployments = list(deployments)
-    served = served_index_deployments(deployments)
-    unscheduled = {
-        f"{d.flow_name}/{d.name}" for d in deployments if is_index_deployment(d) and not d.schedules
-    }
+    wanted = {s.slug for d in deployments if d.flow_name == INDEX_FLOW for s in d.schedules or []}
     deleted: list[str] = []
-    for mode, flow_name in INDEX_FLOW_NAMES.items():
+    for flow_name in (INDEX_FLOW, *OLD_INDEX_FLOWS):
         flow_filter = FlowFilter(name=FlowFilterName(any_=[flow_name]))
         for dep in client.read_deployments(flow_filter=flow_filter):
-            if not is_index_deployment_name(mode, dep.name):
-                continue
-            full_name = f"{flow_name}/{dep.name}"
-            if full_name not in served:
-                logger.info("Deleting index deployment %s: not in config", full_name)
+            if flow_name in OLD_INDEX_FLOWS and dep.name.startswith("index-"):
+                logger.info("Deleting the old index deployment %s/%s", flow_name, dep.name)
                 with contextlib.suppress(ObjectNotFound):  # another start deleted it
                     client.delete_deployment(dep.id)
-                deleted.append(full_name)
-            elif full_name in unscheduled:
+                deleted.append(f"{flow_name}/{dep.name}")
+            elif flow_name == INDEX_FLOW and dep.name == INDEX_DEPLOYMENT_NAME:
                 for schedule in dep.schedules:
-                    logger.info("Removing a schedule of %s: not in config", full_name)
-                    with contextlib.suppress(ObjectNotFound):
-                        client.delete_deployment_schedule(dep.id, schedule.id)
+                    if schedule.slug not in wanted:
+                        logger.info("Removing the index schedule %s: not in config", schedule.slug)
+                        with contextlib.suppress(ObjectNotFound):
+                            client.delete_deployment_schedule(dep.id, schedule.id)
     return deleted
 
 

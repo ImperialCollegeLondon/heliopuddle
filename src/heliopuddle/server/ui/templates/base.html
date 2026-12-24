@@ -82,12 +82,11 @@
             </form>
           </section>
           <section class="menu-section" aria-labelledby="act-index">
-            <h2 id="act-index" class="lbl">Index now</h2>
+            <h2 id="act-index" class="lbl">Index</h2>
             {% for sl in actions.storage_locations %}
             <form class="index-row" method="post" action="{{ path_for('ui_index_now', project=project, storage_location=sl) }}">
               <span class="index-name">{{ sl }}</span>
-              <button class="btn btn-sm" type="submit" name="mode" value="full" aria-label="Full index of {{ sl }}">Full</button>
-              <button class="btn btn-sm" type="submit" name="mode" value="incremental" aria-label="Incremental index of {{ sl }}">Incremental</button>
+              <button class="btn btn-sm" type="submit" name="scope" value="all" aria-label="Index {{ sl }} now">Index now</button>
             </form>
             {% else %}
             <p class="small muted">No active storage locations.</p>

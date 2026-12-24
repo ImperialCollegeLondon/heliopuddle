@@ -148,8 +148,8 @@ recorded; a different one
 resets the storage location exactly as a changed `url` does
 (`models.storage_location_moved`: copies pending re-check, generations
 bumped, index progress dropped) and then, outside that transaction, submits
-an adoption `index_full` run of it at once (`deploy_adopt.submit_adoption_run`,
-with the adoption idempotency key, so processes that see the same move create
+an index run of it at once (`deploy_adopt.submit_index_run_now`,
+with an idempotency key, so processes that see the same move create
 one run), since the copies would otherwise stay pending until the next start.
 A failed submission is logged; the next start adopts it. A per-process cache skips the database while
 the root is unchanged, and nothing is recorded while the blocks cannot be
@@ -596,7 +596,7 @@ every backend:
   paths (`<prefix>/<rel>`); a listing prefix that is the folder or one of its
   parents lists the whole root (`listing_scope`), one outside it lists
   nothing, so the index adopts what it finds as `upload_mirror/...` and
-  `index.incremental_prefixes` keep working. A listed name that is not below
+  `index.recent.folders` keep working. A listed name that is not below
   the root cannot be mapped to a path, so it is skipped with a warning rather
   than guessed;
 - staging names (`<path>.<token>.hp-tmp`) are project paths too, so they land
@@ -654,10 +654,10 @@ every backend:
 - **Pruning on a pattern change:** config sync compares `patterns_hash` with
   `storage_location.file_patterns_hash`. On a change it drops the index
   progress but not the copy observations, and the watermarks of every rule
-  into the storage location, so the adoption run submits an `index_full`
-  whose first phase hard-deletes the catalogue rows of paths that are no
+  into the storage location, so the next start submits an index
+  whose first step hard-deletes the catalogue rows of paths that are no
   longer selected. The store is never touched. See
-  [indexing](indexing.md#prune-phase-pattern-changes).
+  [indexing](indexing.md#prune-step-pattern-changes).
 - **Validation:** the whole block is validated when the config loads
   (DEP-07); see `PathSettings` above.
 - **Overlapping roots** are refused when the config loads
@@ -742,7 +742,7 @@ upload reservation guarantees no other hp operation touches that path
 meanwhile. Overwrites, and new uploads over an existing object, are staged to
 a unique `<path>.<token>.hp-tmp` and then published (see
 [operations](operations.md)): hp never writes directly over an existing
-object. The index never indexes a `*.hp-tmp` object; the full index sweeps
+object. The index never indexes a `*.hp-tmp` object; the index sweeps
 those no operation owns (matched by their exact `<path>.<uuid>.hp-tmp` /
 `<path>.<uuid>.hp-old.hp-tmp` shape).
 

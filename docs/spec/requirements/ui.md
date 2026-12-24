@@ -43,8 +43,8 @@ badge. An unknown state gives a `400` page.
 
 **UI-07 (M3, amended M6)** The Storage page of each storage location (UI-13)
 shows its URL (or "Restricted" when AUTH-07 withholds it), whether external
-changes are accepted, last full and incremental index times, and "Index"
-buttons (full, incremental) that post a run and link to it in Prefect; the
+changes are accepted, what indexing is doing (UI-17), and "Index now" (and,
+with `index.recent`, "Index recent folders") buttons that post a run and link to it in Prefect; the
 Overview's Actions menu offers the same per storage location. The file page
 and the inspector have an "Accept as is" button for each `unknown` copy of a
 live file. Live files with no `pending` or `available` copy are labelled "not
@@ -166,3 +166,12 @@ and a CDF file.
 shows its project subfolder, include and exclude globs (or "all files"), and a
 pruning not yet applied is shown as a note until the applied hash matches.
 *Verify:* UI test + e2e screenshot.
+
+**UI-17 (M7B)** **Indexing is visible without Prefect.** The page of a storage
+location says in words what indexing is doing (SVC-34): the state, step, share
+done, current file, counts, number of runs, problem files with their reasons,
+the last finished index and what comes next, with a link to the flow run. The
+storage list shows the state of each storage location. Both refresh themselves,
+often while an index runs, and are complete without JavaScript.
+*Verify:* UI tests of every state, of the fragment that is refreshed, and of
+withheld errors.

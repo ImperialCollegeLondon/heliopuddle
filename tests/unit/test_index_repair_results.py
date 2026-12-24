@@ -13,16 +13,12 @@ from sqlalchemy import update
 from heliopuddle.server.context import AppContext
 from heliopuddle.server.database.orm import (
     FileStorageLocation,
-    IndexProgress,
     Series,
     utcnow,
 )
-from heliopuddle.server.models import index as index_db
 from heliopuddle.server.schemas import FileState
 from heliopuddle.server.services import index_finish
-from heliopuddle.server.services.index import (
-    index_full,
-)
+from heliopuddle.server.services.index import index
 from heliopuddle.storage import StorageLocation
 from tests.unit._index_hardening_helpers import (
     OLD,
@@ -33,6 +29,7 @@ from tests.unit._index_hardening_helpers import (
     root,
     set_copy,
 )
+from tests.unit._index_helpers import progress_row
 
 _FIXTURES = (root,)  # referenced so ruff sees the imports used
 
@@ -42,20 +39,19 @@ pytestmark = pytest.mark.usefixtures("inline_prefect")
 # --- SVC-15: repair results are checked -----------------------------------------------
 
 
-def _progress(ctx: AppContext) -> IndexProgress | None:
-    with ctx.sessionmaker() as session:
-        return index_db.get_index_progress(session, "demo", "primary")
+def _problems(ctx: AppContext) -> dict[str, str]:
+    """Path and error of the last index's problems."""
+    row = progress_row(ctx)
+    assert row is not None and row.last_result is not None
+    return {p["path"]: p["error"] for p in row.last_result["problems"]}
 
 
 @pytest.mark.req("SVC-15")
-def test_incomplete_delete_repair_fails_the_run_and_keeps_progress(
+def test_an_incomplete_delete_is_a_problem(
     ctx: AppContext, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     put(root, "r/a.dat", b"a")
-    index_full.fn("demo", "primary")
-    progress = _progress(ctx)
-    assert progress is not None
-    last_full = progress.last_full_at
+    index.fn("demo", "primary")
     set_copy(ctx, "r/a.dat", state=FileState.DELETING, updated_at=utcnow() - OLD)
     calls: list[str] = []
 
@@ -65,22 +61,21 @@ def test_incomplete_delete_repair_fails_the_run_and_keeps_progress(
 
     # The repair really runs and the store refuses the delete: it is incomplete.
     monkeypatch.setattr(StorageLocation, "rm", failing_rm)
-    with pytest.raises(RuntimeError, match="repair"):
-        index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
+    assert (summary.failed, summary.reverified) == (1, 0)
     assert calls == ["r/a.dat"]
-    progress = _progress(ctx)
-    assert progress is not None and progress.last_full_at == last_full
+    assert _problems(ctx) == {"r/a.dat": "repairing an expired operation did not complete"}
     assert (root / "r/a.dat").exists()
     assert copy_row(ctx, "r/a.dat").state == FileState.DELETING
 
 
 @pytest.mark.req("SVC-15")
-def test_crashed_verify_repair_fails_the_run(
+def test_a_crashed_verify_is_a_problem(
     ctx: AppContext, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     put(root, "r/b.dat", b"b")
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
     set_copy(
         ctx,
         "r/b.dat",
@@ -90,12 +85,10 @@ def test_crashed_verify_repair_fails_the_run(
     )
     monkeypatch.setattr(index_finish, "verify_file", lambda copy_id, **kw: _Failed())
 
-    with pytest.raises(RuntimeError, match="repair"):
-        index_full.fn("demo", "primary")
+    assert index.fn("demo", "primary").failed == 1
 
     assert copy_row(ctx, "r/b.dat").state == FileState.PENDING
-    progress = _progress(ctx)
-    assert progress is not None and progress.last_full_at is not None
+    assert _problems(ctx) == {"r/b.dat": "verifying a pending copy did not complete"}
 
 
 @pytest.mark.req("SVC-15")
@@ -103,7 +96,7 @@ def test_dropped_verify_result_counts_only_while_still_pending(
     ctx: AppContext, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     put(root, "r/c.dat", b"c")
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
     set_copy(
         ctx,
         "r/c.dat",
@@ -124,9 +117,9 @@ def test_dropped_verify_result_counts_only_while_still_pending(
         return _Completed(FileState.PENDING)
 
     monkeypatch.setattr(index_finish, "verify_file", stale_then_changed)
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
-    assert (summary.reverified, summary.repair_failed) == (1, 0)
+    assert (summary.reverified, summary.failed) == (1, 0)
 
 
 @pytest.mark.req("SVC-15")
@@ -149,7 +142,7 @@ def test_expired_operations_are_repaired_and_results_checked(
     failed: int,
 ) -> None:
     put(root, "x/a.dat", b"a")
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
     copy = copy_row(ctx, "x/a.dat")
     set_copy(ctx, "x/a.dat", op_token=str(uuid.uuid4()), op_deadline=utcnow() - OLD)
     seen: list[tuple[int, int, datetime]] = []
@@ -168,12 +161,9 @@ def test_expired_operations_are_repaired_and_results_checked(
 
     monkeypatch.setattr(index_finish, "_find_expired", find)
     monkeypatch.setattr(index_finish, "_repair_expired", repair)
-    if failed:
-        with pytest.raises(RuntimeError, match="repair"):
-            index_full.fn("demo", "primary")
-    else:
-        summary = index_full.fn("demo", "primary")
-        assert (summary.repaired, summary.repair_failed) == (repaired, failed)
+    summary = index.fn("demo", "primary")
+    assert (summary.repaired, summary.failed) == (repaired, failed)
+    assert list(_problems(ctx)) == ["x/a.dat"] * failed
     assert seen and seen[0][0] == copy.storage_location_id
     assert file_row(ctx, "x/a.dat").deleted_at is None  # never taken for removed
 
@@ -246,7 +236,7 @@ def test_non_integer_version_is_recorded_unknown_not_crashing(ctx: AppContext, r
     put(root, "v/x_v1.dat", b"letters")
     put(root, "v/y_12.dat", b"digits")
 
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
     assert (summary.added, summary.unknown) == (2, 1)
     odd = file_row(ctx, "v/x_v1.dat")
@@ -266,7 +256,7 @@ def test_version_of_the_other_kind_is_recorded_unknown_in_its_literal_series(
 
     # A number series whose rule later becomes a text rule.
     put(root, "k/a_v1.dat", b"one")
-    assert index_full.fn("demo", "primary").added == 1
+    assert index.fn("demo", "primary").added == 1
     ctx.projects["demo"].versioning = [
         VersionRule(
             paths=["**"], version_type="text", extraction_pattern=r"_v(?P<version>\d+)\.dat$"
@@ -274,7 +264,7 @@ def test_version_of_the_other_kind_is_recorded_unknown_in_its_literal_series(
     ]
     put(root, "k/a_v2.dat", b"two")
 
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
     assert (summary.added, summary.unknown) == (1, 1)
     odd = file_row(ctx, "k/a_v2.dat")

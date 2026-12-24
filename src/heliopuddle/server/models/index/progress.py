@@ -1,31 +1,99 @@
-"""Index progress, checkpoints and the incremental candidate stream (SVC-08)."""
+"""The saved state of indexing a storage location: position, counts, last result (SVC-23, SVC-34).
+
+One ``index_progress`` row per storage location holds at most one unfinished
+index (:class:`IndexPass`), however many runs it takes, and what its latest
+run is doing. Only the holder of the storage location's concurrency limit
+writes it.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Literal
+from typing import Literal, cast
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from heliopuddle.server.database.orm import (
-    File,
-    FileStorageLocation,
-    IndexProgress,
-    Project,
-    StorageLocation,
-)
+from heliopuddle.server.database.orm import IndexProgress, Project, StorageLocation, utcnow
 from heliopuddle.server.models.projects import row_identity
-from heliopuddle.server.models.rules import change_key_page, change_time, through_time
-from heliopuddle.server.schemas.rules import RuleCursor
+from heliopuddle.server.schemas.indexing import (
+    IndexCounts,
+    IndexPhase,
+    IndexProblem,
+    IndexResult,
+    IndexScope,
+)
+
+MAX_PROBLEMS = 100
+"""Problems kept by path; ``counts.failed`` is the total."""
+MAX_ERROR_LENGTH = 300
+
+
+def short_error(error: BaseException | str) -> str:
+    """The first line of an error, cut to a length fit for a page or a log line."""
+    text = error if isinstance(error, str) else f"{type(error).__name__}: {error}"
+    line = text.strip().split("\n", 1)[0]
+    return line if len(line) <= MAX_ERROR_LENGTH else line[: MAX_ERROR_LENGTH - 1] + "…"
+
+
+@dataclass
+class IndexPass:
+    """One index of a storage location, carried over all the runs it takes.
+
+    Attributes:
+        scope: everything, or only the recent folders.
+        started_at: when its first run started; every copy it lists gets this
+            ``last_seen_at``, so older ones are the removal candidates.
+        phase: the step it is in.
+        cursor: the last item handled in that step (a path, or a copy id).
+        runs: runs so far.
+        counts: added up over the runs.
+        problems: the first :data:`MAX_PROBLEMS` problems.
+    """
+
+    scope: IndexScope
+    started_at: datetime
+    phase: IndexPhase = "prune"
+    cursor: str = ""
+    runs: int = 0
+    counts: IndexCounts = field(default_factory=IndexCounts)
+    problems: list[IndexProblem] = field(default_factory=list)
+
+    def add_problem(self, path: str, error: BaseException | str) -> bool:
+        """Count a failure and keep its path and reason; False if it was already there."""
+        if any(problem.path == path for problem in self.problems):
+            return False
+        self.counts.failed += 1
+        if len(self.problems) < MAX_PROBLEMS:
+            self.problems.append(IndexProblem(path=path, error=short_error(error)))
+        return True
+
+    def forget_problems(self, count: int) -> None:
+        """Drop the last ``count`` problems: their files are tried again."""
+        kept_before = self.counts.failed - count
+        self.counts.failed = max(0, kept_before)
+        del self.problems[max(0, kept_before) :]
+
+
+@dataclass(frozen=True)
+class RunMark:
+    """Which run writes, and the storage location it started on.
+
+    Progress is refused once the storage location's ``identity`` (URL,
+    ``project_subfolder`` and patterns) or ``resolved_root`` differs (SVC-12, STO-19).
+    """
+
+    started_at: datetime
+    flow_run_id: str | None
+    identity: str
+    resolved_root: str | None
 
 
 def get_index_progress(
     session: Session, project: str, storage_location: str
 ) -> IndexProgress | None:
-    """Return the index watermarks of a storage location, or None if never indexed."""
+    """Return a storage location's progress row, or None if it was never indexed."""
     return session.scalar(
         select(IndexProgress)
         .join(StorageLocation, StorageLocation.id == IndexProgress.storage_location_id)
@@ -34,67 +102,94 @@ def get_index_progress(
     )
 
 
-def record_index_progress(
+def unfinished_pass(session: Session, storage_location_id: int) -> IndexPass | None:
+    """Return the storage location's unfinished index, or None."""
+    row = session.get(IndexProgress, storage_location_id)
+    if row is None or row.pass_started_at is None:
+        return None
+    return IndexPass(
+        scope=cast(IndexScope, row.pass_scope or "all"),
+        started_at=row.pass_started_at,
+        phase=cast(IndexPhase, row.phase or "prune"),
+        cursor=row.cursor or "",
+        runs=row.runs,
+        counts=IndexCounts.model_validate(row.counts or {}),
+        problems=[IndexProblem.model_validate(p) for p in row.problems or []],
+    )
+
+
+def last_finished(session: Session, storage_location_id: int) -> IndexResult | None:
+    """Return the storage location's last finished index, or None."""
+    row = session.get(IndexProgress, storage_location_id)
+    return IndexResult.model_validate(row.last_result) if row and row.last_result else None
+
+
+def save_index_pass(
     session: Session,
     storage_location_id: int,
-    mode: Literal["full", "incremental"],
-    at: datetime,
-    *,
-    expected_identity: str | None = None,
-    expected_root: str | None = None,
-) -> IndexProgress:
-    """Upsert ``last_full_at`` or ``last_incremental_at`` for a storage location.
-
-    The index flows call this only on success, holding the storage location's
-    concurrency limit, so two writers never race on the insert.
-
-    Args:
-        session: a session in a write transaction; the caller commits.
-        storage_location_id: the storage location.
-        mode: which watermark to advance.
-        at: the watermark.
-        expected_identity: when given, the storage location's identity when
-            the run started (``StorageLocationConfig.identity``: URL plus any
-            ``project_subfolder``); with ``expected_root`` (its ``resolved_root``
-            when the run started), progress is refused if either changed
-            since (a changed URL or prefix, or a moved root).
+    index_pass: IndexPass,
+    run: RunMark,
+    status: Literal["running", "waiting", "failed"] = "running",
+    error: str | None = None,
+) -> None:
+    """Save where an unfinished index is, so that any later run continues there.
 
     Raises:
-        RuntimeError: the storage location changed while indexing.
+        RuntimeError: the storage location changed since the run started.
     """
-    _check_progress_storage(session, storage_location_id, expected_identity, expected_root)
-    progress = session.get(IndexProgress, storage_location_id, with_for_update=True)
-    if progress is None:
-        progress = IndexProgress(storage_location_id=storage_location_id)
-        session.add(progress)
-    if mode == "full":
-        progress.last_full_at = at
-        progress.full_started_at = None
-        progress.full_cursor_path = None
-    else:
-        progress.last_incremental_at = at
-        progress.incremental_started_at = None
-        progress.incremental_since = None
-        progress.incremental_cursor_path = None
-        progress.incremental_cursor_at = None
-        progress.incremental_cursor_id = None
-    session.flush()
-    return progress
+    row = _locked_row(session, storage_location_id, run)
+    row.pass_scope = index_pass.scope
+    row.pass_started_at = index_pass.started_at
+    row.phase = index_pass.phase
+    row.cursor = index_pass.cursor
+    row.runs = index_pass.runs
+    row.counts = index_pass.counts.model_dump()
+    row.problems = [p.model_dump() for p in index_pass.problems]
+    row.status = status
+    row.run_started_at = run.started_at
+    row.flow_run_id = run.flow_run_id
+    row.updated_at = utcnow()
+    row.error = error
 
 
-def _check_progress_storage(
-    session: Session,
-    storage_location_id: int,
-    expected_identity: str | None,
-    expected_root: str | None,
-) -> None:
-    """Refuse progress when the identity or resolved root changed (SVC-12, STO-19).
+def finish_index_pass(
+    session: Session, storage_location_id: int, index_pass: IndexPass, run: RunMark
+) -> IndexResult:
+    """Record a finished index and forget its position.
 
-    A block's base path can move without the configured URL changing, so the
-    resolved root is compared too.
+    ``last_full_at`` advances only for the whole storage location.
+
+    Raises:
+        RuntimeError: the storage location changed since the run started.
     """
-    if expected_identity is None:
-        return
+    row = _locked_row(session, storage_location_id, run)
+    now = utcnow()
+    result = IndexResult(
+        scope=index_pass.scope,
+        started_at=index_pass.started_at,
+        finished_at=now,
+        runs=index_pass.runs,
+        counts=index_pass.counts,
+        problems=index_pass.problems,
+    )
+    row.last_result = result.model_dump(mode="json")
+    if index_pass.scope == "all":
+        row.last_full_at = index_pass.started_at
+        row.expected_files = index_pass.counts.listed
+    row.pass_scope = row.pass_started_at = row.phase = row.cursor = None
+    row.runs = 0
+    row.counts = row.problems = None
+    row.status = "finished"
+    row.run_started_at = run.started_at
+    row.flow_run_id = run.flow_run_id
+    row.updated_at = now
+    row.error = None
+    return result
+
+
+def _locked_row(session: Session, storage_location_id: int, run: RunMark) -> IndexProgress:
+    # Resets (a changed URL, subfolder, patterns or root) take this same row lock before
+    # they delete the progress, so an old run can never bring it back.
     storage = session.get(
         StorageLocation,
         storage_location_id,
@@ -104,128 +199,12 @@ def _check_progress_storage(
     if (
         storage is None
         or not storage.active
-        or row_identity(storage) != expected_identity
-        or storage.resolved_root != expected_root
+        or row_identity(storage) != run.identity
+        or storage.resolved_root != run.resolved_root
     ):
         raise RuntimeError("storage location changed while indexing; progress was not advanced")
-
-
-@dataclass
-class IndexCheckpoint:
-    """A bounded chain's original selection window and its completed-work cursors."""
-
-    started_at: datetime
-    since: datetime | None = None
-    path: str | None = None
-    cursor: RuleCursor | None = None
-
-
-def index_checkpoint(
-    session: Session, storage_location_id: int, mode: Literal["full", "incremental"]
-) -> IndexCheckpoint | None:
-    """Read an unfinished chain, including runs paused with retrigger disabled."""
-    row = session.get(IndexProgress, storage_location_id)
-    if row is None:
-        return None
-    if mode == "full":
-        return (
-            IndexCheckpoint(row.full_started_at, path=row.full_cursor_path)
-            if row.full_started_at is not None
-            else None
-        )
-    if row.incremental_started_at is None:
-        return None
-    cursor = (
-        RuleCursor(updated_at=row.incremental_cursor_at, id=row.incremental_cursor_id)
-        if row.incremental_cursor_at is not None and row.incremental_cursor_id is not None
-        else None
-    )
-    return IndexCheckpoint(
-        row.incremental_started_at, row.incremental_since, row.incremental_cursor_path, cursor
-    )
-
-
-def save_index_checkpoint(
-    session: Session,
-    storage_location_id: int,
-    mode: Literal["full", "incremental"],
-    checkpoint: IndexCheckpoint,
-    *,
-    expected_identity: str | None = None,
-    expected_root: str | None = None,
-) -> None:
-    """Persist only completed work, leaving completed-chain watermarks unchanged.
-
-    ``expected_identity`` and ``expected_root`` guard as in :func:`record_index_progress`.
-    """
-    # URL, prefix and root resets take this same storage-row lock before deleting progress.
-    # It also fences the first checkpoint insert, where no progress row exists.
-    _check_progress_storage(session, storage_location_id, expected_identity, expected_root)
     row = session.get(IndexProgress, storage_location_id, with_for_update=True)
     if row is None:
-        row = IndexProgress(storage_location_id=storage_location_id)
+        row = IndexProgress(storage_location_id=storage_location_id, runs=0)
         session.add(row)
-    if mode == "full":
-        row.full_started_at = checkpoint.started_at
-        row.full_cursor_path = checkpoint.path
-    else:
-        row.incremental_started_at = checkpoint.started_at
-        row.incremental_since = checkpoint.since
-        row.incremental_cursor_path = checkpoint.path
-        row.incremental_cursor_at = checkpoint.cursor.updated_at if checkpoint.cursor else None
-        row.incremental_cursor_id = checkpoint.cursor.id if checkpoint.cursor else None
-
-
-@dataclass(frozen=True)
-class IndexChange:
-    """A live source copy whose DB change key belongs to an incremental window."""
-
-    file_id: int
-    path: str
-    cursor: RuleCursor
-
-
-def incremental_candidates(
-    session: Session,
-    storage_location_id: int,
-    *,
-    since: datetime | None,
-    through: datetime,
-    after: RuleCursor | None = None,
-    prefixes: Sequence[str] = ("",),
-    limit: int = 1000,
-) -> list[IndexChange]:
-    """Page changed files/copies with an inclusive window and a strict two-part cursor.
-
-    The upper bound excludes this chain's own observations. Unindexed and
-    newer store objects are found separately by the streaming path walk.
-    """
-    base = (
-        select(File.id, File.path, change_time().label("changed_at"))
-        .join(FileStorageLocation, FileStorageLocation.file_id == File.id)
-        .where(
-            FileStorageLocation.storage_location_id == storage_location_id,
-            File.deleted_at.is_(None),
-            through_time(through),
-            or_(
-                *(
-                    File.path.startswith(prefix + "/", autoescape=True) if prefix else File.id > 0
-                    for prefix in prefixes
-                )
-            ),
-        )
-    )
-    # ``change_time() >= since`` is the strict key ``> (since, 0)``: file ids start at 1.
-    lower = after
-    if since is not None and (lower is None or (lower.updated_at, lower.id) < (since, 0)):
-        lower = RuleCursor(updated_at=since, id=0)
-    size = limit
-    while True:
-        rows, exhausted = change_key_page(session, base, lower=lower, size=size)
-        if rows or exhausted:
-            break
-        size *= 2
-    return [
-        IndexChange(row[0], row[1], RuleCursor(updated_at=row.changed_at, id=row[0]))
-        for row in rows[:limit]
-    ]
+    return row

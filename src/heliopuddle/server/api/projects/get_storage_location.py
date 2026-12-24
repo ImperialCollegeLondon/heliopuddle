@@ -43,7 +43,9 @@ def get_storage_location(
             )
         cfg = ctx.storage_location_config(project, name) if row.active else None
         progress = models.get_index_progress(session, [row.id]).get(row.id)
-        record = storage_location_read(row, progress, cfg, full_paths=sees_paths(principal))
+        record = storage_location_read(
+            ctx, project, row, progress, full_paths=sees_paths(principal)
+        )
         options: dict[str, Any] = {}
         if cfg is not None:
             try:

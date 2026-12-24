@@ -37,12 +37,13 @@ index and field.
 **DEP-03 (M3)** The same container works with an Azure (Azurite) storage location
 instead of a volume, configured by env vars: blobs already in the container
 are adopted on start, a client add (written straight to Azurite) ends
-`available`, and a blob deleted directly is picked up by a full index.
+`available`, and a blob deleted directly is picked up by an index.
 *Verify:* e2e test with Azurite and the image.
 
 **DEP-07 (M3, amended M7A)** The project `index` config is validated at
-startup: cron expressions parse, `batch_size >= 1`, durations parse, and
-`incremental_prefixes` templates use only `{date:<strftime>}`. The same covers
+startup: cron expressions parse, durations parse, and
+`recent.folders` templates use only `{date:<strftime>}`. A setting of an earlier
+release stops startup, naming what to use instead. The same covers
 the storage-location `paths` block: globs are valid, at most `MAX_GLOB_LENGTH`
 and relative, `include: []` is rejected, and `project_subfolder` is a plain
 relative folder. An unknown key, such as the old top-level `path_prefix`,
@@ -91,7 +92,7 @@ forces exit.
 *Verify:* unit test with two real uvicorn servers.
 
 **DEP-12 (M3)** Config is validated for everything later assumed valid:
-`incremental_prefixes` templates are parsed at load time (format syntax and a
+`index.recent.folders` templates are parsed at load time (format syntax and a
 strftime test); an invalid extracted version (a `number` value that is not
 digits or too large, a `text` value that is empty or over 255 characters)
 gives `422` naming the rule and value on register and reserve, and an

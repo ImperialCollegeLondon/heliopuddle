@@ -392,6 +392,15 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .switch.on .knob { left: 21px; }
 .switch:hover { filter: brightness(1.08); }
 
+/* --- indexing --------------------------------------------------------------------------- */
+
+.ix { display: grid; gap: 12px; }
+.ix p { margin: 0; }
+.ix-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.ix-counts { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0; padding: 0; list-style: none; }
+.ix-problems summary { cursor: pointer; color: var(--unknown-fg); font-weight: 600; }
+.ix-problems ul { margin: 8px 0 0; padding-left: 18px; max-height: 260px; overflow: auto; }
+
 /* --- states, pills and badges ----------------------------------------------------------- */
 
 .st {

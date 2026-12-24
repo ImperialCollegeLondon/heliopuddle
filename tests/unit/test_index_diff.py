@@ -12,9 +12,8 @@ from heliopuddle.server import models
 from heliopuddle.server.context import AppContext
 from heliopuddle.server.database.orm import FileStorageLocation
 from heliopuddle.server.schemas import FileState
-from heliopuddle.server.services.index import (
-    index_full,
-)
+from heliopuddle.server.services import index_files
+from heliopuddle.server.services.index import index
 from heliopuddle.server.services.index_names import SYSTEM_USER
 from heliopuddle.storage import StorageLocation
 from tests.unit._index_helpers import (  # noqa: F401
@@ -24,7 +23,6 @@ from tests.unit._index_helpers import (  # noqa: F401
     copy_state,
     put,
     register,
-    set_index,
     stores,
 )
 
@@ -50,17 +48,21 @@ def verified(ctx: AppContext, result: models.RegisterResult, root: Path, path: s
 
 
 @pytest.mark.req("SVC-03")
-@pytest.mark.parametrize("batch_size", [1, 3])
+@pytest.mark.parametrize("page_size", [1, 3, 500])
 @pytest.mark.parametrize("location", ["primary", "secondary"])
 def test_new_files_are_added(
-    ctx: AppContext, stores: dict[str, Path], location: str, batch_size: int
+    ctx: AppContext,
+    stores: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    location: str,
+    page_size: int,
 ) -> None:
-    set_index(ctx, batch_size=batch_size)
+    monkeypatch.setattr(index_files, "PAGE_SIZE", page_size)
     accept = location == "primary"
     for i in range(4):
         put(stores[location], f"new/f{i}.dat", f"data {i}".encode())
 
-    summary = index_full.fn("demo", location)
+    summary = index.fn("demo", location)
 
     assert (summary.listed, summary.added, summary.skipped) == (4, 4, 0)
     assert summary.unknown == (0 if accept else 4)
@@ -97,7 +99,7 @@ def test_live_file_without_copy_here_gets_a_copy(
     verified(ctx, register(ctx, other, "k/a.dat", b"original"), stores[other], "k/a.dat")
     put(stores[location], "k/a.dat", b"original" if same_content else b"different")
 
-    summary = index_full.fn("demo", location)
+    summary = index.fn("demo", location)
 
     assert summary.added == 1
     assert summary.unknown == (1 if expected == FileState.UNKNOWN else 0)
@@ -114,10 +116,10 @@ def test_unchanged_file_only_updates_last_seen(
     ctx: AppContext, stores: dict[str, Path], location: str
 ) -> None:
     put(stores[location], "u/a.dat", b"same")
-    first = index_full.fn("demo", location)
+    first = index.fn("demo", location)
     before = by_path(ctx, "u/a.dat")
 
-    second = index_full.fn("demo", location)
+    second = index.fn("demo", location)
 
     after = by_path(ctx, "u/a.dat")
     assert (second.listed, second.added, second.changed, second.unknown) == (1, 0, 0, 0)
@@ -135,10 +137,10 @@ def test_changed_file_accepted_updates_hash_and_size(
 ) -> None:
     root = stores["primary"]
     put(root, "c/a.dat", b"v1")
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
     put(root, "c/a.dat", b"version two", age=timedelta(hours=1))
 
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
     assert (summary.changed, summary.added, summary.unknown) == (1, 0, 0)
     rec = by_path(ctx, "c/a.dat")
@@ -151,7 +153,7 @@ def test_changed_file_accepted_updates_hash_and_size(
 
     # A touch (same content, new mtime) is recorded without counting as a change.
     put(root, "c/a.dat", b"version two", age=timedelta(minutes=30))
-    touched = index_full.fn("demo", "primary")
+    touched = index.fn("demo", "primary")
     assert touched.changed == 0
     assert by_path(ctx, "c/a.dat").storage_locations[0].mtime == datetime.fromtimestamp(
         (root / "c/a.dat").stat().st_mtime, UTC
@@ -168,7 +170,7 @@ def test_changed_file_not_accepted_becomes_unknown(
     verified(ctx, result, root, "c/b.dat")
     put(root, "c/b.dat", b"changed!", age=timedelta(hours=1))
 
-    summary = index_full.fn("demo", "secondary")
+    summary = index.fn("demo", "secondary")
 
     assert (summary.unknown, summary.changed) == (1, 0)
     rec = by_path(ctx, "c/b.dat")
@@ -176,7 +178,7 @@ def test_changed_file_not_accepted_becomes_unknown(
     assert copy_state(rec, "secondary") == FileState.UNKNOWN
     assert not rec.is_latest
     # Seen again unchanged, it stays unknown and is not counted twice.
-    again = index_full.fn("demo", "secondary")
+    again = index.fn("demo", "secondary")
     assert again.unknown == 0
     assert copy_state(by_path(ctx, "c/b.dat"), "secondary") == FileState.UNKNOWN
 
@@ -188,11 +190,11 @@ def test_removed_file_accepted_soft_deletes_and_previous_version_is_latest(
     root = stores["primary"]
     put(root, "r/x_v1.dat", b"one")
     put(root, "r/x_v2.dat", b"two")
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
     assert by_path(ctx, "r/x_v2.dat").is_latest
     (root / "r/x_v2.dat").unlink()
 
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
     assert (summary.removed, summary.missing) == (1, 0)
     gone = by_path(ctx, "r/x_v2.dat", include_deleted=True)
@@ -209,11 +211,11 @@ def test_removed_file_with_other_copies_stays_live(
 ) -> None:
     put(stores["primary"], "r/y.dat", b"y")
     put(stores["secondary"], "r/y.dat", b"y")
-    index_full.fn("demo", "primary")
-    index_full.fn("demo", "secondary")
+    index.fn("demo", "primary")
+    index.fn("demo", "secondary")
     (stores["primary"] / "r/y.dat").unlink()
 
-    assert index_full.fn("demo", "primary").removed == 1
+    assert index.fn("demo", "primary").removed == 1
 
     rec = by_path(ctx, "r/y.dat")
     assert rec.deleted_at is None
@@ -223,7 +225,7 @@ def test_removed_file_with_other_copies_stays_live(
 
     # It comes back: the deleted copy is treated as no copy and re-added.
     put(stores["primary"], "r/y.dat", b"y")
-    back = index_full.fn("demo", "primary")
+    back = index.fn("demo", "primary")
     assert back.added == 1
     rec = by_path(ctx, "r/y.dat")
     assert copy_state(rec, "primary") == FileState.AVAILABLE
@@ -242,7 +244,7 @@ def test_removed_file_not_accepted_is_missing_and_can_return(
     assert by_path(ctx, "r/z_v2.dat").is_latest
     (root / "r/z_v2.dat").unlink()
 
-    summary = index_full.fn("demo", "secondary")
+    summary = index.fn("demo", "secondary")
 
     assert (summary.missing, summary.removed) == (1, 0)
     rec = by_path(ctx, "r/z_v2.dat")
@@ -250,11 +252,11 @@ def test_removed_file_not_accepted_is_missing_and_can_return(
     assert copy_state(rec, "secondary") == FileState.MISSING
     assert by_path(ctx, "r/z_v1.dat").is_latest
     # Missing copies are not reported again.
-    assert index_full.fn("demo", "secondary").missing == 0
+    assert index.fn("demo", "secondary").missing == 0
 
     # It reappears: recorded as unknown (external changes are not accepted).
     put(root, "r/z_v2.dat", b"two")
-    back = index_full.fn("demo", "secondary")
+    back = index.fn("demo", "secondary")
     assert back.unknown == 1
     assert copy_state(by_path(ctx, "r/z_v2.dat"), "secondary") == FileState.UNKNOWN
 
@@ -265,10 +267,10 @@ def test_missing_copy_reappearing_in_accepting_location_is_available(
 ) -> None:
     root = stores["primary"]
     put(root, "m/a.dat", b"a")
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
     with ctx.write_session() as session:
         copy_id = session.scalars(select(FileStorageLocation.id)).one()
         models.set_copy_state(session, copy_id, FileState.MISSING)
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
     assert summary.changed == 0
     assert copy_state(by_path(ctx, "m/a.dat"), "primary") == FileState.AVAILABLE

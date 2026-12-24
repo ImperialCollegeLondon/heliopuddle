@@ -1,6 +1,6 @@
 """Per-object index diff rules: observe one object, then apply one guarded DB change.
 
-Used by the ``index_batch`` task (``index_tasks.py``); the rules are in
+Used by ``index_files.py``; the rules are in
 docs/design/indexing.md. Each object is observed once (stat, hash, stat)
 outside any transaction, and each file's DB change is one guarded write
 transaction that expects the copy's generation.
@@ -8,7 +8,7 @@ transaction that expects the copy's generation.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, BinaryIO, Literal, cast
@@ -22,11 +22,12 @@ from heliopuddle.server.context import AppContext
 from heliopuddle.server.models import index as index_db
 from heliopuddle.server.models.projects import row_identity
 from heliopuddle.server.schemas import FileState
-from heliopuddle.server.services.index_models import IndexCounts, IndexEntry
+from heliopuddle.server.schemas.indexing import IndexCounts
 from heliopuddle.server.services.index_names import SYSTEM_USER
 from heliopuddle.server.services.stores import note_resolved_root
 from heliopuddle.storage import StorageLocation
 from heliopuddle.storage.credentials import open_location
+from heliopuddle.storage.location import ListEntry
 from heliopuddle.versioning import InvalidVersionError, derive
 
 
@@ -36,7 +37,8 @@ class _CountingReader:
 
     def read(self, size: int = -1) -> bytes:
         data = self.stream.read(size)
-        self.store.bytes_read += len(data)
+        if self.store.on_read is not None:
+            self.store.on_read(len(data))
         return data
 
     def __enter__(self) -> _CountingReader:
@@ -50,9 +52,9 @@ class _CountingReader:
 
 
 class HashingStore(StorageLocation):
-    """Count content actually returned to hash readers, never metadata sizes."""
+    """Report content actually returned to hash readers, never metadata sizes."""
 
-    bytes_read: int = 0
+    on_read: Callable[[int], None] | None = None
 
     def open_read(self, path: str) -> BinaryIO:
         return cast(BinaryIO, _CountingReader(super().open_read(path), self))
@@ -100,7 +102,7 @@ class Observation:
     md5: str
 
 
-def observe(store: StorageLocation, entry: IndexEntry, *, read: bool = False) -> Observation | None:
+def observe(store: StorageLocation, entry: ListEntry, *, read: bool = False) -> Observation | None:
     """Observe ``entry``'s object once: stat, hash, stat (SVC-16).
 
     A backend md5 reported by the listing itself is one consistent
@@ -147,7 +149,7 @@ def _version_problem(path: str, rules: Sequence[VersionRule]) -> str | None:
 
 
 def index_new(
-    ctx: AppContext, loc: Location, store: StorageLocation, entry: IndexEntry, seen_at: datetime
+    ctx: AppContext, loc: Location, store: StorageLocation, entry: ListEntry, seen_at: datetime
 ) -> Outcome:
     logger = get_run_logger()
     try:
@@ -185,7 +187,7 @@ def index_new(
 def _add_new(
     ctx: AppContext,
     loc: Location,
-    entry: IndexEntry,
+    entry: ListEntry,
     seen: Observation,
     seen_at: datetime,
     rules: Sequence[VersionRule],
@@ -217,7 +219,7 @@ def _add_new(
 def _apply(
     ctx: AppContext,
     loc: Location,
-    entry: IndexEntry,
+    entry: ListEntry,
     target: index_db.IndexTarget,
     *,
     state: FileState,
@@ -255,7 +257,7 @@ def index_known(
     ctx: AppContext,
     loc: Location,
     store: StorageLocation,
-    entry: IndexEntry,
+    entry: ListEntry,
     target: index_db.IndexTarget,
     seen_at: datetime,
 ) -> Outcome:
@@ -304,7 +306,7 @@ def index_recheck(
     ctx: AppContext,
     loc: Location,
     store: StorageLocation,
-    entry: IndexEntry,
+    entry: ListEntry,
     target: index_db.IndexTarget,
     seen_at: datetime,
 ) -> Outcome:

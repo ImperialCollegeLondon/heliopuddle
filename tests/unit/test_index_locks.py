@@ -6,52 +6,73 @@ concurrency limit. The other index tests run the flows with ``flow.fn``.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import timedelta
-from typing import Any
 
 import pytest
 
 from heliopuddle.server.context import AppContext
 from heliopuddle.server.models import index as index_db
+from heliopuddle.server.services import index as index_mod
 from heliopuddle.server.services.concurrency import (
     ConcurrencyBusyError,
     ensure_concurrency_limit,
     hp_concurrency,
 )
-from heliopuddle.server.services.index import index_full, index_incremental
+from heliopuddle.server.services.index import index
 from heliopuddle.server.services.index_names import storage_location_lock
 
 pytestmark = pytest.mark.usefixtures("prefect_harness")
 
 
-def set_index(ctx: AppContext, **values: Any) -> None:
-    cfg = ctx.projects["demo"].index
-    for key, value in values.items():
-        setattr(cfg, key, value)
-
-
-@pytest.mark.req("SVC-08")
-def test_incremental_skips_when_storage_location_is_busy(ctx: AppContext) -> None:
+@pytest.mark.req("SVC-23")
+def test_an_index_does_nothing_while_another_one_holds_the_storage_location(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(index_mod, "LOCK_WAIT_S", 1.0)
+    monkeypatch.setattr(index_mod.run_index, "__kwdefaults__", {"wait_s": 1.0})
     lock = storage_location_lock("demo", "primary")
     ensure_concurrency_limit(lock)
     with hp_concurrency(lock, timeout_seconds=10):
-        summary = index_incremental("demo", "primary")
-    assert summary.skipped_run
-    assert summary.listed == 0
+        summary = index("demo", "primary")
+    assert summary.nothing_to_do == "busy" and not summary.remaining
     with ctx.sessionmaker() as session:
         assert index_db.get_index_progress(session, "demo", "primary") is None
     # Free again: it runs.
-    assert not index_incremental("demo", "primary").skipped_run
+    assert index("demo", "primary").nothing_to_do is None
 
 
-@pytest.mark.req("SVC-03")
-def test_full_waits_for_lock_up_to_lock_timeout(ctx: AppContext) -> None:
-    set_index(ctx, lock_timeout=timedelta(seconds=1))
+@pytest.mark.req("SVC-23")
+def test_a_waiting_index_does_not_repeat_the_one_it_waited_for(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import nullcontext
+
+    def finished_while_waiting(*args: object, **kwargs: object) -> object:
+        monkeypatch.setattr(index_mod, "hp_concurrency", lambda *a, **k: nullcontext())
+        index_mod.run_index("demo", "primary")
+        return nullcontext()
+
+    monkeypatch.setattr(index_mod, "hp_concurrency", finished_while_waiting)
+    assert index("demo", "primary").nothing_to_do == "done"
+    assert index("demo", "primary").nothing_to_do is None
+
+
+@pytest.mark.req("SVC-26")
+def test_reconcile_fails_if_the_storage_location_stays_busy(
+    ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx.settings.index_max_run_time = timedelta(milliseconds=1)
+    monkeypatch.setattr(index_mod, "LOCK_WAIT_S", 1.0)
+    monkeypatch.setattr(index_mod, "get_run_logger", lambda: logging.getLogger("test"))
     lock = storage_location_lock("demo", "secondary")
     ensure_concurrency_limit(lock)
-    with hp_concurrency(lock, timeout_seconds=10), pytest.raises(TimeoutError):
-        index_full("demo", "secondary")
+    with (
+        hp_concurrency(lock, timeout_seconds=10),
+        pytest.raises(RuntimeError, match="demo/secondary is being indexed"),
+    ):
+        index_mod.index_to_the_end("demo", "secondary")
 
 
 @pytest.mark.req("SVC-08")

@@ -73,7 +73,7 @@ takeover; crash before complete. Assertions cover store and DB state.
 **STO-10 (M3)** Overwrite publication ([operations](../../design/operations.md)): at every step either the complete
 original or the complete verified new content is at the final path; replacing
 and non-replacing moves follow `backends.move_replaces`; orphaned staged and
-backup files are repaired by the full index; on failure the copy returns to
+backup files are repaired by the index; on failure the copy returns to
 `available` with the original.
 *Verify:* fault injection at each publish step on a replacing and a
 non-replacing fake filesystem and on Azurite; invariant: final hash ∈ {old,
@@ -213,7 +213,7 @@ config error. A missing block marks the storage location `incomplete`
 (STO-18). When the root a block (or a whole-URL Secret) resolves to changes,
 even after startup, the storage location is reset as for a changed `url`
 (SVC-12): copies pending re-check, generations bumped, index progress
-dropped, and an adoption full index is submitted at once to re-check them
+dropped, and an index is submitted at once to re-check them
 (no restart needed). The comparison uses the credential-free root stored in
 `storage_location.resolved_root`.
 *Verify:* unit tests with a fake resolver (including a moved root resetting the

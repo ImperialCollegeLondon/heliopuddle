@@ -64,10 +64,10 @@ def blocks(clock: Clock, tmp_path: Path) -> Iterator[FakeResolver]:
 
 @pytest.fixture(autouse=True)
 def _no_adoption_runs(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A move submits an adoption run; there is no Prefect server to take it here."""
+    """A move submits an index run; there is no Prefect server to take it here."""
     from heliopuddle.server.services import deploy_adopt
 
-    monkeypatch.setattr(deploy_adopt, "submit_adoption_run", lambda *a, **k: None)
+    monkeypatch.setattr(deploy_adopt, "submit_index_run_now", lambda *a, **k: None)
 
 
 def _row(ctx: AppContext) -> StorageLocationRow:
@@ -262,54 +262,49 @@ def test_index_progress_is_not_recorded_over_a_move(
     sl_id, _ = _offsite_file(ctx, tmp_path)
     loc = resolve_location(ctx, "demo", "offsite")
     assert loc.resolved_root == f"file://{tmp_path / 'a'}"
-    checkpoint = index_db.IndexCheckpoint(started_at=datetime.now(UTC))
+    index_pass = index_db.IndexPass(scope="all", started_at=datetime.now(UTC))
+    started = index_pass.started_at
 
     blocks.filesystems["offsite-fs"] = (f"file://{tmp_path / 'b'}", {})
     clock.now += creds.CACHE_TTL + 1
     stores.store_for(ctx, "demo", "offsite")  # the move resets progress
 
-    guard = {"expected_identity": loc.config.identity, "expected_root": loc.resolved_root}
+    old = index_db.RunMark(started, None, loc.config.identity, loc.resolved_root)
     changed = pytest.raises(RuntimeError, match="changed while indexing")
     with changed, ctx.write_session() as session:
-        index_db.save_index_checkpoint(session, sl_id, "full", checkpoint, **guard)
+        index_db.save_index_pass(session, sl_id, index_pass, old)
     with changed, ctx.write_session() as session:
-        index_db.record_index_progress(session, sl_id, "full", checkpoint.started_at, **guard)
+        index_db.finish_index_pass(session, sl_id, index_pass, old)
     with ctx.sessionmaker() as session:
         assert models.get_index_progress(session, [sl_id]) == {}
     # a run that started after the move records as usual
     fresh = resolve_location(ctx, "demo", "offsite")
     with ctx.write_session() as session:
-        index_db.record_index_progress(
-            session,
-            sl_id,
-            "full",
-            checkpoint.started_at,
-            expected_identity=fresh.config.identity,
-            expected_root=fresh.resolved_root,
-        )
+        mark = index_db.RunMark(started, None, fresh.config.identity, fresh.resolved_root)
+        index_db.finish_index_pass(session, sl_id, index_pass, mark)
 
 
 @pytest.mark.req("STO-19", "SVC-12")
-def test_a_moved_root_submits_a_full_index_at_once(
+def test_a_moved_root_submits_an_index_at_once(
     ctx: AppContext,
     blocks: FakeResolver,
     clock: Clock,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Without a restart, the moved root is re-checked by an adoption run (SVC-10)."""
+    """Without a restart, the moved root is re-checked by an index run (SVC-10)."""
     from heliopuddle.server.services import deploy_adopt
 
     sl_id, _ = _offsite_file(ctx, tmp_path)  # the first root is recorded: no run
-    submitted: list[tuple[str, str, int, int]] = []
+    submitted: list[tuple[str, str, int]] = []
 
-    def submit(project: str, storage_location: str, *, project_id: int, storage_location_id: int):  # type: ignore[no-untyped-def]
+    def submit(project: str, storage_location: str, storage_location_id: int) -> None:
         with ctx.write_session():  # called after the reset committed
             pass
-        submitted.append((project, storage_location, project_id, storage_location_id))
+        submitted.append((project, storage_location, storage_location_id))
         raise RuntimeError("a failed submission never fails the open")
 
-    monkeypatch.setattr(deploy_adopt, "submit_adoption_run", submit)
+    monkeypatch.setattr(deploy_adopt, "submit_index_run_now", submit)
     stores.store_for(ctx, "demo", "offsite")
     assert submitted == []
 
@@ -317,4 +312,4 @@ def test_a_moved_root_submits_a_full_index_at_once(
     clock.now += creds.CACHE_TTL + 1
     stores.store_for(ctx, "demo", "offsite")
     stores.store_for(ctx, "demo", "offsite")
-    assert submitted == [("demo", "offsite", 1, sl_id)]
+    assert submitted == [("demo", "offsite", sl_id)]

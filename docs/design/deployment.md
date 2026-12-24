@@ -39,7 +39,7 @@ checked when it resolves and makes the storage location incomplete instead.
 Every process that opens storage (server, API, flows) needs the same setting.
 | User header | `X-Forwarded-User` |
 | Storage location `create_root` | `auto` (local roots created; buckets/containers not) |
-| Index | `batch_size` 1, `settle_time` 60s, no schedules |
+| Index | runs of at most 15 minutes, `settle_time` 60s, no schedules |
 
 
 ```bash
@@ -236,19 +236,15 @@ environment `pypi`. A manual run builds and checks without publishing.
 - `PREFECT_API_URL` set: hp checks `{PREFECT_API_URL}/health` at start and
   exits non-zero with a clear message if it fails.
 - Deployments are built in `server/services/deploy.py` from code and config
-  (limit and stale-deployment preparation is in `deploy_prepare.py`, adoption
-  in `deploy_adopt.py`, the DB reads in `deploy_state.py`, the served runner
+  (limit and stale-deployment preparation is in `deploy_prepare.py`, index runs
+  on start in `deploy_adopt.py`, the DB reads in `deploy_state.py`, the served runner
   in `deploy_runner.py`; `deploy.py` re-exports their public names):
   `verify_files` (deployment `verify_files/verify-files`; runs the
   `verify_file` task per copy), `delete_files` (M2; deployment `delete_files/delete-files`, runs the
   `delete_file` task per file, from `heliopuddle.server.services.delete`),
-  `index_full`/`index_incremental` per active storage location (M3;
-  deployments `index_full/index-full-p<project id>-sl<sl id>-<project>-<sl>`
-  and `index_incremental/index-incremental-p<project id>-sl<sl id>-<project>-<sl>`,
-  cron schedules from the
-  project's `index:` config; index deployments no longer in config are deleted
-  on start; a first-start `index_full` run adopts storage locations never
-  fully indexed; see "Index deployments" below), `run_rule` per rule (M4, scheduled
+  `index_storage_location` (M3; one deployment
+  `index_storage_location/index-storage-location` with a schedule per storage
+  location; see "Index deployment" below), `run_rule` per rule (M4, scheduled
   from the rule), `reconcile` per project (M5; see "Reconcile deployments" below). They are served by a Prefect `Runner` (the
   machinery behind `prefect.serve()`) in a background thread of the hp
   process, so no separate worker or work pool is needed. Entrypoints are
@@ -268,51 +264,48 @@ environment `pypi`. A manual run builds and checks without publishing.
   deployments against one external Prefect server; Prefect hands each run to
   one of them.
 
-### Index deployments (M3, SVC-09)
+### Index deployment (M3, SVC-09)
 
 On `server start` with services, after Prefect is up (`deploy.py`):
 
 1. **Limits.** For every storage location in config, the Prefect global
    concurrency limit `storage-location:<project>:<sl>` is created, or reset
-   to 1. The index flows hold it (`hp_concurrency`): a full index waits,
-   an incremental index skips when it is taken. When another process starting
+   to 1. Index runs hold it (`hp_concurrency`). When another process starting
    at the same time creates the limit first (a conflict), hp reads it again
    and updates it (SVC-18).
-2. **Stale deployments.** Deployments of the flows `index_full` and
-   `index_incremental` named `index-<mode>-...` (the current name format or
-   the older `index-<mode>-<p>-<sl>`) that are not built from the current
-   config are deleted; one that another process deleted meanwhile is fine. A
-   served index deployment whose cron was removed from config has its old
-   schedules deleted too (re-registering a deployment would keep them).
-3. **Serve.** Each storage location gets
-   `index-full-p<project id>-sl<sl id>-<p>-<sl>` and
-   `index-incremental-p<project id>-sl<sl id>-<p>-<sl>` (SVC-13: the DB ids
-   make the names unique, so `alpha-beta`/`primary` and `alpha`/`beta-primary`
-   never collide; two specs with the same identity or name stop startup
-   before anything is registered): parameters `{project, storage_location}`,
-   tag `heliopuddle-index`, cron from `index.full_schedule` /
-   `index.incremental_schedule` (none when omitted), and a deployment
-   concurrency limit of 1, so runs of one deployment queue rather than
-   overlap. If the index module is missing they are not served (a warning).
-4. **Adoption (D10, SVC-18).** For each active storage location with no
-   `index_progress.last_full_at` (read from the DB; a storage URL change
-   deletes the row), an `index_full` run is submitted with
-   `run_deployment(..., timeout=0)`, explicit parameters
-   `{project, storage_location}`, the tag `heliopuddle-adoption` and the
-   Prefect idempotency key `adopt-sl<sl id>-g<n>`. `n` comes from the Prefect
-   run history, not the DB: while an adoption run of that deployment is
-   unfinished its key is used again (so nothing new is created); otherwise
-   `n` is one more than the highest `n` of earlier adoption runs of that
-   storage location (1 if none). Several processes starting together compute
-   the same key, so Prefect creates one run; after a failed adoption, or a
-   URL change, the next start gets a new key. A block root that moves while
-   serving (STO-19) submits the same run at once
-   (`deploy_adopt.submit_adoption_run`), with a key chosen the same way. A failed submission is logged
-   and does not stop startup; the next start tries again. The log ends with
-   `Adoption runs submitted: <n>` (new runs only).
+2. **Clean up.** The deployments of releases up to 0.3 (flows `index_full` and
+   `index_incremental`, one of each per storage location) are deleted, and so
+   are the index deployment's schedules that are not in config: registering a
+   deployment again would keep them. One that another process deleted
+   meanwhile is fine.
+3. **Serve.** One deployment, `index_storage_location/index-storage-location`,
+   tag `heliopuddle-index`. For each active storage location it has a schedule
+   from `index.schedule` and one from `index.recent.schedule` (none when
+   omitted), each with its own parameters `{project, storage_location, scope}`
+   and the slug `p<project id>-sl<sl id>-<p>-<sl>-<scope>`. The DB ids make
+   the slugs unique, so `alpha-beta`/`primary` and `alpha`/`beta-primary`
+   never collide (SVC-13). A changed cron updates the schedule in place, and a
+   schedule paused in Prefect stays paused. The deployment has no concurrency
+   limit of its own: storage locations are indexed side by side.
+4. **Index on start (D10, SVC-18).** For each active storage location that was
+   never fully indexed (no `index_progress.last_full_at`; a storage URL change
+   deletes the row) or has an unfinished index, a run is submitted with
+   `run_deployment(..., timeout=0)`, explicit parameters, the tag
+   `heliopuddle-index-on-start` and the Prefect idempotency key
+   `index-sl<sl id>-g<n>`. `n` comes from the Prefect run history, not the DB:
+   while such a run waits to start its key is used again (so nothing new is
+   created); otherwise `n` is one more than the highest of that storage
+   location (1 if none). Several processes starting together compute the same
+   key, so Prefect creates one run. A run shown as running does not count: it
+   may have died with the previous server, and if it did not, the new run
+   finds the storage location busy and leaves it to it. A block root that
+   moves while serving (STO-19) submits the same run at once
+   (`deploy_adopt.submit_index_run_now`). A failed submission is logged and
+   does not stop startup; the schedule or the next start tries again. The log
+   ends with `Index runs submitted on start: <n>` (new runs only).
 
-The runs API (`POST /projects/{p}/runs`) submits to the same deployments,
-named from the storage location's ids, with explicit parameters.
+The runs API (`POST /projects/{p}/runs`) and a run that continues the one
+before it submit to the same deployment, with explicit parameters.
 
 A failure in steps 1–2 (Prefect refusing the requests) stops startup with
 exit code 1.
@@ -350,7 +343,7 @@ manual restart can resume a paused chain. Index checkpoints remain in
   database only through hp's engine: two copies of SQLite in one process do
   not see each other's file locks (Prefect's own SQLite database is a
   separate file, so it is unaffected). Planner statistics are refreshed
-  with a bounded `ANALYZE` at startup and after each finished full index.
+  with a bounded `ANALYZE` at startup and after each finished index of a whole storage location.
 - Postgres (M2) via `HELIOPUDDLE_DATABASE_URL=postgresql+psycopg://...`.
   The `psycopg` (v3) driver is a dependency; a plain `postgresql://` URL also
   uses it. hp needs its own database (or schema owner rights); migrations run
@@ -418,7 +411,7 @@ too, because they write to the store directly. A client-only install
 (`pip install heliopuddle`, DEP-17) has no server dependencies and old,
 tested dependency floors (DEP-18); add the
 backend extras it writes to, e.g. `heliopuddle[s3]`. With a cloud backend no `/data` volume is needed, and objects already
-in the bucket or container are adopted by the first-start `index_full` run.
+in the bucket or container are adopted by the first-start index run.
 
 #### Example: Azurite (the Azure emulator used by the tests)
 
@@ -553,9 +546,9 @@ An Azurite container (`azurite`, connection string on the mapped port;
 `az_container` gives each test a fresh container name) covers
 `StorageLocation` on `az://` URLs (STO-02). A server of its own
 (`hp_index_server`) starts on a store that already holds files and with index
-schedules in config: index deployments, schedules and limits, the adoption
-run on start, and an incremental run that skips while the storage location
-lock is held while a full one waits (SVC-09).
+schedules in config: the index deployment, its schedules and limits, the run
+on start, a run that continues the one before it, and a run that waits while the
+storage location is held (SVC-09, SVC-23).
 Tests that need them are skipped when Docker is not available.
 `HP_POSTGRES_IMAGE`, `HP_PREFECT_IMAGE` and `HP_AZURITE_IMAGE` override the
 images (for example a registry mirror).
@@ -572,7 +565,7 @@ allow every local root (`/`) unless a test of STO-24 says otherwise. The suite i
 Docker is not available. `HP_CHROMIUM` points Playwright at a local Chromium;
 `HP_E2E_BUILD_ARGS` adds `docker build` arguments. The screenshot goes to
 `.reports/screenshots/` and the container log to `.reports/e2e-container.log`.
-The local-store fixture waits for both startup adoption runs to complete
+The local-store fixture waits for both startup index runs to complete
 before yielding, so background indexing cannot race the rules UI's strict
 dry-run state comparison.
 
@@ -582,7 +575,7 @@ the host, the hp container shares Azurite's network namespace, and the
 connection string reaches hp as the env var `AZURE_CONN`, referenced from the
 project YAML as `${AZURE_CONN}`. Blobs uploaded before hp starts are adopted,
 a client add from the host ends `available` with the blob in Azurite, and a
-blob deleted directly is soft-deleted by a full index. Its log goes to
+blob deleted directly is soft-deleted by an index. Its log goes to
 `.reports/e2e-azure-container.log`.
 
 ## Trying it by hand

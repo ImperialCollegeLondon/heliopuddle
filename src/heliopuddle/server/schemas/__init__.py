@@ -28,6 +28,13 @@ from heliopuddle.server.schemas.files import (
     VersionType,
 )
 from heliopuddle.server.schemas.health import HealthResponse, VersionResponse
+from heliopuddle.server.schemas.indexing import (
+    IndexCounts,
+    IndexProblem,
+    IndexResult,
+    IndexScope,
+    IndexStatus,
+)
 from heliopuddle.server.schemas.preview import (
     FilePreview,
     PreviewColumn,
@@ -83,6 +90,11 @@ __all__ = [
     "FileStorageLocationRead",
     "Forbidden",
     "HealthResponse",
+    "IndexCounts",
+    "IndexProblem",
+    "IndexResult",
+    "IndexScope",
+    "IndexStatus",
     "Me",
     "OAuthErrorResponse",
     "PasswordChange",

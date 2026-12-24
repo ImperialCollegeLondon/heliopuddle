@@ -9,7 +9,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import posixpath
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any, BinaryIO
 
 import fsspec
@@ -55,6 +55,23 @@ __all__ = [
     "parse_temp_path",
     "staging_path",
 ]
+
+
+def listing_order(path: str) -> tuple[tuple[int, str], ...]:
+    """Sort key of the order :meth:`StorageLocation.list_files` visits files in.
+
+    The files of a directory come before its subdirectories, each by name.
+    """
+    *directories, name = path.split("/")
+    return (*((1, part) for part in directories), (0, name))
+
+
+def _wholly_before(directory: str, resume: tuple[tuple[int, str], ...] | None) -> bool:
+    """Whether every file below ``directory`` comes before the ``resume`` position."""
+    if resume is None:
+        return False
+    key = tuple((1, part) for part in directory.split("/"))
+    return key < resume[: len(key)]
 
 
 def _relative(path: str) -> str:
@@ -246,6 +263,15 @@ class StorageLocation(WritesMixin):
         """
         return bool(self.fs.exists(backends.root_anchor(self.fs.protocol, self.root)))
 
+    def check_root(self) -> None:
+        """List the root, past any cache, to see whether the store answers.
+
+        Raises:
+            Exception: whatever the backend raises when it does not.
+        """
+        self.fs.invalidate_cache()
+        backends.list_dir(self.fs, self._strip(self.root))
+
     @property
     def may_create_root(self) -> bool:
         """True if a missing root is created: ``create_root`` True, or auto off object stores."""
@@ -281,7 +307,13 @@ class StorageLocation(WritesMixin):
         if not self.root_exists():
             raise StorageRootMissingError(self.url, "creating it did not take effect")
 
-    def list_files(self, prefix: str = "") -> Iterator[ListEntry]:
+    def list_files(
+        self,
+        prefix: str = "",
+        *,
+        after: str = "",
+        on_error: Callable[[str, Exception], None] | None = None,
+    ) -> Iterator[ListEntry]:
         """Yield every file under ``prefix`` (recursively), with size, mtime and native md5.
 
         ``prefix`` is a relative directory *project* path (``""`` for the whole
@@ -305,17 +337,35 @@ class StorageLocation(WritesMixin):
         (``paths.may_contain``: an exclude covers it, or no include reaches
         below it) is not descended into. Files are still yielded whether or
         not they are selected; the index filters and counts them.
+
+        Args:
+            prefix: the directory to list.
+            after: continue an earlier listing: yield only the files that come
+                later than this path (:func:`listing_order`; it need not
+                exist any more). Directories that lie wholly before it are
+                not listed again.
+            on_error: called with the project path of a subdirectory that
+                cannot be listed, and the error; the listing goes on without
+                it. None (the default) raises the error. An error on
+                ``prefix`` itself is always raised.
         """
+        resume = listing_order(after) if after else None
         base = self.dir_path(prefix)
         if base is None:
             return  # the prefix is outside this storage location's project_subfolder
         root = self.root.rstrip("/") + "/" if self.root != "/" else "/"
-        pending = [self._strip(base)]
+        top = self._strip(base)
+        pending = [top]
         while pending:
             path = pending.pop()
             try:
                 listing = backends.list_dir(self.fs, path)
             except FileNotFoundError:
+                continue
+            except Exception as error:
+                if on_error is None or path == top:
+                    raise
+                on_error(self._project_path(root, path), error)
                 continue
             files: list[tuple[str, dict[str, Any]]] = []
             subdirs: list[str] = []
@@ -324,13 +374,18 @@ class StorageLocation(WritesMixin):
                     continue  # a link may point outside the root; FIFOs etc. are not files
                 name = self._strip(str(info.get("name", "")))
                 if info.get("type") == "directory":
-                    if name and name != path and self._may_descend(root, name):
+                    if (
+                        name
+                        and name != path
+                        and self._may_descend(root, name)
+                        and not _wholly_before(self._project_path(root, name), resume)
+                    ):
                         subdirs.append(name)
                 else:
                     files.append((name, info))
             for _name, info in sorted(files, key=lambda f: f[0]):
                 entry = self._list_entry(root, info)
-                if entry is not None:
+                if entry is not None and (resume is None or listing_order(entry.path) > resume):
                     yield entry
             pending.extend(sorted(subdirs, reverse=True))  # popped in name order
 
@@ -338,12 +393,17 @@ class StorageLocation(WritesMixin):
         """Whether the store directory ``directory`` can hold a selected project path."""
         if not self.paths.has_patterns:
             return True
+        if not (directory + "/").startswith(root):
+            return True  # not below the root: _list_entry decides
+        return self.paths.may_contain(self._project_path(root, directory))
+
+    def _project_path(self, root: str, directory: str) -> str:
+        """The project path of the store directory ``directory`` (itself, if outside the root)."""
         probe = directory + "/"
         if not probe.startswith(root):
-            return True  # not below the root: _list_entry decides
+            return directory
         rel = probe[len(root) : -1]
-        folder = f"{self.project_subfolder}/{rel}" if self.project_subfolder else rel
-        return self.paths.may_contain(folder)
+        return f"{self.project_subfolder}/{rel}" if self.project_subfolder else rel
 
     def _strip(self, name: str) -> str:
         stripped = str(self.fs._strip_protocol(name))  # pyright: ignore[reportPrivateUsage]

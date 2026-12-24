@@ -350,8 +350,7 @@ versioning:                                 # first matching rule wins
     extraction_pattern: '_[vV](?P<version>\d{1,5})\.[^./]+$'
 
 index:
-  incremental_schedule: "*/10 * * * *"
-  full_schedule: "0 3 * * *"
+  schedule: "0 3 * * *"
 
 rules:
   - name: archive-superseded-science

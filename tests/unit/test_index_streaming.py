@@ -24,9 +24,7 @@ from heliopuddle.server.database.orm import (
 from heliopuddle.server.models import index as index_db
 from heliopuddle.server.schemas import FileState
 from heliopuddle.server.services import index_finish
-from heliopuddle.server.services.index import (
-    index_full,
-)
+from heliopuddle.server.services.index import index
 from heliopuddle.storage import StorageLocation
 from tests.unit._index_hardening_helpers import (
     OLD,
@@ -97,11 +95,11 @@ def test_listing_errors_other_than_missing_are_raised(monkeypatch: pytest.Monkey
 def test_removals_are_detected_without_a_set_of_listed_paths(ctx: AppContext, root: Path) -> None:
     for i in range(5):
         put(root, f"s/f{i}.dat", f"{i}".encode())
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
     put(root, "s/f0.dat", b"0", age=timedelta(seconds=1))  # settling: seen, not diffed
     (root / "s/f3.dat").unlink()
 
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
     assert (summary.removed, summary.skipped) == (1, 1)
     for i in (0, 1, 2, 4):
@@ -115,7 +113,7 @@ def test_removals_are_detected_without_a_set_of_listed_paths(ctx: AppContext, ro
 def test_removal_candidates_page_by_id(ctx: AppContext, root: Path) -> None:
     for i in range(7):
         put(root, f"k/{i}.dat", b"k")
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
     later = utcnow() + timedelta(seconds=1)
     with ctx.sessionmaker() as session:
         sl_id = copy_row(ctx, "k/0.dat").storage_location_id
@@ -193,11 +191,9 @@ def _seed(ctx: AppContext, root: Path, paths: list[str]) -> None:
 
 
 @pytest.mark.req("SVC-17")
-def test_full_index_at_scale_streams_and_detects_removals_set_free(
+def test_index_at_scale_streams_and_detects_removals_set_free(
     ctx: AppContext, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ctx.projects["demo"].index.batch_size = 1000
-    ctx.projects["demo"].index.batch.max_files = None
     paths = [f"d{i % 50:02d}/f{i:05d}.dat" for i in range(SCALE_FILES)]
     _seed(ctx, root, paths)
     gone = paths[::997]
@@ -212,7 +208,7 @@ def test_full_index_at_scale_streams_and_detects_removals_set_free(
     listed = sum(1 for _ in StorageLocation(f"file://{root}").list_files())
     list_seconds = time.monotonic() - start
     start = time.monotonic()
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
     index_seconds = time.monotonic() - start
 
     assert listed == len(paths) - len(gone)
@@ -247,13 +243,11 @@ ADOPT_FILES = 300
 @pytest.mark.req("SVC-17")
 @pytest.mark.slow
 def test_adopting_a_tree_is_linear(ctx: AppContext, root: Path) -> None:
-    ctx.projects["demo"].index.batch_size = 100
-    ctx.projects["demo"].index.batch.max_files = None
     for i in range(ADOPT_FILES):
         put(root, f"a{i % 10}/f{i:04d}.dat", f"{i}".encode())
 
     start = time.monotonic()
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
     seconds = time.monotonic() - start
 
     assert (summary.listed, summary.added) == (ADOPT_FILES, ADOPT_FILES)

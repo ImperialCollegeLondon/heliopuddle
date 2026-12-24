@@ -113,7 +113,7 @@ interrupted()
                 .all()
             )
             assert len(owned) == 1
-        run = rules_client.trigger_index("archive", mode="full")
+        run = rules_client.trigger_index("archive")
         assert wait_run(rules_server, run.flow_run_id)["state"]["type"] == "COMPLETED"
         with engine.connect() as conn:
             assert (

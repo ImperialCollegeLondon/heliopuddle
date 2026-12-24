@@ -97,26 +97,64 @@ storage_locations:
 
 ## Index
 
-The `index` block. Every key is optional.
+Indexing keeps the catalogue in step with the store: it finds files that were
+added, changed or removed there directly. The `index` block says when. Every
+key is optional.
 
 | Option | Type | Default | Meaning |
 |---|---|---|---|
-| `full_schedule` | cron | none | When to run a full index. Without it, run on demand. |
-| `incremental_schedule` | cron | none | When to run an incremental index. |
-| `batch_size` | int | `1` | Listed entries handled per `index_batch` task. |
-| `batch` | [batch limits](#batch-limits) | see below | When one index run stops and continues in a follow-up. |
-| `retrigger` | bool | `true` | Start a follow-up run while work remains. |
-| `pause_between_runs` | duration | `30s` | Wait before a follow-up run. |
-| `settle_time` | duration | `60s` | Skip files modified more recently than this (they may still be written). |
+| `schedule` | cron | none | When to index every storage location of the project, in UTC. Without it, only on demand. |
+| `recent` | [recent folders](#recent-folders) | none | Also index only the recent folders, more often. |
+| `settle_time` | duration | `60s` | Leave files modified more recently than this (they may still be written) to the next index. |
 | `reverify_after` | duration | `1h` | Repair copies stuck in `pending` or `deleting` for longer than this. |
-| `lock_timeout` | duration | `1h` | How long a full index waits for the index lock. |
-| `incremental_overlap` | duration | `5m` | Re-check files modified just before the last watermark. |
-| `incremental_lookback` | duration | `2d` | How many days back `incremental_prefixes` expands. |
-| `incremental_prefixes` | list of templates | `[]` (whole location) | Only list these folders in incremental runs. Use `{date:<strftime>}`, such as `science/{date:%Y/%m/%d}`. |
+
+An index lists the whole storage location and reads only files that are new or
+changed. It works in runs of at most 15 minutes. If there is more to do, the
+next run starts at once and carries on from there; otherwise the next one is the
+next scheduled one. The time limit is the environment variable
+[`HELIOPUDDLE_INDEX_MAX_RUN_TIME`](environment.md) and holds for every project.
+A new storage location is indexed when the server starts, whatever the schedule.
+
+The page of a storage location shows what its index is doing, how far it is,
+and which files it could not read. Those are skipped and tried again by the next
+index. **Index now** starts one.
+
+### Recent folders
+
+You need this only if listing the whole store takes long **and** its folders
+are named by date. Then list the recent folders every few minutes, and
+everything once a day:
+
+```yaml
+index:
+  schedule: "0 3 * * *"
+  recent:
+    folders: ["science/{date:%Y/%m/%d}"]
+    schedule: "*/10 * * * *"
+```
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `folders` | list of templates | required | The folders to index, with `{date:<strftime>}` for the day. |
+| `lookback` | duration | `2d` | How many days back to go. |
+| `schedule` | cron | none | When to index them, in UTC. Without it, only on demand. |
+
+### Settings of version 0.3 and earlier
+
+The full and incremental indexes are now one, and there are no batches to
+tune. A project file with an old key stops the server with a message that names
+it:
+
+| Old | Now |
+|---|---|
+| `full_schedule` | `schedule` |
+| `incremental_schedule` | `schedule`, or `recent.schedule` with `recent.folders` |
+| `incremental_prefixes`, `incremental_lookback` | `recent.folders`, `recent.lookback` |
+| `batch_size`, `batch`, `retrigger`, `pause_between_runs`, `lock_timeout`, `incremental_overlap` | remove them |
 
 ### Batch limits
 
-Used by `index.batch` and `options.batch` of a rule. A run stops after the file
+Used by `options.batch` of a rule. A run stops after the file
 that reaches the first limit and continues in a follow-up run. Each limit is
 optional and must be positive, but at least one must stay set.
 

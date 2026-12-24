@@ -169,7 +169,7 @@ def test_overview_actions_menu_has_reconcile_and_index_per_active_storage_locati
     assert 'action="/projects/demo/storage/ingest/index"' in menu
     assert 'action="/projects/demo/storage/archive/index"' in menu
     assert "/storage/cold/index" not in menu  # inactive
-    assert menu.count('value="full"') == 2 and menu.count('value="incremental"') == 2
+    assert menu.count('name="scope" value="all"') == 2
 
 
 @pytest.mark.req("UI-11")

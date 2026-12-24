@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -15,20 +15,21 @@ from heliopuddle.server import models
 from heliopuddle.server.context import AppContext
 from heliopuddle.server.database.orm import FileStorageLocation, utcnow
 from heliopuddle.server.models import index as index_db
-from heliopuddle.server.schemas import FileState
-from heliopuddle.server.services import index as index_mod
-from heliopuddle.server.services.index import (
-    IndexEntry,
-    index_batch,
-    index_full,
-)
+from heliopuddle.server.schemas import FileState, IndexCounts
+from heliopuddle.server.services.index import index
+from heliopuddle.server.services.index_diff import resolve_location
+from heliopuddle.server.services.index_finish import remove_gone
 from heliopuddle.server.services.index_names import SYSTEM_USER
+from heliopuddle.server.services.index_run import IndexRun
 from heliopuddle.storage import StorageLocation
+from heliopuddle.storage.location import ListEntry
 from tests.unit._index_helpers import (
     OLD,
     _md5,
     by_path,
     copy_state,
+    index_entries,
+    progress_row,
     put,
     register,
     set_index,
@@ -53,7 +54,6 @@ def age_copies(ctx: AppContext, age: timedelta) -> None:
 def test_adopting_a_versioned_tree_sets_series_and_latest(
     ctx: AppContext, stores: dict[str, Path]
 ) -> None:
-    set_index(ctx, batch_size=3)
     ctx.projects["demo"].versioning = [
         VersionRule(
             paths=["cal/**"],
@@ -76,7 +76,7 @@ def test_adopting_a_versioned_tree_sets_series_and_latest(
     for p in paths:
         put(root, p, p.encode())
 
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
     assert (summary.listed, summary.added) == (7, 7)
     latest = {p for p in paths if by_path(ctx, p).is_latest}
@@ -87,7 +87,7 @@ def test_adopting_a_versioned_tree_sets_series_and_latest(
         progress = index_db.get_index_progress(session, "demo", "primary")
         assert progress is not None
         assert progress.last_full_at == summary.started_at
-        assert progress.last_incremental_at is None
+        assert (progress.status, progress.pass_started_at) == ("finished", None)
 
 
 @pytest.mark.req("SVC-03")
@@ -97,7 +97,7 @@ def test_temp_and_settling_files_are_skipped(ctx: AppContext, stores: dict[str, 
     put(root, "s/fresh.dat", b"fresh", age=timedelta(seconds=5))
     put(root, "s/old.dat", b"old")
 
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
     assert (summary.listed, summary.added, summary.skipped) == (3, 1, 2)
     with ctx.sessionmaker() as session:
@@ -105,7 +105,7 @@ def test_temp_and_settling_files_are_skipped(ctx: AppContext, stores: dict[str, 
         assert models.get_file_by_path(session, "demo", "s/written.dat.hp-tmp") is None
 
     set_index(ctx, settle_time=timedelta(seconds=1))
-    assert index_full.fn("demo", "primary").added == 1
+    assert index.fn("demo", "primary").added == 1
     assert by_path(ctx, "s/fresh.dat").is_latest
 
 
@@ -128,7 +128,7 @@ def test_young_pending_copy_is_skipped(ctx: AppContext, stores: dict[str, Path])
             .values(mtime=utcnow(), last_seen_at=utcnow())
         )
 
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
     assert (summary.skipped, summary.reverified, summary.added) == (2, 0, 0)
     assert copy_state(by_path(ctx, "p/a.dat"), "primary") == FileState.PENDING
@@ -148,28 +148,27 @@ def test_invalid_and_vanished_paths_are_skipped(
         return real(self, path)  # pragma: no cover
 
     monkeypatch.setattr(StorageLocation, "md5", vanished)
-    counts = index_batch.fn(
-        "demo",
-        "primary",
+    counts = index_entries(
+        ctx,
         [
-            IndexEntry(path="v/gone.dat", size=1),
-            IndexEntry(path="v/../bad.dat", size=1, md5=_md5(b"")),
+            ListEntry("v/gone.dat", 1, None, None),
+            ListEntry("v/../bad.dat", 1, None, _md5(b"")),
         ],
     )
     assert (counts.skipped, counts.added) == (2, 0)
 
 
 @pytest.mark.req("SVC-03")
-def test_index_batch_uses_native_md5(ctx: AppContext, stores: dict[str, Path]) -> None:
+def test_index_uses_native_md5(ctx: AppContext, stores: dict[str, Path]) -> None:
     put(stores["primary"], "n/a.dat", b"content")
-    entry = IndexEntry(path="n/a.dat", size=7, md5="ABCDEF0123456789ABCDEF0123456789")
-    counts = index_batch.fn("demo", "primary", [entry])
+    entry = ListEntry("n/a.dat", 7, None, "ABCDEF0123456789ABCDEF0123456789")
+    counts = index_entries(ctx, [entry])
     assert counts.added == 1
     assert by_path(ctx, "n/a.dat").hash == "abcdef0123456789abcdef0123456789"
 
 
 @pytest.mark.req("SVC-03")
-def test_failed_batch_fails_the_flow_and_keeps_progress(
+def test_a_failed_file_is_a_problem_and_the_next_index_tries_it_again(
     ctx: AppContext, stores: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     put(stores["primary"], "f/bad.dat", b"bad")
@@ -181,17 +180,25 @@ def test_failed_batch_fails_the_flow_and_keeps_progress(
         return _md5((stores["primary"] / path).read_bytes())
 
     monkeypatch.setattr(StorageLocation, "md5", broken)
-    with pytest.raises(RuntimeError, match="failed"):
-        index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
+    assert (summary.listed, summary.added, summary.failed) == (2, 1, 1)
     assert by_path(ctx, "f/good.dat").is_latest
-    with ctx.sessionmaker() as session:
-        assert index_db.get_index_progress(session, "demo", "primary") is None
+    progress = progress_row(ctx)
+    assert progress is not None and progress.last_result is not None
+    assert progress.last_full_at == summary.started_at
+    assert progress.last_result["problems"] == [
+        {"path": "f/bad.dat", "error": "PermissionError: f/bad.dat"}
+    ]
+
+    monkeypatch.undo()
+    assert index.fn("demo", "primary").added == 1
+    assert by_path(ctx, "f/bad.dat").is_latest
 
 
 @pytest.mark.req("SVC-03")
 def test_unknown_storage_location_fails(ctx: AppContext) -> None:
     with pytest.raises(LookupError):
-        index_full.fn("demo", "nope")
+        index.fn("demo", "nope")
 
 
 @pytest.mark.req("SVC-03")
@@ -201,7 +208,7 @@ def test_storage_location_missing_from_db_fails(ctx: AppContext) -> None:
 
         session.execute(update(Row).where(Row.name == "secondary").values(name="renamed"))
     with pytest.raises(models.NotFoundError):
-        index_full.fn("demo", "secondary")
+        index.fn("demo", "secondary")
 
 
 # --- removals race and repair ---------------------------------------------------------
@@ -209,28 +216,37 @@ def test_storage_location_missing_from_db_fails(ctx: AppContext) -> None:
 
 @pytest.mark.req("SVC-03")
 def test_removal_rechecks_store_and_skips_files_that_exist(
-    ctx: AppContext, stores: dict[str, Path]
+    ctx: AppContext, stores: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    put(stores["primary"], "q/a.dat", b"a")
-    index_full.fn("demo", "primary")
-    with ctx.sessionmaker() as session:
-        copy = session.scalars(select(FileStorageLocation)).one()
-        candidate = index_mod.RemovalCandidate(
-            copy_id=copy.id, generation=copy.generation, path="q/a.dat"
-        )
-    gone = index_mod.RemovalCandidate(copy_id=999, generation=0, path="q/none.dat")
-    counts = index_mod.index_removals("demo", "primary", [candidate, gone], utcnow())
-    assert (counts.skipped, counts.removed) == (2, 0)
+    root = stores["primary"]
+    put(root, "q/a.dat", b"a")
+    index.fn("demo", "primary")
+    changed_at = utcnow() + timedelta(days=1)
 
-    # A copy changed after the listing started is left alone.
-    (stores["primary"] / "q/a.dat").unlink()
-    counts = index_mod.index_removals("demo", "primary", [candidate], utcnow() - timedelta(days=1))
+    def remove(before: datetime, generation: int | None = None) -> IndexCounts:
+        """The removals step with ``q/a.dat`` as the only candidate."""
+        with ctx.sessionmaker() as session:
+            copy = session.scalars(select(FileStorageLocation)).one()
+        candidate = index_db.RemovalCandidate(
+            copy.id, copy.generation if generation is None else generation, "q/a.dat"
+        )
+        pages = iter([[candidate], []])
+        monkeypatch.setattr(index_db, "removal_candidates", lambda *a, **k: next(pages))
+        loc = resolve_location(ctx, "demo", "primary")
+        index_pass = index_db.IndexPass(scope="all", started_at=before, phase="removals")
+        run = IndexRun(ctx, loc, index_pass, max_run_time=timedelta(hours=1))
+        assert remove_gone(run)
+        return run.counts
+
+    counts = remove(changed_at)  # not listed, but it is there
     assert (counts.skipped, counts.removed) == (1, 0)
-    # So is a copy whose generation changed since it was selected.
-    stale = candidate.model_copy(update={"generation": candidate.generation - 1})
-    counts = index_mod.index_removals("demo", "primary", [stale], utcnow())
+    (root / "q/a.dat").unlink()
+    counts = remove(utcnow() - timedelta(days=1))  # changed after the index started
+    assert (counts.skipped, counts.removed) == (1, 0)
+    counts = remove(changed_at, generation=0)  # changed since it was selected
     assert (counts.skipped, counts.removed) == (1, 0)
     assert copy_state(by_path(ctx, "q/a.dat"), "primary") == FileState.AVAILABLE
+    assert remove(changed_at).removed == 1
 
 
 @pytest.mark.req("SVC-10")
@@ -247,7 +263,7 @@ def test_stale_pending_copy_is_reverified(ctx: AppContext, stores: dict[str, Pat
             )
         )
 
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
     assert summary.reverified == 2
     assert copy_state(by_path(ctx, "p/ok.dat"), "primary") == FileState.AVAILABLE
@@ -266,7 +282,7 @@ def test_never_observed_pending_copy_is_rechecked_or_removed(
     register(ctx, "primary", "p/bad.dat", b"bad")
     register(ctx, "primary", "p/lost.dat", b"lost")  # never written
 
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
     assert (summary.reverified, summary.unknown, summary.removed) == (1, 1, 1)
     assert copy_state(by_path(ctx, "p/ok.dat"), "primary") == FileState.AVAILABLE
@@ -281,17 +297,17 @@ def test_never_observed_pending_copy_is_rechecked_or_removed(
 def test_stale_deleting_copy_is_retried(ctx: AppContext, stores: dict[str, Path]) -> None:
     put(stores["primary"], "d/a_v1.dat", b"1")
     put(stores["primary"], "d/a_v2.dat", b"2")
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
     file_id = by_path(ctx, "d/a_v2.dat").id
     with ctx.write_session() as session:
         # An abandoned delete: its ownership has already expired.
         models.begin_delete(session, file_id, updated_by="alice", lease=timedelta(0))
     age_copies(ctx, timedelta(hours=2))
 
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
     # The abandoned delete is finished by the expired-operation repair.
-    assert summary.repaired == 1 and summary.repair_failed == 0
+    assert summary.repaired == 1 and summary.failed == 0
     assert summary.skipped == 1  # the deleting copy is not diffed
     assert not (stores["primary"] / "d/a_v2.dat").exists()
     gone = by_path(ctx, "d/a_v2.dat", include_deleted=True)
@@ -301,12 +317,12 @@ def test_stale_deleting_copy_is_retried(ctx: AppContext, stores: dict[str, Path]
 
 
 @pytest.mark.req("SVC-10")
-def test_failed_repair_fails_the_flow(
+def test_failed_repairs_are_problems(
     ctx: AppContext, stores: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     register(ctx, "primary", "p/x.dat", b"x")
     put(stores["primary"], "d/y.dat", b"y")
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
     with ctx.write_session() as session:
         models.begin_delete(session, by_path(ctx, "d/y.dat").id, lease=timedelta(0))
     age_copies(ctx, timedelta(hours=2))
@@ -316,5 +332,8 @@ def test_failed_repair_fails_the_flow(
 
     monkeypatch.setattr(StorageLocation, "info", boom)
     monkeypatch.setattr(models, "finish_delete", boom)
-    with pytest.raises(RuntimeError, match=r"repair"):
-        index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
+    assert summary.failed >= 1
+    progress = progress_row(ctx)
+    assert progress is not None and progress.last_result is not None
+    assert "d/y.dat" in [p["path"] for p in progress.last_result["problems"]]

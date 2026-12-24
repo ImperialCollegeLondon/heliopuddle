@@ -87,8 +87,8 @@ def note_root(ctx: AppContext, project: str, storage_location: str, identity: st
     stored in ``storage_location.resolved_root``, read under a row lock so
     that two processes seeing the same move reset once. The first one is
     recorded; a different one resets the copies exactly as a changed ``url``
-    does, and then (outside the transaction) submits an adoption
-    ``index_full`` run that re-checks them without waiting for a restart
+    does, and then (outside the transaction) submits an index
+    run that re-checks them without waiting for a restart
     (:func:`_adopt_moved`). A per-process cache skips the database while the
     root is unchanged.
 
@@ -102,7 +102,7 @@ def note_root(ctx: AppContext, project: str, storage_location: str, identity: st
     with _seen_lock:
         if _seen_roots.get(key) == identity:
             return
-    moved: tuple[int, int] | None = None
+    moved: int | None = None
     with ctx.write_session() as session:
         row = models.get_storage_location(session, project, storage_location)
         if row is None:
@@ -111,26 +111,23 @@ def note_root(ctx: AppContext, project: str, storage_location: str, identity: st
         session.refresh(row, with_for_update={"key_share": True})
         if row.resolved_root is not None and row.resolved_root != identity:
             models.storage_location_moved(session, row, project, row.resolved_root, identity)
-            moved = (row.project_id, row.id)
+            moved = row.id
         row.resolved_root = identity
     with _seen_lock:
         _seen_roots[key] = identity
     if moved is not None:
-        _adopt_moved(project, storage_location, *moved)
+        _adopt_moved(project, storage_location, moved)
 
 
-def _adopt_moved(project: str, storage_location: str, project_id: int, sl_id: int) -> None:
+def _adopt_moved(project: str, storage_location: str, sl_id: int) -> None:
     """Submit the adoption run that re-checks a moved storage location (best effort)."""
     from heliopuddle.server.services import deploy_adopt
 
     try:
-        deploy_adopt.submit_adoption_run(
-            project, storage_location, project_id=project_id, storage_location_id=sl_id
-        )
+        deploy_adopt.submit_index_run_now(project, storage_location, sl_id)
     except Exception:
         logger.exception(
-            "Could not submit the full index of moved storage location %s/%s; "
-            "the next start adopts it",
+            "Could not submit the index of moved storage location %s/%s; the next start adopts it",
             project,
             storage_location,
         )

@@ -16,6 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 from prefect.exceptions import ObjectNotFound
 
+from heliopuddle.config.models import IndexConfig, RecentIndexConfig
 from heliopuddle.server import models
 from heliopuddle.server.api import create_api
 from heliopuddle.server.context import AppContext
@@ -67,7 +68,7 @@ def _set_active(ctx: AppContext, name: str, active: bool) -> None:
 
 
 @pytest.mark.req("API-10")
-def test_index_run_defaults_to_first_storage_location_and_full(
+def test_index_run_defaults_to_the_whole_first_storage_location(
     api: TestClient, submitted: list[tuple[Any, dict[str, Any]]]
 ) -> None:
     resp = api.post("/projects/demo/runs", json={"kind": "index"})
@@ -75,24 +76,32 @@ def test_index_run_defaults_to_first_storage_location_and_full(
     assert resp.json() == {
         "flow_run_id": str(RUN_ID),
         "flow_run_url": f"http://prefect.local:4200/runs/flow-run/{RUN_ID}",
-        "deployment": "index_full/index-full-p1-sl1-demo-primary",
+        "deployment": "index_storage_location/index-storage-location",
     }
     name, kwargs = submitted[0]
-    assert name == "index_full/index-full-p1-sl1-demo-primary"
+    assert name == "index_storage_location/index-storage-location"
     assert kwargs["timeout"] == 0  # does not wait
 
 
 @pytest.mark.req("API-10", "SVC-13")
-def test_index_run_named_storage_location_incremental(
-    api: TestClient, submitted: list[tuple[Any, dict[str, Any]]]
+def test_index_run_of_the_recent_folders(
+    api: TestClient, ctx: AppContext, submitted: list[tuple[Any, dict[str, Any]]]
 ) -> None:
-    body = {"kind": "index", "storage_location": "secondary", "mode": "incremental"}
+    body = {"kind": "index", "storage_location": "secondary", "scope": "recent"}
+    refused = api.post("/projects/demo/runs", json=body)
+    assert refused.status_code == 422 and "index.recent" in refused.json()["detail"]
+    assert submitted == []
+    ctx.projects["demo"].index.recent = RecentIndexConfig(folders=["{date:%Y}"])
     resp = api.post("/projects/demo/runs", json=body)
     assert resp.status_code == 202
-    assert resp.json()["deployment"] == "index_incremental/index-incremental-p1-sl2-demo-secondary"
-    assert submitted[0][0] == "index_incremental/index-incremental-p1-sl2-demo-secondary"
+    assert resp.json()["deployment"] == "index_storage_location/index-storage-location"
+    assert submitted[0][0] == "index_storage_location/index-storage-location"
     # explicit parameters, never the deployment's defaults
-    assert submitted[0][1]["parameters"] == {"project": "demo", "storage_location": "secondary"}
+    assert submitted[0][1]["parameters"] == {
+        "project": "demo",
+        "storage_location": "secondary",
+        "scope": "recent",
+    }
 
 
 @pytest.mark.req("API-10")
@@ -128,8 +137,8 @@ def test_index_run_inactive_storage_location_is_409(
     "body",
     [
         {"kind": "rule"},
-        {"kind": "index", "mode": "partial"},
-        {"mode": "full"},
+        {"kind": "index", "scope": "partial"},
+        {"scope": "all"},
         {"kind": "index", "extra": 1},
     ],
 )
@@ -151,7 +160,7 @@ def test_index_run_missing_deployment_is_503(
     resp = api.post("/projects/demo/runs", json={"kind": "index"})
     assert resp.status_code == 503
     detail = resp.json()["detail"]
-    assert "index_full/index-full-p1-sl1-demo-primary" in detail
+    assert "index_storage_location/index-storage-location" in detail
     assert "not found" in detail
 
 
@@ -201,43 +210,57 @@ def test_submit_index_run_uses_process_settings_by_default(
     monkeypatch: pytest.MonkeyPatch, submitted: list[tuple[Any, dict[str, Any]]]
 ) -> None:
     monkeypatch.setattr(runs, "get_settings", lambda: Settings(prefect_ui_url="http://ui"))
-    info = runs.submit_index_run(
-        "demo", "primary", "incremental", project_id=1, storage_location_id=1
-    )
+    info = runs.submit_index_run("demo", "primary", "recent")
     assert info.flow_run_url == f"http://ui/runs/flow-run/{RUN_ID}"
-    assert info.deployment == "index_incremental/index-incremental-p1-sl1-demo-primary"
+    assert info.deployment == "index_storage_location/index-storage-location"
     assert submitted[0][1]["as_subflow"] is False
 
 
-# --- index times on storage locations --------------------------------------
+# --- what indexing is doing, on storage locations --------------------------
 
 
-@pytest.mark.req("API-10")
-def test_storage_locations_include_index_times(api: TestClient, ctx: AppContext) -> None:
+@pytest.mark.req("API-10", "SVC-34")
+def test_storage_locations_say_what_indexing_is_doing(api: TestClient, ctx: AppContext) -> None:
+    ctx.projects["demo"].index = IndexConfig(schedule="0 3 * * *")
     full = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
-    incremental = datetime(2026, 3, 2, 6, 30, tzinfo=UTC)
+    now = datetime.now(UTC)
     with ctx.sessionmaker() as session:
         row = models.get_storage_location(session, "demo", "primary")
         assert row is not None
         session.add(
             IndexProgress(
-                storage_location_id=row.id, last_full_at=full, last_incremental_at=incremental
+                storage_location_id=row.id,
+                last_full_at=full,
+                expected_files=200,
+                pass_scope="all",
+                pass_started_at=now,
+                phase="files",
+                cursor="a/b.dat",
+                runs=2,
+                counts={"listed": 50, "added": 3, "failed": 1},
+                problems=[{"path": "a/x.dat", "error": "PermissionError: //server/share"}],
+                status="running",
+                run_started_at=now,
+                flow_run_id=str(RUN_ID),
+                updated_at=now,
             )
         )
         session.commit()
 
-    listed = {s["name"]: s for s in api.get("/projects/demo/storage-locations").json()}
-    assert datetime.fromisoformat(listed["primary"]["last_full_index_at"]) == full
-    assert datetime.fromisoformat(listed["primary"]["last_incremental_index_at"]) == incremental
-    assert listed["secondary"]["last_full_index_at"] is None
-    assert listed["secondary"]["last_incremental_index_at"] is None
+    listed = {s["name"]: s["index"] for s in api.get("/projects/demo/storage-locations").json()}
+    status = listed["primary"]
+    assert (status["state"], status["phase"], status["position"]) == ("running", "files", "a/b.dat")
+    assert (status["runs"], status["percent"]) == (2, 25)
+    assert (status["counts"]["listed"], status["counts"]["added"]) == (50, 3)
+    assert status["problems"][0]["path"] == "a/x.dat"
+    assert status["flow_run_url"].endswith(f"/runs/flow-run/{RUN_ID}")
+    assert datetime.fromisoformat(status["last_full_at"]) == full
+    assert status["schedule"] == "0 3 * * *"
+    assert datetime.fromisoformat(status["next_at"]) > now
+    assert (listed["secondary"]["state"], listed["secondary"]["last"]) == ("never", None)
 
     detail = api.get("/projects/demo/storage-locations/primary").json()
-    assert datetime.fromisoformat(detail["last_full_index_at"]) == full
-    assert datetime.fromisoformat(detail["last_incremental_index_at"]) == incremental
-    never = api.get("/projects/demo/storage-locations/secondary").json()
-    assert never["last_full_index_at"] is None
-    assert never["last_incremental_index_at"] is None
+    assert detail["index"]["position"] == "a/b.dat"
 
 
 @pytest.mark.req("API-10")

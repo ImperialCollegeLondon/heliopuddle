@@ -27,7 +27,7 @@
 <div class="notice" role="status">
   <span class="notice-icon" aria-hidden="true">◷</span>
   <span>
-    {% if n.kind == "reconcile" %}Reconcile run submitted{% elif n.kind == "index" %}{% if n.mode %}{{ n.mode | capitalize }} index{% else %}Index{% endif %} run submitted{% else %}Rule run submitted{% endif %}:
+    {% if n.kind == "reconcile" %}Reconcile run submitted{% elif n.kind == "index" %}Index run submitted{% if n.scope == "recent" %} (recent folders){% endif %}{% else %}Rule run submitted{% endif %}:
     {% if n.url %}<a href="{{ n.url }}" target="_blank" rel="noopener">view run {{ n.run_id }} in Prefect ↗</a>{% else %}flow run <span class="mono">{{ n.run_id }}</span>{% endif %}
   </span>
 </div>
