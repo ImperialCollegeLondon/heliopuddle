@@ -41,7 +41,7 @@
 <section class="card card-pad attention-card" aria-labelledby="att-heading">
   <div class="card-head">
     <h2 id="att-heading">Needs attention</h2>
-    <span class="muted small">unknown and missing copies, across your projects</span>
+    <span class="muted small">index trouble, unknown and missing copies, across your projects</span>
   </div>
   {% if attention %}
   <ul class="attention">
@@ -50,7 +50,7 @@
       <span class="att-icon st-{{ a.tone }}" aria-hidden="true">{{ state_style(a.state).symbol }}</span>
       <span class="att-text">
         <span class="att-title">{{ a.title }}</span>
-        <span class="att-sub">{{ a.project }} · {% if a.state == "unknown" %}content changed outside heliopuddle{% else %}not found by the last index{% endif %}</span>
+        <span class="att-sub">{{ a.project }} · {{ a.note }}</span>
       </span>
       <a class="btn btn-sm" href="{{ a.url }}" aria-label="Review {{ a.title }} in {{ a.project }}">Review</a>
     </li>

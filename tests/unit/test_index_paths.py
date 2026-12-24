@@ -102,6 +102,7 @@ def test_orphan_staging_file_next_to_an_included_file_is_swept(
 def test_unselected_db_copy_is_not_marked_removed_by_an_index(
     ctx: AppContext, stores: dict[str, Path]
 ) -> None:
+    put(stores["primary"], "a.cdf", b"an empty store is not believed")
     register(ctx, "primary", "science/skip.tmp", b"registered, never in the store")
     index.fn("demo", "primary")
     assert copy_state(by_path(ctx, "science/skip.tmp", True), "primary") == FileState.DELETED

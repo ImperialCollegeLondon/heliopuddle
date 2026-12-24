@@ -16,8 +16,16 @@ from sqlalchemy import and_, case, exists, func, literal, select
 from sqlalchemy.orm import InstrumentedAttribute, Session
 from sqlalchemy.sql.elements import ColumnElement
 
-from heliopuddle.server.database.orm import File, FileStorageLocation, Project, StorageLocation
+from heliopuddle.server.database.orm import (
+    File,
+    FileStorageLocation,
+    IndexProgress,
+    Project,
+    StorageLocation,
+    utcnow,
+)
 from heliopuddle.server.models.files import _LIKE_ESCAPE, _file_options, like_escape
+from heliopuddle.server.models.index import index_problem_count, index_state
 from heliopuddle.server.schemas import (
     FileState,
     ProjectSummary,
@@ -242,6 +250,15 @@ def project_summary(session: Session, project: str, configured: Sequence[str]) -
             .order_by(StorageLocation.id)
         )
     }
+    progress_of = {
+        p.storage_location_id: p
+        for p in session.scalars(
+            select(IndexProgress).where(
+                IndexProgress.storage_location_id.in_([row.id for row in rows.values()])
+            )
+        )
+    }
+    now = utcnow()
     names = list(configured) + [n for n, r in rows.items() if n not in configured and not r.active]
     locations: list[StorageLocationSummary] = []
     for name in names:
@@ -255,6 +272,8 @@ def project_summary(session: Session, project: str, configured: Sequence[str]) -
                 bytes=total,
                 states=states.get(row.id, dict(zero_states)) if row else dict(zero_states),
                 no_copy=int(files) - count,
+                index_state=index_state(progress_of.get(row.id) if row else None, now),
+                index_problems=index_problem_count(progress_of.get(row.id) if row else None),
             )
         )
     return ProjectSummary(

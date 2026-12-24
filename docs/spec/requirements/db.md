@@ -69,5 +69,7 @@ upgrade test with no patterns, no adoption run.
 result.** Migration `0006` replaces the full and incremental columns
 ([data model](../../design/data-model.md)). An unfinished full index that was
 listing files continues at its position; one in a later step starts again.
-Downgrading forgets the unfinished index and keeps `last_full_at`.
+Downgrading forgets the unfinished index and keeps `last_full_at`. The same
+migration adds `file_storage_location.problem`, why the last index could not read
+a copy (SVC-35).
 *Verify:* migration up/down test with each kind of position.

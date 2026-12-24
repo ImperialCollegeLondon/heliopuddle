@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
 from heliopuddle.server.services.deploy_state import IndexTarget, storage_locations_to_index
@@ -19,6 +20,7 @@ from heliopuddle.server.services.index_names import INDEX_DEPLOYMENT, INDEX_FLOW
 
 if TYPE_CHECKING:
     from prefect.client.orchestration import SyncPrefectClient
+    from prefect.client.schemas.objects import FlowRun
 
     from heliopuddle.server.context import AppContext
 
@@ -27,9 +29,22 @@ logger = logging.getLogger("heliopuddle.server.services.deploy")
 START_TAG = "heliopuddle-index-on-start"
 """Tag of the index runs submitted on start."""
 
-_NOT_STARTED_STATES = ("SCHEDULED", "PENDING")
-HISTORY_LIMIT = 200
-"""Earlier runs read to choose the next idempotency key."""
+HISTORY_LIMIT = 50
+"""Earlier runs of a storage location read to choose the next idempotency key."""
+PENDING_LIMIT = timedelta(minutes=5)
+"""A run that has been about to start for longer died with an earlier server."""
+
+
+def _start_tag(storage_location_id: int) -> str:
+    return f"{START_TAG}-{storage_location_id}"
+
+
+def _will_start(run: FlowRun) -> bool:
+    """Whether ``run`` was submitted, has not started, and still can."""
+    state = run.state
+    if state is None or state.type.value not in ("SCHEDULED", "PENDING"):
+        return False
+    return state.type.value == "SCHEDULED" or datetime.now(UTC) - state.timestamp < PENDING_LIMIT
 
 
 def choose_start_key(client: SyncPrefectClient, storage_location_id: int) -> tuple[str, bool]:
@@ -57,7 +72,9 @@ def choose_start_key(client: SyncPrefectClient, storage_location_id: int) -> tup
 
     runs = client.read_flow_runs(
         flow_filter=FlowFilter(name=FlowFilterName(any_=[INDEX_FLOW])),
-        flow_run_filter=FlowRunFilter(tags=FlowRunFilterTags(all_=[START_TAG])),
+        flow_run_filter=FlowRunFilter(
+            tags=FlowRunFilterTags(all_=[_start_tag(storage_location_id)])
+        ),
         sort=FlowRunSort.EXPECTED_START_TIME_DESC,
         limit=HISTORY_LIMIT,
     )
@@ -67,7 +84,7 @@ def choose_start_key(client: SyncPrefectClient, storage_location_id: int) -> tup
         match = pattern.match(run.idempotency_key or "")
         if match is None:
             continue
-        if run.state_type is not None and run.state_type.value in _NOT_STARTED_STATES:
+        if _will_start(run):
             return match.group(0), True
         highest = max(highest, int(match.group(1)))
     return f"index-sl{storage_location_id}-g{highest + 1}", False
@@ -156,10 +173,10 @@ def _submit_one(
             return None
         flow_run = run(
             INDEX_DEPLOYMENT,
-            parameters=index_parameters(project, sl, target.scope),
+            parameters=index_parameters(project, sl, target.scope, target.continues),
             idempotency_key=key,
             timeout=0,
-            tags=[START_TAG],
+            tags=[START_TAG, _start_tag(target.storage_location_id)],
             as_subflow=False,
         )
     except Exception as e:

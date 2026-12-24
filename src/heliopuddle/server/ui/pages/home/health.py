@@ -9,6 +9,8 @@ from heliopuddle.server.schemas import FileState
 
 def project_health(summary: Any) -> tuple[str, str]:
     """A project card's badge text and tone from its summary."""
+    if any(sl.index_state == "failed" for sl in summary.storage_locations):
+        return "index failed", "missing"
     missing = sum(sl.states.get(FileState.MISSING, 0) for sl in summary.storage_locations)
     if missing:
         return f"{missing:,} missing", "missing"

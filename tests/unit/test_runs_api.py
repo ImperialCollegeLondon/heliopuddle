@@ -267,3 +267,13 @@ def test_storage_locations_say_what_indexing_is_doing(api: TestClient, ctx: AppC
 def test_get_index_progress_with_no_ids(ctx: AppContext) -> None:
     with ctx.sessionmaker() as session:
         assert models.get_index_progress(session, []) == {}
+
+
+@pytest.mark.req("API-10")
+@pytest.mark.parametrize("mode", ["full", "incremental"])
+def test_an_index_asked_for_by_an_older_client(mode: str) -> None:
+    """Clients up to 0.3 send ``mode`` with every request."""
+    from heliopuddle.server.schemas.runs import RunRequest
+
+    request = RunRequest.model_validate({"kind": "index", "mode": mode})
+    assert request.scope == "all"

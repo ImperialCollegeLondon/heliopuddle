@@ -51,3 +51,23 @@ with a message that names the new key.
 Unit tests for every point above, against the diff rules that stay; Postgres integration test
 marking 5,000 copies as seen; integration test of the single deployment, its schedules and a run that
 continues; UI tests of each state; then the pull request image on a test environment.
+
+## Found by the adversarial review
+
+Three reviewers attacked the first version. What they broke, and the rule that came out of it:
+
+| Found | Now |
+|---|---|
+| An unmounted or empty root soft-deleted the whole catalogue (also in 0.3) | A missing or empty root fails the run when hp knows files there, checked again before each page of removals |
+| Files gone from an SMB share were reported as problems, not as gone | Every backend's "not found" is one error (`storage/backend_errors.py`) |
+| One name that is not UTF-8, or one impossible time, stopped every index | It is a problem of that file |
+| Runs that waited for the storage location filled the places for running flows; a next run that met a copy gave up, and the index stopped silently | Waits are a minute; one run tries again 5 minutes later |
+| Late or repeated next runs started another index | A run hands the index over by name (`continues`) |
+| An outage between unchanged files was blamed on the files | Only an answer from the store ends a row of failures |
+| A failed summary artifact ended the chain | It is only logged |
+| Old clients always send `mode`, which the API refused | It is ignored |
+| Restarting the server un-paused the deployment; a run that died while starting blocked indexing on start | Both fixed |
+
+Then, on the owner's request: unreadable files are flagged in the catalogue ("Needs attention"),
+failed runs use Prefect's retries, and an empty storage location is an error unless it is new.
+Prefect's flow retries wait inside the process, so only one run per storage location waits.

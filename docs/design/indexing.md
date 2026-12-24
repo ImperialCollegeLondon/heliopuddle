@@ -50,7 +50,7 @@ what to use instead.
 
 ## The steps of an index
 
-The flow `index_storage_location(project, storage_location, scope="all")`
+The flow `index_storage_location(project, storage_location, scope="all", continues=None)`
 (`services/index.py`) works through these steps. The current one, and the
 position in it, are saved in [`index_progress`](data-model.md#index_progress-m3).
 
@@ -72,10 +72,13 @@ and folders inside another one are dropped, and a template without
 
 ### Runs and their position (SVC-23)
 
-- **One unfinished index per storage location.** Every run (scheduled, on
-  demand, on start, follow-up) first continues the unfinished index, if there
-  is one. A run asked for `all` replaces an unfinished `recent` index, which
-  it includes. A run asked for `recent` continues an unfinished `all` index.
+- **One unfinished index per storage location, continued by one run at a
+  time.** A run hands it to the next one with the parameter `continues`, which
+  names the index and the runs it had. If another run took over meanwhile, the
+  next run has nothing to do. Every other run (scheduled or on demand) returns
+  at once while the index is going on, and continues it if it was interrupted.
+  A run asked for `all` replaces an unfinished `recent` index, which it
+  includes. A run asked for `recent` counts an `all` index as its own.
 - **The position is saved every 5 seconds** and after every page of 500 files,
   always after the last file that is settled. It is saved while a large file
   is hashed too. At most a few seconds of work are ever repeated, also after a
@@ -84,8 +87,8 @@ and folders inside another one are dropped, and a template without
   not list folders that lie wholly before it, so continuing costs a few folder
   listings, not a walk of the whole store. The position is a place in the
   listing order, so it works when the file itself has gone.
-- **Every run gets further.** The time limit is only looked at once the
-  position has moved, so a file that takes longer than the limit is finished.
+- **Every run gets further.** The time limit is only looked at once an item
+  was handled, so a file that takes longer than the limit is finished.
 - **The next run starts after the storage location is free**
   (`run_deployment` with an idempotency key per index and run number, so a
   retried run starts one successor). If it cannot be submitted, that is
@@ -94,11 +97,19 @@ and folders inside another one are dropped, and a template without
 - A file that appears behind the position is found by the next index. The
   listing is not walked twice.
 
-The run holds `hp_concurrency("storage-location:<project>:<storage_location>")`.
-If another run has it, it waits up to 6 minutes, longer than the 5 after which
-Prefect frees the slot of a killed run. Then it ends well with
-`nothing_to_do: busy`, because the other run carries on. If the other run
-finished the same work while it waited, it ends with `nothing_to_do: done`.
+The run holds `hp_concurrency("storage-location:<project>:<storage_location>")`,
+which copies into and out of the storage location hold too. A run that did
+nothing says why in `nothing_to_do`:
+
+| Value | Why | Then |
+|---|---|---|
+| `busy` | this index is going on, or waits to be tried again | nothing: it is being done |
+| `in use` | something else had the storage location for a minute | one run tries again in 5 minutes, however many were turned away (the idempotency key is per 5 minutes) |
+| `done` | another run did it while this one waited | nothing |
+
+A run waits no longer than a minute because a waiting run takes one of the few
+places for running flows. Prefect frees the place of a killed run after 5
+minutes, so the run that tries again gets it.
 
 Every write of the position checks, under a row lock, that the storage
 location is still the one the run started on: its identity
@@ -111,16 +122,40 @@ pattern reset: it fails with a clear message.
 
 A file or folder that cannot be listed, read or recorded is a **problem**: its
 path and reason are saved (the first 100, with a total), it is logged as a
-warning, and the index goes on past it. The next index tries it again. The run
-completes: a file nobody may read must not stop the others, nor turn every
-run red. A copy that was listed counts as seen even if reading it failed, and
-nothing below a folder that could not be listed is taken for removed without
-its own check in the store.
+warning, and the index goes on past it. The run completes: a file nobody may
+read must not stop the others, nor turn every run red.
 
-If 10 items fail in a row, the storage location's root is listed. If it
-answers, the fault is in the files. If it does not, the run fails with
-`StorageUnavailableError`, and the position stays before the first of those
-failures, so they are neither skipped nor counted. The next run starts there.
+A file whose content cannot be read is also catalogued, so that people find it
+under "Needs attention" with the other `unknown` copies: its copy becomes
+`unknown` and keeps the reason in `file_storage_location.problem`. A new one has
+an empty hash until it is read. Every index tries such a copy again, although its
+size and time are the same, and what it then reads settles it by the
+[diff rules](#diff-rules). The reason holds no backend text, which could name a
+host. Folders, and files whose name is not valid UTF-8 or not a valid path, have
+no place in the catalogue: they are problems of the index only.
+
+A copy that was listed counts as seen even if reading it failed, and nothing
+below a folder that could not be listed is taken for removed without its own
+check in the store.
+
+### A storage location that is away (SVC-35)
+
+The storage location is unavailable if it cannot be opened, or its root cannot
+be listed. That is checked when a run starts, after 10 items in a row failed,
+and before a position is saved past failed items. The position then stays before
+the first of those failures, so they are neither skipped, counted nor flagged.
+
+An **empty** store in which hp knows files looks the same as a directory on
+which nothing is mounted. The run fails with `StorageEmptyError`, both when it
+starts and before it records any file as gone. If the store really was emptied,
+putting any file in it is enough to index it. A storage location in which hp
+knows no files may be empty, or not exist yet.
+
+Whatever makes a run fail, Prefect tries it again 3 times, 5 minutes apart (the
+flow's `retries`), from the saved position; the state is `retrying`. After that
+the run is failed in Prefect too, and the next scheduled run continues.
+Meanwhile the other runs of the storage location return at once, so an outage
+occupies one place.
 
 Statements are bounded whatever the size of the store: files are looked up 500
 at a time, and copies are marked as seen at most 500 per statement. Database
@@ -202,6 +237,10 @@ widening.
   subdirectories it fails to list). It never builds the whole tree in memory
   or sorts it: the files of a directory, then its subdirectories, are visited
   in name order. A directory that vanishes meanwhile is skipped.
+- **Removals are checked twice:** a page of 200 candidates is looked up in the
+  store, then the root is checked once more, and only then are they recorded.
+  Not found, a folder or a link at the path, and a file where a folder was, all
+  mean gone.
 - **Removal detection is set-free:** listed copies get `last_seen_at` = the
   start of the index (its first run). After the listing, copies of that
   storage location with an older (or no) `last_seen_at`, not changed since the
@@ -244,8 +283,8 @@ Details:
   unknown copy is not re-reported by the next index.
 - When accepting a changed hash, the file's other `pending`, `available` or
   `missing` copies become `unknown`, as for an overwrite.
-- A path that is not a valid relative path (e.g. contains `..` segments) is
-  skipped with a warning.
+- A path that is not a valid relative path (e.g. contains `..` segments) is a
+  problem of the index.
 
 Files written by the indexer get `created_by`/`updated_by` =
 `heliopuddle:index`. Files never become latest unless they have a `pending` or
@@ -258,7 +297,8 @@ Skipped:
 - `*.hp-tmp` files that an operation owns, or that are inside the settle
   time (the others are orphans and swept);
 - files modified within `settle_time` (picked up by the next index; avoids racing a
-  client that has written a file but not registered it yet);
+  client that has written a file but not registered it yet). A time further in the
+  future than that is a wrong clock's, and is not waited for;
 - copies owned by an operation, `overwriting` and `deleting` copies, and
   token-less `pending` copies already observed (repaired once older than
   `reverify_after`).
@@ -299,7 +339,8 @@ it and refresh themselves ([ui](ui.md)):
 | `running` | a run is working |
 | `waiting` | the last run reached its time limit; the next one continues |
 | `stalled` | nothing saved for 5 minutes although the index is unfinished: the run was killed, or its successor never started |
-| `failed` | the last run failed, with its error; the next one continues |
+| `retrying` | the last run failed, with its error; Prefect tries it again within 5 minutes |
+| `failed` | the last run failed, also when tried again; the next one continues |
 | `finished` | nothing is under way |
 
 With it come the step, the position, the counts so far, the runs, the problems,
@@ -308,6 +349,10 @@ problems), and the schedules with the next time. `percent` compares the files
 checked with those of the last whole index; it is null for the first index,
 which has nothing to compare with. Error texts can name the backend, so a user
 who may not see the URL (AUTH-07) gets the paths and counts without them.
+
+The "Needs attention" lists of the home and overview pages name a storage
+location whose index failed, stalled or has problems, next to its `unknown` and
+`missing` copies (`index_state` and `index_problems` of the project summary).
 
 In Prefect, a run is named `index-<project>-<storage location>-<scope>`, logs
 a progress line a minute, and publishes the summary as a markdown artifact
@@ -325,7 +370,7 @@ The counts add up over all runs of an index:
 | `missing` | copies found gone and marked `missing` |
 | `unknown` | copies newly recorded as `unknown` |
 | `failed` | files, folders and repairs that failed ([above](#files-that-fail-svc-35)) |
-| `skipped` | left for the next index: files inside the settle time, owned, `pending`, `overwriting` and `deleting` copies (also by the prune), temp files not to be swept, invalid paths, files that changed while being read, removal candidates found after all |
+| `skipped` | left for the next index: files inside the settle time, owned, `pending`, `overwriting` and `deleting` copies (also by the prune), temp files not to be swept, files that changed while being read, removal candidates found after all |
 | `excluded` | listed files that `paths` does not select (SVC-31) |
 | `pruned` | copies dropped because the patterns no longer select them (SVC-32) |
 | `swept` | orphaned `*.hp-tmp` staging and backup files removed, or restored from a backup |
@@ -345,7 +390,7 @@ Storage locations are indexed side by side; the
 
 On start hp deletes the per-storage-location deployments of earlier releases
 and the schedules that are no longer in config. A schedule paused in Prefect
-stays paused. Once the deployment is served, it submits a run (tag
+stays paused, and so does the whole deployment. Once the deployment is served, it submits a run (tag
 `heliopuddle-index-on-start`, idempotency key `index-sl<sl id>-g<n>`) for each
 active storage location that
 
@@ -366,7 +411,8 @@ On demand: `POST /projects/{p}/runs {kind: "index", storage_location, scope}`,
 the client's `trigger_index`, or "Index now" in the UI. A
 [reconcile](rules.md#reconcile-m5) indexes every storage location as its first
 phase inside its own flow run (`index_to_the_end`), in the same runs of
-limited time, and fails if any file failed.
+limited time, and fails if any file failed. It takes an unfinished index over,
+then does one of its own, so it sees every file that was there when it was asked.
 
 ## Code layout
 

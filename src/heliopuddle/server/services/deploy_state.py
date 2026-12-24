@@ -57,6 +57,8 @@ class IndexTarget(NamedTuple):
     storage_location: str
     storage_location_id: int
     scope: IndexScope
+    continues: str | None = None
+    """The unfinished index to continue (``IndexPass.key``)."""
 
 
 def storage_locations_to_index(ctx: AppContext) -> list[IndexTarget]:
@@ -73,6 +75,7 @@ def storage_locations_to_index(ctx: AppContext) -> list[IndexTarget]:
     from sqlalchemy import or_, select
 
     from heliopuddle.server.database.orm import IndexProgress, Project, StorageLocation
+    from heliopuddle.server.models.index import unfinished_pass
 
     progress = IndexProgress
     stmt = (
@@ -81,7 +84,6 @@ def storage_locations_to_index(ctx: AppContext) -> list[IndexTarget]:
             StorageLocation.name,
             StorageLocation.id,
             progress.last_full_at,
-            progress.pass_scope,
         )
         .join(Project, StorageLocation.project_id == Project.id)
         .outerjoin(progress, progress.storage_location_id == StorageLocation.id)
@@ -92,15 +94,15 @@ def storage_locations_to_index(ctx: AppContext) -> list[IndexTarget]:
         )
         .order_by(StorageLocation.id)
     )
+    targets: list[IndexTarget] = []
     with ctx.sessionmaker() as session:
-        return [
-            IndexTarget(
-                project,
-                name,
-                sl_id,
-                "recent"
-                if scope == "recent" and last_full_at and ctx.projects[project].index.recent
-                else "all",
-            )
-            for project, name, sl_id, last_full_at, scope in session.execute(stmt).all()
-        ]
+        for project, name, sl_id, last_full_at in session.execute(stmt).all():
+            index_pass = unfinished_pass(session, sl_id)
+            if index_pass is not None and (
+                index_pass.scope == "all" or (last_full_at and ctx.projects[project].index.recent)
+            ):
+                scope, continues = index_pass.scope, index_pass.key
+            else:
+                scope, continues = "all", None
+            targets.append(IndexTarget(project, name, sl_id, scope, continues))
+    return targets

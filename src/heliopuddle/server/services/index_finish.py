@@ -7,7 +7,6 @@ position (docs/design/indexing.md).
 from __future__ import annotations
 
 import importlib
-from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
 
@@ -22,9 +21,14 @@ from heliopuddle.server.services.index_names import SYSTEM_USER
 from heliopuddle.server.services.index_run import IndexRun
 from heliopuddle.server.services.verify import verify_file
 from heliopuddle.storage.hashing import count_hash_reads
+from heliopuddle.storage.paths import SymlinkError
 
 PAGE_SIZE = 1000
 """Rows read per query (keyset pages; SVC-17)."""
+REMOVAL_PAGE_SIZE = 200
+"""Copies looked up in the store before those that are gone are recorded."""
+GONE = (FileNotFoundError, IsADirectoryError, NotADirectoryError, SymlinkError)
+"""No file at a path: nothing, or now a folder or a link, there or above it."""
 
 
 def _find_expired(ctx: AppContext, storage_location_id: int, now: datetime) -> list[int]:
@@ -44,9 +48,10 @@ def _repair_expired(copy_id: int, now: datetime) -> str:
 
 def _advance(run: IndexRun, cursor: str) -> None:
     """Move the position past a handled row, unless failures follow each other."""
-    if run.handled():
-        run.index_pass.cursor = cursor
+    run.handled(cursor)
     if run.save_due():
+        run.confirm_storage()
+        run.index_pass.cursor = run.position
         run.save()
 
 
@@ -120,47 +125,63 @@ def remove_gone(run: IndexRun) -> bool:
     external changes accepted the copy becomes ``deleted`` (and the file is
     soft-deleted with its last copy), else ``missing``. Copies that the
     patterns do not select are left alone: they are excluded, not gone (SVC-31).
+
+    A store that is not mounted looks like one whose files are all gone. So after
+    each page is looked up, and before anything is recorded, the root must be
+    there and hold something (SVC-35).
     """
-    for candidate in _removal_candidates(run):
-        if run.out_of_time():
-            return False
-        if run.patterns.selects(candidate.path):
+    while page := _removal_page(run):
+        gone: list[index_db.RemovalCandidate] = []
+        done = True
+        for candidate in page:
+            if run.out_of_time():
+                done = False
+                break
+            if run.patterns.selects(candidate.path) and _is_gone(run, candidate.path):
+                gone.append(candidate)
+            run.handled(str(candidate.copy_id))
+        run.confirm_storage()  # a store that does not answer fails the run here
+        if gone:
+            run.require_files()
+        for candidate in gone:
             try:
-                _remove_if_gone(run, candidate)
+                _record_gone(run, candidate)
             except Exception as error:
                 run.problem(candidate.path, error)
-            else:
-                run.succeeded()
-        _advance(run, str(candidate.copy_id))
+        run.confirm_storage()
+        run.index_pass.cursor = run.position
+        run.save()
+        if not done:
+            return False
     return True
 
 
-def _removal_candidates(run: IndexRun) -> Iterator[index_db.RemovalCandidate]:
-    after = int(run.index_pass.cursor or 0)
-    while True:
-        with run.ctx.sessionmaker() as session:
-            page = index_db.removal_candidates(
-                session,
-                run.loc.storage_location_id,
-                run.index_pass.started_at,
-                after_id=after,
-                limit=PAGE_SIZE,
-                folders=run.folders,
-            )
-        if not page:
-            return
-        yield from page
-        after = page[-1].copy_id
+def _removal_page(run: IndexRun) -> list[index_db.RemovalCandidate]:
+    with run.ctx.sessionmaker() as session:
+        return index_db.removal_candidates(
+            session,
+            run.loc.storage_location_id,
+            run.index_pass.started_at,
+            after_id=int(run.index_pass.cursor or 0),
+            limit=REMOVAL_PAGE_SIZE,
+            folders=run.folders,
+        )
 
 
-def _remove_if_gone(run: IndexRun, candidate: index_db.RemovalCandidate) -> None:
+def _is_gone(run: IndexRun, path: str) -> bool:
+    """Whether the store has no file at ``path``; a problem if it does not say."""
     try:
-        run.store.info(candidate.path)
-    except FileNotFoundError:
-        pass
+        run.store.info(path)
+    except GONE:
+        return True
+    except Exception as error:
+        run.problem(path, error)
     else:
         run.counts.skipped += 1
-        return
+    return False
+
+
+def _record_gone(run: IndexRun, candidate: index_db.RemovalCandidate) -> None:
     with run.ctx.write_session() as session:
         outcome = index_db.index_remove_copy(
             session,

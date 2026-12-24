@@ -31,6 +31,7 @@ from fsspec.core import split_protocol
 from fsspec.implementations.local import LocalFileSystem
 from fsspec.registry import known_implementations
 
+from heliopuddle.storage.backend_errors import translate_not_found
 from heliopuddle.storage.busy import wait_limit, wait_per_call
 from heliopuddle.storage.writes import abort_write, begin_write, finish_write, is_deferred
 
@@ -266,6 +267,7 @@ def service_host(url: str, options: Mapping[str, Any]) -> str | None:
     return str(options.get("host") or urlsplit(url).hostname or "")
 
 
+@translate_not_found()
 def list_dir(fs: fsspec.AbstractFileSystem, path: str) -> list[dict[str, Any]]:
     """``fs.ls(path, detail=True)``, with each SFTP entry's ``mode`` (its own, not a target's)."""
     if not set(_protocols(fs.protocol)) & {"sftp", "ssh"}:

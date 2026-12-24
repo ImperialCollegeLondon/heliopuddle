@@ -107,6 +107,7 @@ def _copy_read(copy: FileStorageLocation) -> FileStorageLocationRead:
         hash=copy.hash,
         last_seen_at=copy.last_seen_at,
         arrived_at=copy.arrived_at,
+        problem=copy.problem,
         updated_at=copy.updated_at,
     )
 

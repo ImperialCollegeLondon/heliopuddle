@@ -6,7 +6,8 @@ Revises: 0005
 The full and incremental indexes became one (docs/design/indexing.md), so the
 incremental columns go and the full ones are renamed. An unfinished full index
 that was still listing files continues where it stopped; one in a later step
-(a ``//`` cursor) starts again.
+(a ``//`` cursor) starts again. A copy the index could not read keeps the reason
+(``file_storage_location.problem``).
 """
 
 from collections.abc import Sequence
@@ -50,6 +51,7 @@ def _rename(batch_op, old: str, new: str, type_: sa.types.TypeEngine) -> None:
 
 def upgrade() -> None:
     """Rename the full-index columns, add the progress ones, drop the incremental ones."""
+    op.add_column("file_storage_location", sa.Column("problem", sa.String(300), nullable=True))
     with op.batch_alter_table("index_progress", schema=None) as batch_op:
         _rename(batch_op, "full_started_at", "pass_started_at", _TIME)
         _rename(batch_op, "full_cursor_path", "cursor", sa.String(length=2048))
@@ -79,3 +81,5 @@ def downgrade() -> None:
         batch_op.drop_column("runs")
         _rename(batch_op, "pass_started_at", "full_started_at", _TIME)
         _rename(batch_op, "cursor", "full_cursor_path", sa.String(length=2048))
+    with op.batch_alter_table("file_storage_location", schema=None) as batch_op:
+        batch_op.drop_column("problem")

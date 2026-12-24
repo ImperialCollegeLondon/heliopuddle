@@ -136,7 +136,7 @@ def test_young_pending_copy_is_skipped(ctx: AppContext, stores: dict[str, Path])
 
 
 @pytest.mark.req("SVC-03")
-def test_invalid_and_vanished_paths_are_skipped(
+def test_vanished_files_are_skipped_and_invalid_paths_are_problems(
     ctx: AppContext, stores: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     put(stores["primary"], "v/gone.dat", b"x")
@@ -155,7 +155,7 @@ def test_invalid_and_vanished_paths_are_skipped(
             ListEntry("v/../bad.dat", 1, None, _md5(b"")),
         ],
     )
-    assert (counts.skipped, counts.added) == (2, 0)
+    assert (counts.skipped, counts.failed, counts.added) == (1, 1, 0)
 
 
 @pytest.mark.req("SVC-03")
@@ -181,7 +181,7 @@ def test_a_failed_file_is_a_problem_and_the_next_index_tries_it_again(
 
     monkeypatch.setattr(StorageLocation, "md5", broken)
     summary = index.fn("demo", "primary")
-    assert (summary.listed, summary.added, summary.failed) == (2, 1, 1)
+    assert (summary.listed, summary.added, summary.unknown, summary.failed) == (2, 1, 1, 1)
     assert by_path(ctx, "f/good.dat").is_latest
     progress = progress_row(ctx)
     assert progress is not None and progress.last_result is not None
@@ -191,7 +191,8 @@ def test_a_failed_file_is_a_problem_and_the_next_index_tries_it_again(
     ]
 
     monkeypatch.undo()
-    assert index.fn("demo", "primary").added == 1
+    summary = index.fn("demo", "primary")
+    assert (summary.changed, summary.failed) == (1, 0)
     assert by_path(ctx, "f/bad.dat").is_latest
 
 
@@ -235,6 +236,7 @@ def test_removal_rechecks_store_and_skips_files_that_exist(
         loc = resolve_location(ctx, "demo", "primary")
         index_pass = index_db.IndexPass(scope="all", started_at=before, phase="removals")
         run = IndexRun(ctx, loc, index_pass, max_run_time=timedelta(hours=1))
+        run.connect()
         assert remove_gone(run)
         return run.counts
 

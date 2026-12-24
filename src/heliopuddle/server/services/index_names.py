@@ -28,10 +28,11 @@ def index_schedule_slug(
 
 
 def index_parameters(
-    project: str, storage_location: str, scope: IndexScope = "all"
+    project: str, storage_location: str, scope: IndexScope = "all", continues: str | None = None
 ) -> dict[str, str]:
     """Return the flow parameters of an index run."""
-    return {"project": project, "storage_location": storage_location, "scope": scope}
+    parameters = {"project": project, "storage_location": storage_location, "scope": scope}
+    return parameters | ({"continues": continues} if continues else {})
 
 
 def storage_location_lock(project: str, storage_location: str) -> str:

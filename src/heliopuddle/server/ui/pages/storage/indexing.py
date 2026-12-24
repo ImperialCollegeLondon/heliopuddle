@@ -66,6 +66,8 @@ def _pill(status: IndexStatus) -> tuple[str, str]:
         return "pending", f"indexing{percent}"
     if status.state == "failed":
         return "missing", "index failed"
+    if status.state == "retrying":
+        return "unknown", "index retrying"
     if status.state == "stalled":
         return "unknown", "index stopped"
     if status.state == "never":
@@ -89,6 +91,11 @@ def _sentence(status: IndexStatus) -> str:
         return (
             f"The last run stopped {relative_time(status.updated_at)} without finishing. "
             "The next index continues where it stopped."
+        )
+    if status.state == "retrying":
+        return (
+            f"The last run failed {relative_time(status.updated_at)}. "
+            "It is tried again within 5 minutes, from where it stopped."
         )
     return "The last run failed. The next index continues where it stopped."
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import select, tuple_, update
+from sqlalchemy import func, select, tuple_, update
 from sqlalchemy.orm import Session
 
 from heliopuddle.config.models import VersionRule
@@ -33,6 +33,7 @@ def index_add_file(
     rules: Sequence[VersionRule],
     user: str | None,
     seen_at: datetime,
+    problem: str | None = None,
 ) -> int:
     """Record a file found in a store with no live file at its path.
 
@@ -45,13 +46,14 @@ def index_add_file(
         project: project name.
         storage_location: storage location name.
         path: relative path.
-        hash: md5 of the content.
+        hash: md5 of the content; empty if it could not be read.
         size: size in the store.
         mtime: mtime in the store.
         state: ``available`` (external changes accepted) or ``unknown``.
         rules: the project's version rules.
         user: ``created_by``.
         seen_at: when the file was listed.
+        problem: why it could not be read.
 
     Returns:
         The new file id.
@@ -68,6 +70,7 @@ def index_add_file(
     )
     copy = session.get_one(FileStorageLocation, result.copy_id)
     _observe(copy, state, size, mtime, hash if state == FileState.AVAILABLE else None, seen_at)
+    copy.problem = problem
     file = session.get_one(File, result.file_id)
     recompute_latest(session, lock_series_by_id(session, file.series_id))
     return result.file_id
@@ -85,6 +88,7 @@ def index_set_copy(
     seen_at: datetime,
     new_file_hash: bool = False,
     user: str | None = None,
+    problem: str | None = None,
 ) -> FileStorageLocation:
     """Record what the index saw for a live file's copy, creating the copy if needed.
 
@@ -106,6 +110,7 @@ def index_set_copy(
         seen_at: when it was listed.
         new_file_hash: accept the store's content as the file's content.
         user: ``updated_by`` when the file changes.
+        problem: why the copy could not be read.
 
     Returns:
         The copy.
@@ -121,6 +126,7 @@ def index_set_copy(
         copy = FileStorageLocation(file_id=file_id, storage_location_id=storage_location_id)
         session.add(copy)
     _observe(copy, state, size, mtime, hash, seen_at)
+    copy.problem = problem
     if new_file_hash and hash is not None:
         now = utcnow()
         if file.hash != hash.lower():
@@ -190,3 +196,20 @@ def touch_copies(session: Session, copies: Sequence[tuple[int, int]], seen_at: d
             .values(last_seen_at=seen_at, updated_at=FileStorageLocation.updated_at),
             execution_options={"synchronize_session": False},
         )
+
+
+def set_first_hash(session: Session, file_id: int, hash: str, size: int) -> None:
+    """Give a file that could not be read when it was found the content read now."""
+    file = session.get_one(File, file_id)
+    file.hash, file.size = hash.lower(), size
+
+
+def count_known_copies(session: Session, storage_location_id: int) -> int:
+    """How many files hp expects to find in a storage location."""
+    return session.scalars(
+        select(func.count()).where(
+            FileStorageLocation.storage_location_id == storage_location_id,
+            FileStorageLocation.state.in_((*_TOUCHED_STATES, FileState.PENDING)),
+            FileStorageLocation.op_token.is_(None),
+        )
+    ).one()

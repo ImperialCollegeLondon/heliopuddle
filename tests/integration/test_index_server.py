@@ -225,7 +225,7 @@ def test_a_run_waits_while_the_storage_location_is_held(hp_index_server: Deploym
 @pytest.mark.slow
 def test_runs_continue_at_once_until_everything_is_indexed(tmp_path: Path) -> None:
     # The time is up after every file, so it takes a run per file.
-    with _server(tmp_path, HELIOPUDDLE_INDEX_MAX_RUN_TIME="1ms") as server:
+    with _server(tmp_path, HELIOPUDDLE_INDEX_MAX_RUN_TIME="0.001s") as server:
         deadline = time.monotonic() + RUN_TIMEOUT_S
         status: dict[str, Any] = {}
         while time.monotonic() < deadline:

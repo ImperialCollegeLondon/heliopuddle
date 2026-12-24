@@ -216,6 +216,9 @@ class FileStorageLocation(Base):
     # Token of the upload whose content a repair published; lets that upload's
     # late complete answer 200. Cleared by the next content-changing transition.
     published_token: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # Why the last index could not read an ``unknown`` copy (SVC-35). Cleared by the next
+    # content-changing transition.
+    problem: Mapped[str | None] = mapped_column(String(300), nullable=True)
     # A move's source delete: the verified destination copy that must still hold the
     # content before an interrupted delete is retried (migration 0005).
     move_destination_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)

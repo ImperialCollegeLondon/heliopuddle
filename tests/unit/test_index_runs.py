@@ -17,7 +17,16 @@ from heliopuddle.server.models import index as index_db
 from heliopuddle.server.services.index import index
 from heliopuddle.server.services.index_names import INDEX_DEPLOYMENT
 from heliopuddle.storage import StorageLocation, backends
-from tests.unit._index_helpers import items_per_run, progress_row, put, stores, successors
+from tests.unit._index_helpers import (
+    age_progress,
+    items_per_run,
+    next_run,
+    progress_row,
+    put,
+    run_to_the_end,
+    stores,
+    successors,
+)
 
 _FIXTURES = (stores, items_per_run, successors)  # referenced so ruff sees the imports used
 
@@ -49,15 +58,6 @@ def db_paths(ctx: AppContext, *, live: bool = True) -> set[str]:
     with ctx.sessionmaker() as session:
         stmt = select(File.path)
         return set(session.scalars(stmt.where(File.deleted_at.is_(None)) if live else stmt))
-
-
-def run_to_the_end(limit: int = 50) -> list[Any]:
-    """Run the index until nothing remains, as its successors would."""
-    summaries = [index.fn("demo", "primary")]
-    while summaries[-1].remaining:
-        assert len(summaries) < limit, "the index does not get further"
-        summaries.append(index.fn("demo", "primary"))
-    return summaries
 
 
 # --- the time limit and the next run ---------------------------------------------------
@@ -106,12 +106,13 @@ def test_the_next_run_starts_at_once_and_only_when_work_is_left(
         "project": "demo",
         "storage_location": "primary",
         "scope": "all",
+        "continues": first.next_run,
     }
-    assert "scheduled_time" not in submitted  # now
+    assert submitted["scheduled_time"] is None  # now
     assert submitted["timeout"] == 0 and submitted["as_subflow"] is False
     row = progress_row(ctx)
     assert first.remaining and row is not None and row.status == "waiting"
-    run_to_the_end()
+    run_to_the_end(first)
     assert len(successors) == 2
     assert len({s["idempotency_key"] for s in successors}) == 2
 
@@ -129,6 +130,7 @@ def test_a_successor_that_cannot_be_submitted_does_not_fail_the_run(
     items_per_run(1)
     monkeypatch.setattr(prefect.deployments, "run_deployment", down)
     assert index.fn("demo", "primary").remaining
+    age_progress(ctx)
     assert run_to_the_end()[-1].added == 3  # the scheduled run continues
 
 
@@ -154,12 +156,13 @@ def test_finished_folders_are_not_listed_again(
         backends, "list_dir", lambda fs, path: listed.append(Path(path).name) or real(fs, path)
     )
     items_per_run(4)
-    index.fn("demo", "primary")  # a/*, b/0
+    first = index.fn("demo", "primary")  # a/*, b/0
     listed.clear()
 
-    index.fn("demo", "primary")
+    next_run(first)
 
-    assert listed == [root.name, "b", "c"]
+    # The root first to see that the store is there.
+    assert listed == [root.name, root.name, "b", "c"]
 
 
 def test_a_vanished_position_and_files_behind_it(
@@ -168,10 +171,10 @@ def test_a_vanished_position_and_files_behind_it(
     for name in ("b.dat", "c.dat", "m/x.dat"):
         put(root, name, b"x")
     items_per_run(1)
-    index.fn("demo", "primary")  # b.dat
+    first = index.fn("demo", "primary")  # b.dat
     (root / "b.dat").unlink()
     put(root, "a.dat", b"late, before the position")
-    run_to_the_end()
+    run_to_the_end(first)
     assert db_paths(ctx) == {"b.dat", "c.dat", "m/x.dat"}
     ctx.settings.index_max_run_time = timedelta(hours=1)
     index.fn("demo", "primary")  # the next index finds both changes
@@ -186,9 +189,10 @@ def test_nothing_is_removed_before_everything_was_listed(
     index.fn("demo", "primary")
     (root / "4.dat").unlink()
     items_per_run(2)
-    assert index.fn("demo", "primary").removed == 0
+    first = index.fn("demo", "primary")
+    assert first.removed == 0
     assert "4.dat" in db_paths(ctx)
-    assert run_to_the_end()[-1].removed == 1
+    assert run_to_the_end(first)[-1].removed == 1
     assert "4.dat" not in db_paths(ctx)
 
 
@@ -219,6 +223,8 @@ def test_a_killed_run_repeats_only_what_was_not_saved(
     assert row is not None and (row.status, row.cursor) == ("running", "09.dat")
     monkeypatch.setattr(StorageLocation, "md5", real)
     hashed.clear()
+    assert index.fn("demo", "primary").nothing_to_do == "busy"  # it may still be at work
+    age_progress(ctx)
 
     summary = index.fn("demo", "primary")
 
@@ -234,7 +240,7 @@ def test_a_failed_run_says_why_and_the_next_one_continues(
     for i in range(4):
         put(root, f"{i}.dat", b"x")
     items_per_run(2)
-    index.fn("demo", "primary")
+    first = index.fn("demo", "primary")
     real = index_db.get_index_targets
 
     def broken(*args: Any, **kwargs: Any) -> Any:
@@ -242,7 +248,7 @@ def test_a_failed_run_says_why_and_the_next_one_continues(
 
     monkeypatch.setattr(index_db, "get_index_targets", broken)
     with pytest.raises(RuntimeError, match="too complex"):
-        index.fn("demo", "primary")
+        next_run(first)
     row = progress_row(ctx)
     assert row is not None
     assert (row.status, row.cursor) == ("failed", "1.dat")

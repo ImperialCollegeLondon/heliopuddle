@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -181,6 +181,9 @@ _RENAMED_INDEX_KEYS = {
 """``index:`` keys of releases up to 0.3, and what replaces each."""
 
 
+MAX_RECENT_FOLDERS = 500
+
+
 class RecentIndexConfig(BaseModel):
     """``index.recent``: index only the recent folders, more often than everything."""
 
@@ -219,6 +222,17 @@ class RecentIndexConfig(BaseModel):
             if probe.startswith("/") or ".." in probe.split("/"):
                 raise ValueError(f"{template!r}: must expand to a relative path, got {probe!r}")
         return v
+
+    @model_validator(mode="after")
+    def _few_enough(self) -> Self:
+        folders = len(self.folders) * (self.lookback.days + 1)
+        if folders > MAX_RECENT_FOLDERS:
+            raise ValueError(
+                f"{len(self.folders)} folder(s) for {self.lookback.days} days are {folders} "
+                f"folders to look at, more than {MAX_RECENT_FOLDERS}: use a shorter lookback "
+                "(index.schedule indexes everything)"
+            )
+        return self
 
 
 class IndexConfig(BaseModel):

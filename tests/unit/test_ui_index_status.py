@@ -71,6 +71,11 @@ def test_without_an_earlier_index_there_is_no_percentage() -> None:
             "stopped 3 h ago without finishing",
         ),
         (_status(state="failed", error="OSError: gone"), "index failed", "OSError: gone"),
+        (
+            _status(state="retrying", error="OSError: gone"),
+            "index retrying",
+            "It is tried again within 5 minutes, from where it stopped.",
+        ),
         (_status(scope="recent"), "indexing 42%", "indexing the recent folders"),
         (_status(phase="removals", percent=99), "indexing 99%", "Looking for files that are gone"),
     ],

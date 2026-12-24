@@ -34,36 +34,46 @@ class Cell:
 
 @dataclass(frozen=True)
 class AttentionItem:
-    """One "needs attention" entry: a count of copies in one state on one storage location."""
+    """One "needs attention" entry: copies in one state on one storage location, or its index."""
 
     project: str
     storage_location: str
     state: str
-    count: int
+    title: str
+    note: str
     url: str
     tone: str
 
-    @property
-    def title(self) -> str:
-        """For example ``84 unknown copies on ingest``."""
-        noun = "copy" if self.count == 1 else "copies"
-        return f"{self.count:,} {self.state} {noun} on {self.storage_location}"
+
+_NOTES = {
+    FileState.UNKNOWN: "changed outside heliopuddle, or could not be read",
+    FileState.MISSING: "not found by the last index",
+}
+_INDEX_TROUBLE = {
+    "failed": "also when tried again; the next index continues",
+    "stalled": "without finishing; the next index continues",
+}
 
 
 def attention_items(
-    summary: Any, link: Any, *, include_progress: bool = False
+    summary: Any, link: Any, storage_link: Any, *, include_progress: bool = False
 ) -> list[AttentionItem]:
-    """Copies that need someone, per storage location: missing first, then unknown.
+    """What needs someone, per storage location: its index first, then missing, unknown copies.
 
     Args:
         summary: a project summary (API-17).
         link: ``link(view, storage_location, state)`` gives the Files URL.
+        storage_link: ``storage_link(storage_location)`` gives its page.
         include_progress: also list copies in progress (pending, overwriting, deleting).
 
     Returns:
         Entries with a non-zero count.
     """
-    items: list[AttentionItem] = []
+    items = [
+        item
+        for sl in summary.storage_locations
+        for item in _index_items(summary.project, sl, storage_link(sl.name))
+    ]
     groups: list[tuple[str, tuple[FileState, ...]]] = [
         ("attention", (FileState.MISSING, FileState.UNKNOWN))
     ]
@@ -79,9 +89,29 @@ def attention_items(
                             summary.project,
                             sl.name,
                             state.value,
-                            count,
+                            f"{count:,} {state.value} {_noun(count)} on {sl.name}",
+                            _NOTES.get(state, "work in progress"),
                             link(view, sl.name, state.value),
                             state.value,
                         )
                     )
+    return items
+
+
+def _noun(count: int) -> str:
+    return "copy" if count == 1 else "copies"
+
+
+def _index_items(project: str, sl: Any, url: str) -> list[AttentionItem]:
+    """What is wrong with the index of a storage location."""
+    items: list[AttentionItem] = []
+    if note := _INDEX_TROUBLE.get(sl.index_state):
+        title = f"The index of {sl.name} {'stopped' if sl.index_state == 'stalled' else 'failed'}"
+        tone = "unknown" if sl.index_state == "stalled" else "missing"
+        items.append(AttentionItem(project, sl.name, tone, title, note, url, tone))
+    if sl.index_problems:
+        what = "problem" if sl.index_problems == 1 else "problems"
+        title = f"{sl.index_problems:,} index {what} on {sl.name}"
+        note = "files or folders that could not be read; tried again by every index"
+        items.append(AttentionItem(project, sl.name, "unknown", title, note, url, "unknown"))
     return items

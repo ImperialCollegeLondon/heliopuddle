@@ -168,7 +168,8 @@ applies to the file when it publishes), `pending_staged` (the pending upload
 writes a staging path and publishes it because an object already existed) and
 `published_token` (the client token whose content a repair published, so its
 late complete is answered `200`; cleared by the next content-changing
-transition). `move_destination_id` is set on a move's source
+transition). `problem` says why the last index could not read an `unknown` copy
+(migration 0006; cleared the same way). `move_destination_id` is set on a move's source
 copy while it is `deleting`, the verified destination copy that a retried
 delete must re-check first (cleared when any other operation takes the copy
 or it leaves `deleting`). `move_destination_id` is indexed (migration 0005): the prune phase asks per copy whether a move names it.
@@ -186,7 +187,7 @@ table or operation column is needed.
 | `deleting` | with a token: delete in progress; without: an earlier delete failed |
 | `deleted` | removed |
 | `missing` | absent from a storage location that does not accept external changes |
-| `unknown` | does not match: hash or size mismatch, unexpected change, never-seen file; an operator can accept it |
+| `unknown` | does not match: hash or size mismatch, unexpected change, never-seen file, or a file that could not be read (`problem`; a new one has an empty `file.hash`); an operator can accept it |
 
 ## `is_latest`
 

@@ -9,7 +9,7 @@ writes it.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal, cast
 
 from sqlalchemy import select
@@ -23,11 +23,23 @@ from heliopuddle.server.schemas.indexing import (
     IndexProblem,
     IndexResult,
     IndexScope,
+    IndexState,
 )
 
 MAX_PROBLEMS = 100
 """Problems kept by path; ``counts.failed`` is the total."""
 MAX_ERROR_LENGTH = 300
+STALLED_AFTER = timedelta(minutes=5)
+"""A run saves its progress every few seconds; after this long without, it is gone."""
+RETRIES = 3
+RETRY_DELAY = timedelta(minutes=5)
+"""How often, and after how long, Prefect tries a failed run again."""
+_ALIVE_FOR = {
+    "running": STALLED_AFTER,
+    "waiting": STALLED_AFTER,
+    "retrying": RETRY_DELAY + STALLED_AFTER,
+}
+"""How long after its last progress an unfinished index still counts as going on."""
 
 
 def short_error(error: BaseException | str) -> str:
@@ -59,6 +71,11 @@ class IndexPass:
     runs: int = 0
     counts: IndexCounts = field(default_factory=IndexCounts)
     problems: list[IndexProblem] = field(default_factory=list)
+
+    @property
+    def key(self) -> str:
+        """Names this index and the runs it had: only the run started for it may continue it."""
+        return f"{self.started_at.isoformat()}/{self.runs}"
 
     def add_problem(self, path: str, error: BaseException | str) -> bool:
         """Count a failure and keep its path and reason; False if it was already there."""
@@ -118,6 +135,58 @@ def unfinished_pass(session: Session, storage_location_id: int) -> IndexPass | N
     )
 
 
+def index_state(progress: IndexProgress | None, now: datetime) -> IndexState:
+    """What indexing a storage location is doing."""
+    if progress is None:
+        return "never"
+    state = progress.status or ("finished" if progress.last_full_at else "never")
+    if state in _ALIVE_FOR and not _is_alive(progress, now):
+        return "stalled"
+    return cast(IndexState, state)
+
+
+def _is_alive(progress: IndexProgress, now: datetime) -> bool:
+    limit = _ALIVE_FOR.get(progress.status or "")
+    return (
+        limit is not None and progress.updated_at is not None and now - progress.updated_at <= limit
+    )
+
+
+def index_problem_count(progress: IndexProgress | None) -> int:
+    """The files and folders that failed in the unfinished index, else in the last one."""
+    if progress is None:
+        return 0
+    unfinished = progress.pass_started_at is not None
+    counts = progress.counts if unfinished else (progress.last_result or {}).get("counts")
+    return int((counts or {}).get("failed", 0))
+
+
+def is_carried_on(
+    session: Session, storage_location_id: int, now: datetime, flow_run_id: str | None
+) -> bool:
+    """Whether a run other than ``flow_run_id`` is doing the unfinished index, or about to."""
+    row = session.get(IndexProgress, storage_location_id)
+    return (
+        row is not None
+        and row.pass_started_at is not None
+        and _is_alive(row, now)
+        and (row.status == "waiting" or flow_run_id is None or row.flow_run_id != flow_run_id)
+    )
+
+
+def may_continue(session: Session, storage_location_id: int, key: str) -> bool:
+    """Whether the index ``key`` names (:attr:`IndexPass.key`) still waits for that run.
+
+    Not if it finished or another run continued it, unless that one failed: then
+    trying it again continues.
+    """
+    index_pass = unfinished_pass(session, storage_location_id)
+    if index_pass is None:
+        return False
+    failed = session.get_one(IndexProgress, storage_location_id).status in ("failed", "retrying")
+    return index_pass.key == key or (failed and index_pass.key.split("/")[0] == key.split("/")[0])
+
+
 def last_finished(session: Session, storage_location_id: int) -> IndexResult | None:
     """Return the storage location's last finished index, or None."""
     row = session.get(IndexProgress, storage_location_id)
@@ -129,7 +198,7 @@ def save_index_pass(
     storage_location_id: int,
     index_pass: IndexPass,
     run: RunMark,
-    status: Literal["running", "waiting", "failed"] = "running",
+    status: Literal["running", "waiting", "retrying", "failed"] = "running",
     error: str | None = None,
 ) -> None:
     """Save where an unfinished index is, so that any later run continues there.

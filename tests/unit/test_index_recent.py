@@ -13,7 +13,15 @@ from heliopuddle.config.models import RecentIndexConfig
 from heliopuddle.server.context import AppContext
 from heliopuddle.server.services.index import index
 from heliopuddle.server.services.index_run import expand_folders
-from tests.unit._index_helpers import items_per_run, progress_row, put, stores, successors
+from tests.unit._index_helpers import (
+    age_progress,
+    items_per_run,
+    progress_row,
+    put,
+    run_to_the_end,
+    stores,
+    successors,
+)
 from tests.unit._index_paths_helpers import file_paths
 
 _FIXTURES = (stores, items_per_run, successors)  # referenced so ruff sees the imports used
@@ -86,11 +94,14 @@ def test_one_unfinished_index_at_a_time(
     # Everything was asked for: that includes the recent folders, so it starts anew.
     whole = index.fn("demo", "primary", "all")
     assert (whole.scope, whole.runs) == ("all", 1)
-    # A recent run now continues the index of everything.
+    # The next run of the replaced index has nothing left to do.
+    assert index.fn(**successors[0]["parameters"]).nothing_to_do == "done"
+    # Nor has a recent run: the index of everything includes it, and is going on.
+    assert index.fn("demo", "primary", "recent").nothing_to_do == "busy"
+    age_progress(ctx)  # unless that one was interrupted: then it continues it
     more = index.fn("demo", "primary", "recent")
     assert (more.scope, more.runs, more.started_at) == ("all", 2, whole.started_at)
-    while more.remaining:
-        more = index.fn("demo", "primary", "recent")
+    run_to_the_end(more)
     assert "other/x.dat" in file_paths(ctx)
 
 
@@ -134,6 +145,12 @@ def test_a_recent_index_continues_across_its_folders(
             put(root, f"{_day(days)}/{i}.dat", b"x")
     items_per_run(2)
     summary = index.fn("demo", "primary", "recent")
-    while summary.remaining:
-        summary = index.fn("demo", "primary", "recent")
+    summary = run_to_the_end(summary)[-1]
     assert (summary.listed, summary.added, summary.runs) == (6, 6, 3)
+
+
+def test_too_many_recent_folders_are_refused() -> None:
+    folders = ["a/{date:%Y/%m/%d}", "b/{date:%Y/%m/%d}"]
+    RecentIndexConfig(folders=folders, lookback=timedelta(days=200))
+    with pytest.raises(ValueError, match="802 folders to look at, more than 500"):
+        RecentIndexConfig(folders=folders, lookback=timedelta(days=400))

@@ -17,7 +17,15 @@ from heliopuddle.server.services import index_files, index_run
 from heliopuddle.server.services.index import index
 from heliopuddle.server.services.index_models import StorageUnavailableError
 from heliopuddle.storage import StorageLocation, backends
-from tests.unit._index_helpers import items_per_run, progress_row, put, stores, successors
+from heliopuddle.storage.location import FileInfo
+from tests.unit._index_helpers import (
+    items_per_run,
+    progress_row,
+    put,
+    run_to_the_end,
+    stores,
+    successors,
+)
 
 _FIXTURES = (stores, items_per_run, successors)  # referenced so ruff sees the imports used
 
@@ -35,15 +43,6 @@ def db_paths(ctx: AppContext, *, live: bool = True) -> set[str]:
     with ctx.sessionmaker() as session:
         stmt = select(File.path)
         return set(session.scalars(stmt.where(File.deleted_at.is_(None)) if live else stmt))
-
-
-def run_to_the_end(limit: int = 50) -> list[Any]:
-    """Run the index until nothing remains, as its successors would."""
-    summaries = [index.fn("demo", "primary")]
-    while summaries[-1].remaining:
-        assert len(summaries) < limit, "the index does not get further"
-        summaries.append(index.fn("demo", "primary"))
-    return summaries
 
 
 # --- problems ---------------------------------------------------------------------------
@@ -82,29 +81,40 @@ def test_unreadable_files_do_not_stop_the_index(
     assert [p["path"] for p in row.last_result["problems"]] == paths[5:21]
     denied.clear()
     ctx.settings.index_max_run_time = timedelta(hours=1)
-    assert index.fn("demo", "primary").added == 16
+    assert index.fn("demo", "primary").changed == 16  # known, but not read before
 
 
 @pytest.mark.req("SVC-35")
 def test_a_storage_location_that_stops_answering_fails_the_run_not_its_files(
-    ctx: AppContext, root: Path, denied: set[str], monkeypatch: pytest.MonkeyPatch
+    ctx: AppContext, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     paths = [f"{i:02}.dat" for i in range(30)]
     for path in paths:
         put(root, path, b"x")
-    denied |= set(paths[4:])
+    real = StorageLocation.info
 
-    def down(self: StorageLocation) -> None:
-        raise OSError("server has gone away")
+    def info(self: StorageLocation, path: str) -> FileInfo:
+        if path in paths[4:]:
+            raise OSError("server has gone away")
+        return real(self, path)
 
-    monkeypatch.setattr(StorageLocation, "check_root", down)
-    with pytest.raises(StorageUnavailableError, match=r"demo/primary.*gone away"):
-        index.fn("demo", "primary")
+    checks: list[str] = []
+
+    def down(self: StorageLocation) -> bool:
+        checks.append("root")
+        if len(checks) > 1:  # it goes away after the run has begun
+            raise OSError("server has gone away")
+        return True
+
+    with monkeypatch.context() as patch:
+        patch.setattr(StorageLocation, "info", info)
+        patch.setattr(StorageLocation, "check_root", down)
+        with pytest.raises(StorageUnavailableError, match=r"demo/primary.*gone away"):
+            index.fn("demo", "primary")
     row = progress_row(ctx)
     assert row is not None and row.counts is not None
     assert (row.status, row.cursor) == ("failed", "03.dat")  # before the first failure
     assert (row.counts["failed"], row.problems) == (0, [])
-    denied.clear()
     assert index.fn("demo", "primary").added == 30
 
 
@@ -137,7 +147,7 @@ def test_a_root_that_cannot_be_listed_fails_the_run(
         raise PermissionError("no access")
 
     monkeypatch.setattr(backends, "list_dir", down)
-    with pytest.raises(PermissionError):
+    with pytest.raises(StorageUnavailableError, match="no access"):
         index.fn("demo", "primary")
 
 

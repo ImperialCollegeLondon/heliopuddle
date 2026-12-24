@@ -21,6 +21,8 @@ from heliopuddle.server.services.index_names import (
 from heliopuddle.server.services.rule_names import RECONCILE_FLOW_NAME
 
 if TYPE_CHECKING:
+    from uuid import UUID
+
     from prefect.client.orchestration import SyncPrefectClient
     from prefect.deployments.runner import RunnerDeployment
 
@@ -78,6 +80,7 @@ def prepare_index_services(
       ``index_incremental``, names ``index-...``).
     - Removes the index deployment's schedules that are not in config:
       registering it again keeps them.
+    - Leaves the index deployment paused if it was paused in Prefect.
 
     Args:
         projects: loaded project configs.
@@ -100,23 +103,56 @@ def prepare_index_services(
         for loc in projects[name].storage_locations:
             upsert_limit(client, storage_location_lock(name, loc.name), 1)
 
-    wanted = {s.slug for d in deployments if d.flow_name == INDEX_FLOW for s in d.schedules or []}
+    served_index = [d for d in deployments if d.flow_name == INDEX_FLOW]
+    wanted = {s.slug for d in served_index for s in d.schedules or []}
     deleted: list[str] = []
     for flow_name in (INDEX_FLOW, *OLD_INDEX_FLOWS):
         flow_filter = FlowFilter(name=FlowFilterName(any_=[flow_name]))
         for dep in client.read_deployments(flow_filter=flow_filter):
             if flow_name in OLD_INDEX_FLOWS and dep.name.startswith("index-"):
                 logger.info("Deleting the old index deployment %s/%s", flow_name, dep.name)
+                _cancel_waiting_runs(client, dep.id)
                 with contextlib.suppress(ObjectNotFound):  # another start deleted it
                     client.delete_deployment(dep.id)
                 deleted.append(f"{flow_name}/{dep.name}")
             elif flow_name == INDEX_FLOW and dep.name == INDEX_DEPLOYMENT_NAME:
+                for served in served_index:
+                    served.paused = dep.paused  # serving would switch it on again
                 for schedule in dep.schedules:
                     if schedule.slug not in wanted:
                         logger.info("Removing the index schedule %s: not in config", schedule.slug)
                         with contextlib.suppress(ObjectNotFound):
                             client.delete_deployment_schedule(dep.id, schedule.id)
     return deleted
+
+
+def _cancel_waiting_runs(client: SyncPrefectClient, deployment_id: UUID) -> None:
+    """Cancel the runs of a deployment that nothing will start any more.
+
+    Prefect only deletes those it scheduled itself; others would stay for ever.
+    """
+    from prefect.client.schemas.filters import (
+        FlowRunFilter,
+        FlowRunFilterDeploymentId,
+        FlowRunFilterState,
+        FlowRunFilterStateType,
+    )
+    from prefect.client.schemas.objects import StateType
+    from prefect.states import Cancelled
+
+    waiting = FlowRunFilter(
+        deployment_id=FlowRunFilterDeploymentId(any_=[deployment_id]),
+        state=FlowRunFilterState(
+            type=FlowRunFilterStateType(any_=[StateType.SCHEDULED, StateType.PENDING])
+        ),
+    )
+    for run in client.read_flow_runs(flow_run_filter=waiting):
+        try:
+            client.set_flow_run_state(
+                run.id, Cancelled(message="Its deployment was replaced"), force=True
+            )
+        except Exception as e:  # only tidying up
+            logger.warning("Could not cancel the old index run %s: %s", run.id, e)
 
 
 def prepare_rule_services(

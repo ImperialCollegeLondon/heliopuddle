@@ -115,9 +115,17 @@ next scheduled one. The time limit is the environment variable
 [`HELIOPUDDLE_INDEX_MAX_RUN_TIME`](environment.md) and holds for every project.
 A new storage location is indexed when the server starts, whatever the schedule.
 
-The page of a storage location shows what its index is doing, how far it is,
-and which files it could not read. Those are skipped and tried again by the next
-index. **Index now** starts one.
+The page of a storage location shows what its index is doing and how far it is.
+**Index now** starts one.
+
+What an index does when something is wrong:
+
+| Problem | What happens |
+|---|---|
+| A file cannot be read | It is listed under **Needs attention** as `unknown`, with the reason. The index goes on, and every later index tries the file again. |
+| A folder cannot be listed | It is a problem on the storage location's page, also under **Needs attention**. The files already known in it are kept. |
+| The storage location does not answer | The run is tried again 3 times, 5 minutes apart, from where it stopped, and then by the next scheduled index. |
+| The storage location is empty, but heliopuddle knows files there | The index fails, because most likely nothing is mounted. No file is marked as removed. If you did empty it, put any file in it and index it again. |
 
 ### Recent folders
 
@@ -136,10 +144,16 @@ index:
 | Option | Type | Default | Meaning |
 |---|---|---|---|
 | `folders` | list of templates | required | The folders to index, with `{date:<strftime>}` for the day. |
-| `lookback` | duration | `2d` | How many days back to go. |
+| `lookback` | duration | `2d` | How many days back to go. At most 500 folders in all. |
 | `schedule` | cron | none | When to index them, in UTC. Without it, only on demand. |
 
-### Settings of version 0.3 and earlier
+### Upgrading from version 0.3 and earlier
+
+Back up the database before you upgrade: version 0.3 cannot use it afterwards.
+To go back, restore the backup and delete the deployment
+`index_storage_location/index-storage-location` in Prefect. Schedules of the
+indexes that you had paused in Prefect start again, because the deployments are
+new.
 
 The full and incremental indexes are now one, and there are no batches to
 tune. A project file with an old key stops the server with a message that names

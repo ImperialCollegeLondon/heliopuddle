@@ -874,7 +874,13 @@ So:
 `fs.ls(..., detail=True)` and yields relative paths with size, mtime
 (`backends.info_mtime`) and the backend-reported md5 if any
 (`backends.native_md5`). It neither materialises nor sorts the whole tree;
-a missing prefix yields nothing.
+a missing prefix yields nothing, but a missing root raises
+`StorageRootMissingError`: it is not the same as "no files". An entry that
+cannot be used (a folder that cannot be listed, a name that is not valid UTF-8, an
+impossible time) goes to `on_error` and the listing continues; only an error of
+the root itself is raised. Backends whose "not found" is an error of their own
+(SMB) are translated in one place, `storage/backend_errors.py`. The code is in
+`storage/location_listing.py`.
 
 ### Symlinks and credentials (STO-15, STO-16)
 

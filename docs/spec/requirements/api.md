@@ -203,12 +203,13 @@ three projects returns within 500 ms.
 **API-17 (M6)** `GET /projects/{p}/summary` (needs read on the project)
 returns `{project, files, latest_files, bytes, deleted_files,
 storage_locations: [{name, active, files, bytes, states: {state: count},
-no_copy}], views: {needs_attention, in_progress, ignored}}`. `files`,
+no_copy, index_state, index_problems}], views: {needs_attention, in_progress, ignored}}`. `files`,
 `latest_files` and `bytes` count live files; `deleted_files` counts deleted
 ones. Per storage location (in config order), `states` counts copies of live
 files in each copy state (every state present, zero included), `files`
 counts live files with a copy there that is not `deleted`, `bytes` sums
-their sizes, and `no_copy` counts live files without such a copy. Views
+their sizes, `no_copy` counts live files without such a copy, and
+`index_state` and `index_problems` say how its index is doing (SVC-34). Views
 count live files: `needs_attention` with a copy `unknown` or `missing`,
 `in_progress` with a copy `pending`, `overwriting` or `deleting`, and
 `ignored` with `ignored_from_all_rules`. Each figure comes from aggregate

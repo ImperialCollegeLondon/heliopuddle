@@ -23,7 +23,15 @@ from heliopuddle.server.database.orm import (
 from heliopuddle.server.models import index as index_db
 from heliopuddle.server.schemas import FileState
 from heliopuddle.server.services.index import index
-from tests.unit._index_helpers import by_path, items_per_run, put, register, stores, successors
+from tests.unit._index_helpers import (
+    by_path,
+    items_per_run,
+    put,
+    register,
+    run_to_the_end,
+    stores,
+    successors,
+)
 from tests.unit._index_paths_helpers import copy_paths, file_paths, hashes, set_paths
 
 _FIXTURES = (stores, items_per_run, successors)  # referenced so ruff sees the imports used
@@ -385,8 +393,7 @@ def test_a_prune_that_runs_out_of_time_continues_where_it_stopped(
     row = _progress(ctx)
     assert row is not None and row.phase == "prune"
     assert hashes(ctx)[1] == ""  # not applied yet
-    while (last := index.fn("demo", "primary")).remaining:
-        pass
+    last = run_to_the_end(first)[-1]
     assert last.pruned == 6  # counted over all the runs
     assert copy_paths(ctx) == {"keep.cdf"}
     assert hashes(ctx)[1] == hashes(ctx)[0]
@@ -406,7 +413,6 @@ def test_a_skip_in_an_earlier_run_keeps_the_patterns_unapplied(
         )
     set_paths(ctx, exclude=["**/*.tmp"])
     items_per_run(2)
-    while index.fn("demo", "primary").remaining:
-        pass
+    run_to_the_end()
     assert copy_paths(ctx) == {"0.tmp"}
     assert hashes(ctx)[1] == ""

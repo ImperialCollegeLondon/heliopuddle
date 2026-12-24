@@ -108,6 +108,9 @@ def test_schedule_and_next_time() -> None:
     assert (status.recent_schedule, status.recent_folders) == ("0 * * * *", ["x"])
     assert next_time(None, NOW) is None
     assert next_time("not a cron", NOW) is None
+    # Rather nothing than a wrong time, where Prefect reads a cron differently.
+    assert next_time("30 0 3 * * *", NOW) is None
+    assert next_time("0 3 */2 * 1", NOW) is None
 
 
 @pytest.mark.req("DB-10")

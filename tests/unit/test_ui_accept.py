@@ -35,6 +35,17 @@ def test_file_page_and_inspector_have_accept_for_each_unknown_copy() -> None:
         assert 'name="storage_location" value="primary"' not in html
 
 
+@pytest.mark.req("UI-17", "SVC-35")
+def test_a_copy_that_could_not_be_read_says_why() -> None:
+    file = unknown_file()
+    for copy in file.storage_locations:
+        if copy.state == FileState.UNKNOWN:
+            copy.problem = "could not be read: access denied"
+    client = ui_client(Factory(files=[file]))
+    for path in ("/projects/demo/files/2", "/projects/demo/files/2/inspector"):
+        assert client.get(path).text.count("could not be read: access denied") == 2, path
+
+
 @pytest.mark.req("UI-07")
 def test_deleted_file_has_no_accept_button() -> None:
     deleted = unknown_file().model_copy(update={"deleted_at": LATER})

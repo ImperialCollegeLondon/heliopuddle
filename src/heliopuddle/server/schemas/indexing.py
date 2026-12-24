@@ -17,7 +17,7 @@ IndexScope = Literal["all", "recent"]
 IndexPhase = Literal["prune", "files", "expired", "removals", "pending", "deleting"]
 """The steps of an index, in order (docs/design/indexing.md)."""
 
-IndexState = Literal["never", "running", "waiting", "stalled", "failed", "finished"]
+IndexState = Literal["never", "running", "waiting", "stalled", "retrying", "failed", "finished"]
 
 
 class IndexCounts(BaseModel):
@@ -84,6 +84,7 @@ class IndexStatus(BaseModel):
         default="never",
         description="never: not indexed yet; running; waiting: the last run reached its time "
         "limit and the next one continues; stalled: a run stopped without saying so; "
+        "retrying: the last run failed and is tried again within 5 minutes; "
         "failed: the last run failed; finished",
     )
     scope: IndexScope = "all"

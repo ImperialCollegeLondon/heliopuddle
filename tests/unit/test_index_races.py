@@ -149,7 +149,7 @@ def test_a_failed_removal_is_a_problem(
     (stores["primary"] / "z/e.dat").unlink()
 
     def boom(*args: Any, **kwargs: Any) -> Any:
-        raise OSError("db down")
+        raise RuntimeError("not now")
 
     monkeypatch.setattr(index_db, "index_remove_copy", boom)
     summary = index.fn("demo", "primary")

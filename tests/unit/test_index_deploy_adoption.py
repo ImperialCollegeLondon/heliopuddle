@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import types
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -39,8 +39,8 @@ def _due(ctx: AppContext) -> list[tuple[str, str]]:
 @pytest.mark.req("SVC-10")
 def test_storage_locations_never_fully_indexed_are_due(ctx: AppContext) -> None:
     assert storage_locations_to_index(ctx) == [
-        ("demo", "primary", 1, "all"),
-        ("demo", "secondary", 2, "all"),
+        ("demo", "primary", 1, "all", None),
+        ("demo", "secondary", 2, "all", None),
     ]
     _set_progress(ctx, "primary", last_full_at=NOW)
     _set_progress(ctx, "secondary", last_full_at=None)  # only recent folders so far
@@ -54,6 +54,8 @@ def test_an_unfinished_index_is_continued(ctx: AppContext) -> None:
     assert _due(ctx) == [("primary", "all"), ("secondary", "all")]  # no index.recent any more
     ctx.projects["demo"].index.recent = RecentIndexConfig(folders=["{date:%Y}"])
     assert _due(ctx) == [("primary", "all"), ("secondary", "recent")]
+    # They continue that index only, should another run finish it first.
+    assert [t.continues for t in storage_locations_to_index(ctx)] == [f"{NOW.isoformat()}/0"] * 2
     _set_progress(ctx, "secondary", last_full_at=None, pass_started_at=NOW, pass_scope="recent")
     assert _due(ctx) == [("primary", "all"), ("secondary", "all")]  # everything is due anyway
 
@@ -67,16 +69,25 @@ def test_inactive_storage_locations_are_not_due(ctx: AppContext) -> None:
 class _FakeClient:
     """Answers the key lookups from a list of earlier runs submitted on start."""
 
-    def __init__(self, runs: list[tuple[str | None, str]] | None = None) -> None:
+    def __init__(
+        self,
+        runs: list[tuple[str | None, str]] | None = None,
+        age: timedelta = timedelta(0),
+    ) -> None:
         self.runs = runs or []  # (idempotency key, state type)
+        self.since = datetime.now(UTC) - age
 
     def read_flow_runs(self, **kwargs: Any) -> list[Any]:
         from prefect.client.schemas.objects import StateType
 
-        assert kwargs["flow_run_filter"].tags.all_ == [START_TAG]
+        ((prefix, number),) = [tag.rsplit("-", 1) for tag in kwargs["flow_run_filter"].tags.all_]
+        assert prefix == START_TAG and number.isdigit()
         assert kwargs["flow_filter"].name.any_ == [INDEX_FLOW]
         return [
-            types.SimpleNamespace(idempotency_key=key, state_type=StateType(state))
+            types.SimpleNamespace(
+                idempotency_key=key,
+                state=types.SimpleNamespace(type=StateType(state), timestamp=self.since),
+            )
             for key, state in self.runs
         ]
 
@@ -100,12 +111,20 @@ def test_choose_start_key(runs: list[Any], expected: tuple[str, bool]) -> None:
     assert choose_start_key(_FakeClient(runs), 1) == expected  # type: ignore[arg-type]
 
 
+@pytest.mark.req("SVC-18")
+def test_a_run_that_was_about_to_start_when_the_server_died_does_not_count() -> None:
+    client: Any = _FakeClient([("index-sl1-g1", "PENDING")], age=timedelta(minutes=6))
+    assert choose_start_key(client, 1) == ("index-sl1-g2", False)
+    client = _FakeClient([("index-sl1-g1", "SCHEDULED")], age=timedelta(hours=6))
+    assert choose_start_key(client, 1) == ("index-sl1-g1", True)  # it is only late
+
+
 def _expected(storage_location: str, key: str) -> dict[str, Any]:
     return {
         "parameters": {"project": "demo", "storage_location": storage_location, "scope": "all"},
         "idempotency_key": key,
         "timeout": 0,
-        "tags": [START_TAG],
+        "tags": [START_TAG, f"{START_TAG}-{1 if storage_location == 'primary' else 2}"],
         "as_subflow": False,
     }
 

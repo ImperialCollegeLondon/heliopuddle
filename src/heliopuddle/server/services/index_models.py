@@ -7,6 +7,8 @@ from typing import Literal
 
 from heliopuddle.server.schemas.indexing import IndexCounts, IndexScope
 
+NothingToDo = Literal["busy", "in use", "done"]
+
 
 class IndexSummary(IndexCounts):
     """What an index run returns and publishes as a markdown artifact (D13).
@@ -19,11 +21,12 @@ class IndexSummary(IndexCounts):
         scope: ``all`` or ``recent``.
         started_at: when the index started (its first run).
         runs: runs so far.
-        remaining: True if the time limit was reached with work left; the
-            next run continues.
-        nothing_to_do: why the run did nothing, if so: ``busy`` (another run
-            holds the storage location) or ``done`` (one finished the same
-            work while this run waited).
+        next_run: set if the time limit was reached with work left: what the
+            next run gets as ``continues``.
+        nothing_to_do: why the run did nothing, if so: ``busy`` (this
+            index is going on), ``in use`` (something else uses the storage
+            location; a run tries again later) or ``done`` (another run did it
+            while this one waited).
     """
 
     project: str
@@ -31,9 +34,22 @@ class IndexSummary(IndexCounts):
     scope: IndexScope
     started_at: datetime | None = None
     runs: int = 0
-    remaining: bool = False
-    nothing_to_do: Literal["busy", "done"] | None = None
+    next_run: str | None = None
+    nothing_to_do: NothingToDo | None = None
+
+    @property
+    def remaining(self) -> bool:
+        """Whether there is more to do."""
+        return self.next_run is not None
 
 
 class StorageUnavailableError(RuntimeError):
     """The storage location itself stopped answering, so the run stopped before its files."""
+
+
+class StorageEmptyError(RuntimeError):
+    """The storage location is empty although hp knows files there: likely not mounted."""
+
+
+class UnreadableFileError(Exception):
+    """A file's content could not be read; the cause says why."""

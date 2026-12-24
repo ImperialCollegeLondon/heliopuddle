@@ -98,8 +98,9 @@ screenshots at desktop and phone widths, and one run with JavaScript off.
 
 **UI-10 (M6)** The projects home `/` shows a card per readable project (live
 files, bytes, its storage locations and an attention badge from API-17) and a
-"Needs attention" list across those projects, each entry linking to the
-project's Files page with the matching view and storage location.
+"Needs attention" list across those projects: copies, each entry linking to the
+project's Files page with the matching view and storage location, and storage
+locations whose index failed or has problems (UI-17).
 *Verify:* unit tests with a stub client.
 
 **UI-11 (M6)** The project Overview `/projects/{p}` shows key figures (live
@@ -172,6 +173,8 @@ location says in words what indexing is doing (SVC-34): the state, step, share
 done, current file, counts, number of runs, problem files with their reasons,
 the last finished index and what comes next, with a link to the flow run. The
 storage list shows the state of each storage location. Both refresh themselves,
-often while an index runs, and are complete without JavaScript.
+often while an index runs, and are complete without JavaScript. A storage location
+whose index failed, stalled or has problems is in the "Needs attention" lists,
+and a file that could not be read says why on its page.
 *Verify:* UI tests of every state, of the fragment that is refreshed, and of
 withheld errors.

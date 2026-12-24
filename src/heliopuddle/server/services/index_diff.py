@@ -8,6 +8,7 @@ transaction that expects the copy's generation.
 
 from __future__ import annotations
 
+import errno
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -23,11 +24,12 @@ from heliopuddle.server.models import index as index_db
 from heliopuddle.server.models.projects import row_identity
 from heliopuddle.server.schemas import FileState
 from heliopuddle.server.schemas.indexing import IndexCounts
+from heliopuddle.server.services.index_models import UnreadableFileError
 from heliopuddle.server.services.index_names import SYSTEM_USER
 from heliopuddle.server.services.stores import note_resolved_root
 from heliopuddle.storage import StorageLocation
 from heliopuddle.storage.credentials import open_location
-from heliopuddle.storage.location import ListEntry
+from heliopuddle.storage.location import FileInfo, ListEntry
 from heliopuddle.versioning import InvalidVersionError, derive
 
 
@@ -52,9 +54,16 @@ class _CountingReader:
 
 
 class HashingStore(StorageLocation):
-    """Report content actually returned to hash readers, never metadata sizes."""
+    """Report content actually returned to hash readers, and when the store answers."""
 
     on_read: Callable[[int], None] | None = None
+    on_answer: Callable[[], None] | None = None
+
+    def info(self, path: str) -> FileInfo:
+        info = super().info(path)
+        if self.on_answer is not None:
+            self.on_answer()
+        return info
 
     def open_read(self, path: str) -> BinaryIO:
         return cast(BinaryIO, _CountingReader(super().open_read(path), self))
@@ -114,6 +123,9 @@ def observe(store: StorageLocation, entry: ListEntry, *, read: bool = False) -> 
     Returns:
         The observation, or None if the object is gone or changed meanwhile
         (the entry is left for the next run).
+
+    Raises:
+        UnreadableFileError: the store has the object but does not give it.
     """
     if entry.md5 and not read:
         return Observation(entry.size, entry.mtime, entry.md5.lower())
@@ -125,6 +137,8 @@ def observe(store: StorageLocation, entry: ListEntry, *, read: bool = False) -> 
         after = store.info(entry.path)
     except FileNotFoundError:
         return None
+    except Exception as error:
+        raise UnreadableFileError(entry.path) from error
     if after != before:
         return None
     return Observation(before.size, before.mtime, digest.lower())
@@ -152,11 +166,7 @@ def index_new(
     ctx: AppContext, loc: Location, store: StorageLocation, entry: ListEntry, seen_at: datetime
 ) -> Outcome:
     logger = get_run_logger()
-    try:
-        models.validate_path(entry.path)
-    except ValueError:
-        logger.warning("index: skipping invalid path %r", entry.path)
-        return "skipped"
+    models.validate_path(entry.path)  # a problem of this file if it is not valid
     seen = observe(store, entry)
     if seen is None:
         return "skipped"
@@ -192,6 +202,7 @@ def _add_new(
     seen_at: datetime,
     rules: Sequence[VersionRule],
     accept: bool,
+    problem: str | None = None,
 ) -> bool:
     """Record a new file in one transaction; False if one was registered meanwhile."""
     with ctx.write_session() as session:
@@ -212,8 +223,52 @@ def _add_new(
             rules=rules,
             user=SYSTEM_USER,
             seen_at=seen_at,
+            problem=problem,
         )
     return True
+
+
+def flag_unreadable(
+    ctx: AppContext,
+    loc: Location,
+    entry: ListEntry,
+    target: index_db.IndexTarget | None,
+    error: BaseException,
+    seen_at: datetime,
+) -> bool:
+    """Catalogue a file that cannot be read as ``unknown``, so that people see it (SVC-35).
+
+    It then "needs attention" with the reason, and every index tries it again.
+
+    Returns:
+        True if that changed anything.
+    """
+    reason = f"could not be read: {_reason(error)}"
+    if target is None:
+        found = Observation(entry.size, entry.mtime, "")
+        rules = loc.project.versioning
+        if _version_problem(entry.path, rules) is not None:
+            rules = []
+        try:
+            return _add_new(ctx, loc, entry, found, seen_at, rules, False, reason)
+        except models.VersionKindMismatch:
+            return _add_new(ctx, loc, entry, found, seen_at, (), False, reason)
+    if target.problem == reason and (target.copy_size, target.copy_mtime) == (
+        entry.size,
+        entry.mtime,
+    ):
+        return False
+    return _apply(
+        ctx, loc, entry, target,
+        state=FileState.UNKNOWN, seen=None, seen_at=seen_at, problem=reason,
+    )  # fmt: skip
+
+
+def _reason(error: BaseException) -> str:
+    """Why a file cannot be read, without the backend's text: that may name hosts."""
+    if isinstance(error, PermissionError) or getattr(error, "errno", None) == errno.EACCES:
+        return "access denied"
+    return type(error).__name__
 
 
 def _apply(
@@ -226,6 +281,7 @@ def _apply(
     seen: Observation | None,
     seen_at: datetime,
     new_file_hash: bool = False,
+    problem: str | None = None,
 ) -> bool:
     """Apply one copy change, guarded by what was read (generation, state, file).
 
@@ -249,7 +305,10 @@ def _apply(
             seen_at=seen_at,
             new_file_hash=new_file_hash,
             user=SYSTEM_USER,
+            problem=problem,
         )
+        if seen is not None and not target.file_hash and not new_file_hash:
+            index_db.set_first_hash(session, target.file_id, seen.md5, seen.size)
     return True
 
 
@@ -310,7 +369,7 @@ def index_recheck(
     target: index_db.IndexTarget,
     seen_at: datetime,
 ) -> Outcome:
-    """Re-check a ``pending`` copy never observed in this root (SVC-12).
+    """Re-check a ``pending`` copy never observed in this root (SVC-12), or an unreadable one.
 
     The object is read (never a backend md5) and compared with the file's
     kept hash and size: both match → ``available``, else ``unknown``. The

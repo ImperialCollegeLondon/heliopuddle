@@ -135,6 +135,10 @@ class FileStorageLocationRead(BaseModel):
         description="When the file arrived in this storage location: first recorded there, "
         "or last copied or moved there by a rule (absent from older servers)",
     )
+    problem: str | None = Field(
+        default=None,
+        description="Why the last index could not read an unknown copy; the next tries again",
+    )
     updated_at: datetime
 
 

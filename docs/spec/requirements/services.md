@@ -68,9 +68,9 @@ no longer in config, and the per-storage-location deployments of earlier
 releases, are deleted on start; a schedule paused in Prefect stays paused.
 On start a run is submitted for each active storage location that has no
 `last_full_at` (adoption) or has an unfinished index. A run holds
-`hp_concurrency("storage-location:<p>:<sl>")`; one that finds it busy waits,
-and ends well without doing anything if it stays busy or the work was done
-meanwhile. Each run returns the counts so far and publishes them as a Prefect
+`hp_concurrency("storage-location:<p>:<sl>")`; one that cannot get it for a
+minute ends well and one run tries again 5 minutes later. A run ends at once if
+the index is going on already. Each run returns the counts so far and publishes them as a Prefect
 markdown artifact.
 *Verify:* unit tests (deployment, schedules); tests with a real Prefect API
 (schedules and parameters registered, old deployments deleted, a paused
@@ -101,7 +101,8 @@ storage locations share one; every submission passes explicit parameters.
 test with a real Prefect API.
 
 **SVC-14 (M3, amended M7B)** A file skipped because it was modified within
-`settle_time` is picked up by the next index, whatever its mtime.
+`settle_time` is picked up by the next index, whatever its mtime. An mtime further
+in the future than `settle_time` is not waited for.
 *Verify:* unit test.
 
 **SVC-15 (M3, amended M7B)** Failure semantics: an expected incomplete delete
@@ -127,7 +128,7 @@ in SQL without loading every member.
 **SVC-18 (M3)** Concurrent first starts are idempotent: concurrency-limit
 creation tolerates conflicts by re-reading; index runs on start are submitted with a
 Prefect idempotency key per storage location and generation, so racing starts
-create one run.
+create one run. A run that a killed server left about to start does not count.
 *Verify:* unit tests with racing probes; integration test with two processes.
 
 **SVC-04 (M4, amended M6A)** Match criteria select exactly the expected
@@ -197,7 +198,8 @@ none does, the next run is the next scheduled one. The position is saved every
 few seconds after the last settled file, so no run repeats another's work, also
 after a killed process, and every run gets further. An index keeps its start
 over all its runs and looks for removals only when everything was listed. A
-storage location has at most one unfinished index, which any run continues.
+storage location has at most one unfinished index, continued by one run at a
+time: runs that come late, twice or meanwhile do nothing.
 *Verify:* each limit of a rule run separately and combined; index runs that
 stop after every file, between any two steps and after a crash, giving the same
 result as a single run without reading a file twice; late-arriving work; no
@@ -322,7 +324,7 @@ full.
 
 **SVC-34 (M7B)** **Indexing says what it is doing.** `index_progress` holds,
 a few seconds old at most, the state of a storage location's index (never,
-running, waiting for its next run, stalled, failed, finished), its step,
+running, waiting for its next run, stalled, retrying, failed, finished), its step,
 position, counts, runs, problems, flow run and error, and the result of the
 last finished one. The API returns it with the schedules and the next time. An
 unfinished index whose progress was not saved for 5 minutes is `stalled`. The
@@ -331,12 +333,17 @@ Error texts are left out for users who may not see the backend (AUTH-07).
 *Verify:* unit tests of every state, the estimate, withheld errors, and
 progress saved while one large file is read.
 
-**SVC-35 (M7B)** **A file that fails never stops the index.** A file, folder or
-repair that fails is recorded with its path and reason (the first 100, and the
-total), and the index goes on past it and completes; the next index tries it
-again. After 10 failures in a row the storage location's root is listed: if it
-does not answer, the run fails and the next one starts before those files.
+**SVC-35 (M7B)** **Indexing gets past what fails.** A file, folder or repair
+that fails is recorded with its path and reason (the first 100, and the total),
+and the index goes on past it and completes; the next index tries it again. A
+file that cannot be read is catalogued with an `unknown` copy that keeps the
+reason, so it needs attention in the UI, until an index can read it. A run fails
+if the storage location does not answer, checked after 10 failures in a row and
+before saving a position past a failure, or if it is empty although hp knows
+files there; then no file is flagged or recorded as gone. Prefect tries a failed
+run again 3 times, 5 minutes apart, from the saved position; then the next
+scheduled run continues. A storage location without known files may be empty.
 Database statements are bounded whatever the number of files, and database
 errors carry no parameters.
-*Verify:* unit tests: unreadable files and folders, a storage location that goes
-away midway; Postgres integration test marking 5,000 copies as seen.
+*Verify:* unit tests: unreadable files and folders, names that are not text, a
+storage location that goes away before or midway, is not mounted, or is new; Postgres integration test marking 5,000 copies as seen.

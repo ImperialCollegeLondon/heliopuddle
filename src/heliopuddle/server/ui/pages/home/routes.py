@@ -44,7 +44,11 @@ def index(request: Request, ui: Ui) -> Response:
                     "sls": [s.name for s in summary.storage_locations],
                 }
             )
-            attention.extend(attention_items(summary, ui.files_link(request, p.name)))
+            attention.extend(
+                attention_items(
+                    summary, ui.files_link(request, p.name), ui.storage_link(request, p.name)
+                )
+            )
     summaries = [c["summary"] for c in cards if c["summary"] is not None]
     return ui.render(
         request,

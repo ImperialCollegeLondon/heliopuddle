@@ -2,27 +2,24 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import cast
 
 from cronsim import CronSim
 
 from heliopuddle.config.models import IndexConfig
 from heliopuddle.server.database.orm import IndexProgress, utcnow
+from heliopuddle.server.models.index import index_state
 from heliopuddle.server.schemas.indexing import (
     IndexCounts,
     IndexPhase,
     IndexProblem,
     IndexResult,
     IndexScope,
-    IndexState,
     IndexStatus,
 )
 from heliopuddle.server.services.runs import flow_run_url
 from heliopuddle.settings import Settings
-
-STALLED_AFTER = timedelta(minutes=5)
-"""A run saves its progress every few seconds; after this long without, it is gone."""
 
 
 def index_status(
@@ -52,7 +49,7 @@ def index_status(
             status.recent_folders = config.recent.folders
     if progress is None:
         return status
-    status.state = _state(progress, now)
+    status.state = index_state(progress, now)
     status.last_full_at = progress.last_full_at
     status.run_started_at = progress.run_started_at
     status.updated_at = progress.updated_at
@@ -79,15 +76,6 @@ def index_status(
     return status
 
 
-def _state(progress: IndexProgress, now: datetime) -> IndexState:
-    state = progress.status or ("finished" if progress.last_full_at else "never")
-    if state in ("running", "waiting") and (
-        progress.updated_at is None or now - progress.updated_at > STALLED_AFTER
-    ):
-        return "stalled"
-    return cast(IndexState, state)
-
-
 def _percent(status: IndexStatus, expected: int | None) -> int | None:
     """The share of the files looked at, while nothing says it is a whole or a first index."""
     if status.phase == "prune":
@@ -103,6 +91,9 @@ def next_time(cron: str | None, now: datetime) -> datetime | None:
     """When a cron schedule (UTC) is next due, or None without one."""
     if cron is None:
         return None
+    fields = cron.split()
+    if len(fields) != 5 or ("*/" in fields[2] and fields[4] != "*"):
+        return None  # Prefect reads these differently
     try:
         return next(CronSim(cron, now.astimezone(UTC)))
     except Exception:  # Prefect accepts a few forms that this parser does not

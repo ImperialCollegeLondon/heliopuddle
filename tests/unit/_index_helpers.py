@@ -15,11 +15,13 @@ import pytest
 from heliopuddle.server import models
 from heliopuddle.server.context import AppContext
 from heliopuddle.server.database.orm import IndexProgress, utcnow
-from heliopuddle.server.models.index import IndexPass, get_index_progress
+from heliopuddle.server.models.index import STALLED_AFTER, IndexPass, get_index_progress
 from heliopuddle.server.schemas import FileRead, FileState, IndexCounts
 from heliopuddle.server.services import index_run
+from heliopuddle.server.services.index import index
 from heliopuddle.server.services.index_diff import resolve_location
 from heliopuddle.server.services.index_files import index_files
+from heliopuddle.server.services.index_models import IndexSummary
 from heliopuddle.server.services.index_run import IndexRun
 from heliopuddle.storage.location import ListEntry
 
@@ -86,6 +88,7 @@ def index_entries(
     loc = resolve_location(ctx, "demo", location)
     index_pass = IndexPass(scope="all", started_at=utcnow(), phase="files")
     run = IndexRun(ctx, loc, index_pass, max_run_time=timedelta(hours=1))
+    run.connect()
     run.store.list_files = lambda *a, **k: iter(entries)  # type: ignore[method-assign]
     assert index_files(run)
     return run.counts
@@ -117,9 +120,9 @@ def items_per_run(
     clock = [0.0]
     real = IndexRun.handled
 
-    def handled(self: IndexRun) -> bool:
+    def handled(self: IndexRun, item: str) -> bool:
         clock[0] += 1
-        return real(self)
+        return real(self, item)
 
     monkeypatch.setattr(index_run, "monotonic", lambda: clock[0])
     monkeypatch.setattr(IndexRun, "handled", handled)
@@ -128,3 +131,23 @@ def items_per_run(
         ctx.settings.index_max_run_time = timedelta(seconds=items)
 
     return limit
+
+
+def age_progress(ctx: AppContext) -> None:
+    """Make the last progress of demo/primary so old that its run must be gone."""
+    with ctx.write_session() as session:
+        session.get_one(IndexProgress, 1).updated_at = utcnow() - 2 * STALLED_AFTER
+
+
+def next_run(last: IndexSummary) -> IndexSummary:
+    """The run that ``last`` started."""
+    return index.fn("demo", "primary", last.scope, last.next_run)
+
+
+def run_to_the_end(first: IndexSummary | None = None, limit: int = 50) -> list[IndexSummary]:
+    """Index demo/primary (or go on after ``first``) until nothing remains."""
+    summaries = [next_run(first) if first else index.fn("demo", "primary")]
+    while summaries[-1].remaining:
+        assert len(summaries) < limit, "the index does not get further"
+        summaries.append(next_run(summaries[-1]))
+    return summaries
