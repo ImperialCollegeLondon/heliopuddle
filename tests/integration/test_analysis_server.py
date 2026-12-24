@@ -29,7 +29,8 @@ file_analysis:
 
 
 def _analysis(server: Deployment) -> dict[str, Any]:
-    return httpx.get(f"{server.api_url}/projects/{PROJECT}/analysis", timeout=30).json()
+    url = f"{server.api_url}/projects/{PROJECT}/analysis"
+    return httpx.get(url, params={"all_time": True}, timeout=30).json()
 
 
 @pytest.mark.req("ANA-07", "ANA-08")
@@ -49,6 +50,7 @@ def test_files_are_analysed_after_the_first_index(tmp_path: Path) -> None:
         assert last["runs"] >= 3
         assert last["counts"] == {"analysed": 2, "with_issues": 1, "failed": 1, "skipped": 0}
         assert (totals["gaps"], totals["missing_data"], totals["failed"]) == (1, 1, 1)
+        assert found["undated"]["failed"] == 1  # not readable, and no date in its name
         with httpx.Client(base_url=server.prefect_url, timeout=30) as prefect:
             deployment = prefect.get(f"/deployments/name/{ANALYSIS_DEPLOYMENT}").json()
         assert deployment["global_concurrency_limit"]["limit"] == 1
