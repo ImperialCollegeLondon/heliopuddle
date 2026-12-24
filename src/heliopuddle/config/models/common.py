@@ -42,7 +42,7 @@ def validate_cron(value: str | None) -> str | None:
 
 
 class BatchConfig(BaseModel):
-    """Limits for one rule or index run, checked after each completed file."""
+    """Limits for one rule run, checked after each completed file."""
 
     model_config = ConfigDict(extra="forbid")
 

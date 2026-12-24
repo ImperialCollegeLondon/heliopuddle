@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -18,15 +18,20 @@ class HashReads:
     """Content bytes actually consumed by hash readers in one operation."""
 
     bytes: int = 0
+    on_read: Callable[[int], None] | None = None
 
 
 _reads: ContextVar[HashReads | None] = ContextVar("hash_reads", default=None)
 
 
 @contextmanager
-def count_hash_reads() -> Iterator[HashReads]:
-    """Measure hash reads, including nested repair/verify operations, without counting metadata."""
-    counter = HashReads()
+def count_hash_reads(on_read: Callable[[int], None] | None = None) -> Iterator[HashReads]:
+    """Measure hash reads, including nested repair/verify operations, without counting metadata.
+
+    Args:
+        on_read: called with the size of every chunk, during the read.
+    """
+    counter = HashReads(on_read=on_read)
     token = _reads.set(counter)
     try:
         yield counter
@@ -41,6 +46,8 @@ def md5_stream(stream: BinaryIO, chunk_size: int = CHUNK_SIZE) -> str:
     while chunk := stream.read(chunk_size):
         if counter is not None:
             counter.bytes += len(chunk)
+            if counter.on_read is not None:
+                counter.on_read(len(chunk))
         digest.update(chunk)
     return digest.hexdigest()
 

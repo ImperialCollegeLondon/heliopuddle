@@ -17,6 +17,7 @@ from heliopuddle.server.api import create_api
 from heliopuddle.server.api.files import register as register_api
 from heliopuddle.server.api.health import check as health_api
 from heliopuddle.server.context import AppContext, get_context
+from heliopuddle.server.schemas import IndexStatus
 from heliopuddle.settings import Settings
 
 
@@ -119,8 +120,7 @@ def test_storage_locations_list_and_detail(client: TestClient, store: Path) -> N
         "accept_external_changes": True,
         "active": True,
         "create_root": "auto",
-        "last_full_index_at": None,
-        "last_incremental_index_at": None,
+        "index": IndexStatus().model_dump(mode="json"),
         "quota": None,
         "paths": {"project_subfolder": "", "include": None, "exclude": []},
         "pruning_pending": False,

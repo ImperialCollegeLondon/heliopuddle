@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from heliopuddle.server.context import AppContext
 from heliopuddle.server.schemas import FileState
 from heliopuddle.server.services import verify as verify_mod
-from heliopuddle.server.services.index import index_full
+from heliopuddle.server.services.index import index
 from heliopuddle.server.services.upload import RepairResult, repair_expired
 from heliopuddle.server.services.verify import verify_file
 from heliopuddle.storage import StorageLocation
@@ -76,7 +76,7 @@ def test_url_change_during_an_overwrite_makes_the_client_complete_fail_safely(
     (row,) = rows(ctx)
     assert (row.state, row.token) == (FileState.PENDING, None)
 
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
 
     (row,) = rows(ctx)
     assert (row.state, row.token, row.file_hash) == (FileState.AVAILABLE, None, md5(OLD))
@@ -95,7 +95,7 @@ def test_url_change_during_a_new_upload_then_the_index_adopts_what_was_written(
     put(new, a["write_path"], OLD)  # the client wrote into the new root
 
     assert client.post(f"/uploads/{a['token']}/complete").status_code == 409
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
 
     (row,) = rows(ctx)
     assert (row.state, row.token, row.file_hash) == (FileState.AVAILABLE, None, md5(OLD))
@@ -178,7 +178,7 @@ def test_full_index_removes_a_backup_left_behind_by_a_successful_publish(
     patch_upload(monkeypatch, "_rm", real_rm)
     assert len(temp_files(loc)) == 1
 
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
 
     assert temp_files(loc) == [], "the backup of a finished overwrite is never swept"
     assert store_bytes(loc, PATH) == NEW
@@ -204,7 +204,7 @@ def test_full_index_removes_a_staged_file_written_by_a_client_after_its_reservat
     put(loc, a["write_path"], NEW)  # the zombie's late write
     assert client.post(f"/uploads/{a['token']}/complete").status_code == 409
 
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
 
     assert temp_files(loc) == [], "a staged file with no owner is never swept"
     assert store_bytes(loc, PATH) == OLD

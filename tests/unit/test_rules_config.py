@@ -48,10 +48,10 @@ def test_minimal_rule_and_index_are_bounded_with_working_defaults() -> None:
     assert not rule.options.overwrite and not rule.options.dry_run
     assert not rule.options.update_only_if_newer
     assert rule.match.age == models.AgeCriteria() and rule.match.age.items() == []
-    assert rule.options.batch == cfg.index.batch
-    assert cfg.index.batch.max_files == 100
-    assert cfg.index.batch.max_bytes == 1_000_000_000
-    assert cfg.index.batch.max_duration == timedelta(minutes=30)
+    assert rule.options.batch.max_files == 100
+    assert rule.options.batch.max_bytes == 1_000_000_000
+    assert rule.options.batch.max_duration == timedelta(minutes=30)
+    assert cfg.index.schedule is None and cfg.index.recent is None
     assert cfg.storage_location("archive").quota == 500_000_000_000
     assert models.ProjectConfig.model_validate_json(cfg.model_dump_json()) == cfg
 

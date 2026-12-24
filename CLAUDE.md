@@ -81,8 +81,8 @@ server package with api, database, models (DB access functions), schemas
   `storage_locations`, Python/DB `storage_location`), never bare "location".
 - Per-file work is a Prefect task; flows run tasks over many files. The API
   may call a per-file task inline (e.g. `verify_file` on register).
-  Exception: index flows batch listed entries into one `index_batch` task per
-  `index.batch_size` entries (a project setting, default 1).
+  Exception: the index flow handles files itself, without a task each: it saves
+  its position every few seconds, and the storage pages show its progress.
 - **Storage is generic over fsspec.** Use only the generic fsspec filesystem
   API. Never add backend-specific code (protocol names, backend packages,
   per-backend branches) outside `heliopuddle/storage/backends.py`; a unit test

@@ -7,7 +7,7 @@ locks the file's series row first (as every writer does) and recomputes
 
 Split by responsibility: :mod:`.targets` (what the DB holds), :mod:`.copies`
 (record observations), :mod:`.removal` (gone copies, reset), :mod:`.progress`
-(progress, checkpoints, incremental candidates), :mod:`.prune` (pattern changes)
+(position, counts and last result), :mod:`.prune` (pattern changes)
 and :mod:`.accept`.
 """
 
@@ -20,18 +20,29 @@ from heliopuddle.server.models.index.accept import (
     get_accept_target,
 )
 from heliopuddle.server.models.index.copies import (
+    count_known_copies,
     index_add_file,
     index_set_copy,
+    set_first_hash,
     touch_copies,
 )
 from heliopuddle.server.models.index.progress import (
-    IndexChange,
-    IndexCheckpoint,
+    MAX_PROBLEMS,
+    RETRIES,
+    RETRY_DELAY,
+    STALLED_AFTER,
+    IndexPass,
+    RunMark,
+    finish_index_pass,
     get_index_progress,
-    incremental_candidates,
-    index_checkpoint,
-    record_index_progress,
-    save_index_checkpoint,
+    index_problem_count,
+    index_state,
+    is_carried_on,
+    last_finished,
+    may_continue,
+    save_index_pass,
+    short_error,
+    unfinished_pass,
 )
 from heliopuddle.server.models.index.prune import (
     PruneCandidate,
@@ -45,6 +56,7 @@ from heliopuddle.server.models.index.removal import (
     RemovalCandidate,
     RemoveOutcome,
     copy_awaits_repair,
+    copy_path,
     index_remove_copy,
     removal_candidates,
     reset_observations,
@@ -58,37 +70,49 @@ from heliopuddle.server.models.index.targets import (
 )
 
 __all__ = [
+    "MAX_PROBLEMS",
+    "RETRIES",
+    "RETRY_DELAY",
+    "STALLED_AFTER",
     "AcceptTarget",
     "AmbiguousCopyError",
-    "IndexChange",
-    "IndexCheckpoint",
+    "IndexPass",
     "IndexTarget",
     "NotUnknownError",
     "PruneCandidate",
     "PruneOutcome",
     "RemovalCandidate",
     "RemoveOutcome",
+    "RunMark",
     "accept_copy_record",
     "available_copy_ids",
     "copy_awaits_repair",
+    "copy_path",
+    "count_known_copies",
+    "finish_index_pass",
     "get_accept_target",
     "get_index_progress",
     "get_index_target",
     "get_index_targets",
-    "incremental_candidates",
     "index_add_file",
-    "index_checkpoint",
+    "index_problem_count",
     "index_remove_copy",
     "index_set_copy",
+    "index_state",
+    "is_carried_on",
+    "last_finished",
     "lock_index_target",
+    "may_continue",
     "patterns_unapplied",
     "prune_candidates",
     "prune_copy",
-    "record_index_progress",
     "removal_candidates",
     "reset_observations",
-    "save_index_checkpoint",
+    "save_index_pass",
+    "set_first_hash",
     "set_patterns_applied",
+    "short_error",
     "stale_copies",
     "touch_copies",
+    "unfinished_pass",
 ]

@@ -32,6 +32,7 @@ from heliopuddle.server.database.orm import (
     Series,
     StorageLocation,
 )
+from heliopuddle.server.models.index import touch_copies
 from heliopuddle.server.models.series import _version_order  # pyright: ignore[reportPrivateUsage]
 from heliopuddle.server.schemas import FileState
 
@@ -105,10 +106,9 @@ def test_rule_state_and_index_cursors_round_trip_on_postgres(postgres_url: str) 
             assert file.path == "a" and file.ignored_from_all_rules is False
             progress = session.get_one(IndexProgress, 1)
             assert progress.last_full_at == moment
-            progress.full_started_at = moment
-            progress.full_cursor_path = "a"
-            progress.incremental_cursor_at = moment
-            progress.incremental_cursor_id = 1
+            progress.pass_started_at = moment
+            progress.cursor = "a"
+            progress.counts = {"listed": 1}
             session.add(
                 RuleState(
                     project_id=1,
@@ -124,8 +124,8 @@ def test_rule_state_and_index_cursors_round_trip_on_postgres(postgres_url: str) 
             assert not state.enabled
             assert (state.watermark_at, state.watermark_id) == (moment, 1)
             progress = session.get_one(IndexProgress, 1)
-            assert progress.incremental_cursor_at == moment
-            assert progress.full_cursor_path == "a"
+            assert (progress.pass_started_at, progress.cursor) == (moment, "a")
+            assert progress.counts == {"listed": 1}
     finally:
         engine.dispose()
 
@@ -357,5 +357,53 @@ def test_text_versions_order_byte_wise_and_one_version_only_on_postgres(
 
         with pytest.raises(IntegrityError), engine.begin() as conn:
             conn.execute(text("UPDATE file SET version_number = 1 WHERE path = 't0'"))
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.req("SVC-35")
+def test_any_number_of_copies_can_be_marked_as_seen(postgres_url: str) -> None:
+    # One statement for all of them is more than Postgres parses ("stack depth limit exceeded").
+    count = 20_000
+    seen_at = datetime(2026, 5, 1, tzinfo=UTC)
+    upgrade_to_head(postgres_url)
+    engine = create_engine_for(postgres_url)
+    try:
+        sessions = make_sessionmaker(engine)
+        with sessions.begin() as session:
+            project = Project(name="demo")
+            session.add(project)
+            session.flush()
+            loc = StorageLocation(project_id=project.id, name="primary", url="file:///x")
+            series = Series(project_id=project.id, series_key="p:a")
+            session.add_all([loc, series])
+            session.flush()
+            session.execute(
+                text(
+                    "INSERT INTO file (project_id, series_id, path, name, size, hash, hash_algo,"
+                    " is_latest, created_at, updated_at) SELECT :p, :s, 'f' || n, 'f' || n, 1,"
+                    " 'h', 'md5', false, now(), now() FROM generate_series(1, :n) n"
+                ),
+                {"p": project.id, "s": series.id, "n": count},
+            )
+            session.execute(
+                text(
+                    "INSERT INTO file_storage_location (file_id, storage_location_id, state,"
+                    " generation, arrived_at, updated_at) SELECT id, :sl, 'available', 0, now(),"
+                    " now() FROM file"
+                ),
+                {"sl": loc.id},
+            )
+        with sessions.begin() as session:
+            copies = [
+                (row.id, row.generation)
+                for row in session.execute(
+                    select(FileStorageLocation.id, FileStorageLocation.generation)
+                )
+            ]
+            assert len(copies) == count
+            touch_copies(session, copies, seen_at)
+        with sessions() as session:
+            assert set(session.scalars(select(FileStorageLocation.last_seen_at))) == {seen_at}
     finally:
         engine.dispose()

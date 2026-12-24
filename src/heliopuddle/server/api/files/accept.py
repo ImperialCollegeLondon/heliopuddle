@@ -39,7 +39,7 @@ router = APIRouter()
         404: {"description": "Unknown or deleted file, or unknown storage location"},
         409: {
             "model": StorageLocationIncompleteError,
-            "description": "The copy is not unknown, its object is not in the store, or "
+            "description": "The copy is not unknown, its object is missing or unreadable, or "
             "its md5 is not the ``expected_hash``; "
             f"or {INCOMPLETE}",
         },
@@ -71,6 +71,10 @@ def accept_file(
     except FileNotFoundError:
         raise HTTPException(
             status_code=409, detail=f"file {file_id}: the object is not in the store"
+        ) from None
+    except OSError as e:  # such as a file the index could not read either
+        raise HTTPException(
+            status_code=409, detail=f"file {file_id}: the copy cannot be read ({type(e).__name__})"
         ) from None
     except LookupError as e:
         raise HTTPException(status_code=409, detail=str(e)) from None

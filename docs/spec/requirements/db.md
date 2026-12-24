@@ -22,7 +22,7 @@ failure.
 migration, and `--no-migrate` against an old schema.
 
 **DB-05 (M3)** The schema has `index_progress` (`storage_location_id`
-primary key, `last_full_at`, `last_incremental_at`); the schema matches the
+primary key, `last_full_at`, and the columns of DB-10); the schema matches the
 models on SQLite and Postgres.
 *Verify:* unit test (SQLite); integration test (Postgres).
 
@@ -64,3 +64,12 @@ Upgrading a database with no patterns configured triggers no pruning or
 adoption.
 *Verify:* migration up/down test (the subfolder value survives both ways);
 upgrade test with no patterns, no adoption run.
+
+**DB-10 (M7B)** **`index_progress` holds one unfinished index and the last
+result.** Migration `0006` replaces the full and incremental columns
+([data model](../../design/data-model.md)). An unfinished full index that was
+listing files continues at its position; one in a later step starts again.
+Downgrading forgets the unfinished index and keeps `last_full_at`. The same
+migration adds `file_storage_location.problem`, why the last index could not read
+a copy (SVC-35).
+*Verify:* migration up/down test with each kind of position.

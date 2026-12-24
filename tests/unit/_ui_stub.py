@@ -326,14 +326,14 @@ class StubClient:
         self.calls.append(("list_storage_locations", None))
         return self.storage_locations
 
-    def trigger_index(self, storage_location: str | None = None, mode: str = "full") -> RunInfo:
-        self.calls.append(("trigger_index", (storage_location, mode)))
+    def trigger_index(self, storage_location: str | None = None, scope: str = "all") -> RunInfo:
+        self.calls.append(("trigger_index", (storage_location, scope)))
         if self.action_error is not None:
             raise self.action_error
         return RunInfo(
             flow_run_id=RUN_ID,
             flow_run_url=f"http://prefect/runs/flow-run/{RUN_ID}",
-            deployment=f"index_{mode}/index-{mode}-demo-{storage_location}",
+            deployment="index_storage_location/index-storage-location",
         )
 
     def accept_file(

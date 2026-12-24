@@ -163,8 +163,10 @@ jobs:
         run: docker build -f docker/Dockerfile -t "$HP_E2E_IMAGE" .
       - name: image size
         run: docker image ls "$HP_E2E_IMAGE"
+      # Without --with-deps: the runner image has the libraries, and apt only added
+      # fonts, from a mirror that at times took 15 minutes over 22 MB.
       - name: install Playwright Chromium
-        run: uv run playwright install --with-deps chromium
+        run: uv run playwright install --only-shell chromium
       - name: pytest tests/e2e
         run: uv run pytest tests/e2e --req-report=.reports/req-e2e.json
       - name: upload requirement report

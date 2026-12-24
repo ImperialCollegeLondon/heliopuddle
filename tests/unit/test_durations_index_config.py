@@ -11,8 +11,7 @@ from pydantic import ValidationError
 from heliopuddle.config.models import IndexConfig, ProjectConfig
 from heliopuddle.durations import format_duration, parse_duration
 from heliopuddle.server.services.index_names import (
-    index_deployment_full_name,
-    is_index_deployment_name,
+    index_schedule_slug,
     storage_location_lock,
 )
 
@@ -49,22 +48,22 @@ def test_index_defaults() -> None:
     cfg = ProjectConfig.model_validate(
         {"project": "p", "storage_locations": [{"name": "s", "url": "file:///x"}]}
     )
-    assert cfg.index.batch_size == 1
     assert cfg.index.settle_time == timedelta(seconds=60)
-    assert cfg.index.full_schedule is None
+    assert cfg.index.schedule is None and cfg.index.recent is None
 
 
 @pytest.mark.req("DEP-07")
 @pytest.mark.parametrize(
     ("data", "field"),
     [
-        ({"full_schedule": "not cron"}, "full_schedule"),
-        ({"incremental_schedule": "61 * * * *"}, "incremental_schedule"),
-        ({"batch_size": 0}, "batch_size"),
+        ({"schedule": "not cron"}, "schedule"),
+        ({"recent": {"folders": ["a"], "schedule": "61 * * * *"}}, "schedule"),
+        ({"recent": {"schedule": "0 * * * *"}}, "folders"),
+        ({"recent": {"folders": []}}, "folders"),
         ({"settle_time": "soon"}, "settle_time"),
-        ({"incremental_prefixes": ["a/{project}"]}, "incremental_prefixes"),
-        ({"incremental_prefixes": ["a/{date:}"]}, "incremental_prefixes"),
-        ({"incremental_prefixes": ["../a"]}, "incremental_prefixes"),
+        ({"recent": {"folders": ["a/{project}"]}}, "folders"),
+        ({"recent": {"folders": ["a/{date:}"]}}, "folders"),
+        ({"recent": {"folders": ["../a"]}}, "folders"),
         ({"unknown_key": 1}, "unknown_key"),
     ],
 )
@@ -74,18 +73,34 @@ def test_invalid_index_config(data: dict[str, object], field: str) -> None:
     assert field in str(e.value)
 
 
+@pytest.mark.req("DEP-07")
+@pytest.mark.parametrize(
+    ("old", "advice"),
+    [
+        ("full_schedule", "use index.schedule"),
+        ("incremental_schedule", "index.recent"),
+        ("incremental_prefixes", "use index.recent.folders"),
+        ("batch_size", "remove it"),
+        ("batch", "HELIOPUDDLE_INDEX_MAX_RUN_TIME"),
+        ("retrigger", "remove it"),
+        ("pause_between_runs", "remove it"),
+        ("lock_timeout", "remove it"),
+    ],
+)
+def test_settings_of_earlier_releases_name_their_replacement(old: str, advice: str) -> None:
+    with pytest.raises(ValidationError) as e:
+        IndexConfig.model_validate({old: 1, "settle_time": "60s"})
+    assert "settings of an earlier release" in str(e.value)
+    assert f"index.{old}" in str(e.value) and advice in str(e.value)
+
+
 @pytest.mark.req("SVC-13")
 def test_index_names() -> None:
-    assert index_deployment_full_name("full", 1, 2, "demo", "primary") == (
-        "index_full/index-full-p1-sl2-demo-primary"
-    )
+    assert index_schedule_slug(1, 2, "demo", "primary", "all") == "p1-sl2-demo-primary-all"
     # Names that used to collide differ by their ids.
-    assert index_deployment_full_name("full", 1, 1, "alpha-beta", "primary") != (
-        index_deployment_full_name("full", 2, 2, "alpha", "beta-primary")
+    assert index_schedule_slug(1, 1, "alpha-beta", "primary", "all") != (
+        index_schedule_slug(2, 2, "alpha", "beta-primary", "all")
     )
-    assert is_index_deployment_name("full", "index-full-p1-sl2-demo-primary")
-    assert is_index_deployment_name("full", "index-full-demo-primary")  # older format
-    assert not is_index_deployment_name("full", "index-incremental-p1-sl2-demo-primary")
     assert storage_location_lock("demo", "primary") == "storage-location:demo:primary"
 
 
@@ -102,16 +117,17 @@ def test_index_names() -> None:
 )
 def test_prefix_templates_are_parsed_at_load_time(template: str) -> None:
     with pytest.raises(ValidationError) as e:
-        IndexConfig.model_validate({"incremental_prefixes": [template]})
-    assert "incremental_prefixes" in str(e.value) and template in str(e.value)
+        IndexConfig.model_validate({"recent": {"folders": [template]}})
+    assert "folders" in str(e.value) and template in str(e.value)
 
 
 @pytest.mark.req("DEP-12")
 def test_valid_prefix_templates_still_load() -> None:
     cfg = IndexConfig.model_validate(
-        {"incremental_prefixes": ["science/{date:%Y/%m/%d}", "raw/{date:%Y%j}", "fixed/dir"]}
+        {"recent": {"folders": ["science/{date:%Y/%m/%d}", "raw/{date:%Y%j}", "fixed/dir"]}}
     )
-    assert len(cfg.incremental_prefixes) == 3
+    assert cfg.recent is not None
+    assert len(cfg.recent.folders) == 3 and cfg.recent.lookback == timedelta(days=2)
 
 
 @pytest.mark.req("DEP-12")
@@ -125,9 +141,10 @@ def test_bad_prefix_template_is_a_config_error_naming_file_and_field(tmp_path: P
         "  - name: s\n"
         "    url: file:///x\n"
         "index:\n"
-        "  incremental_prefixes: ['science/{date:%Y/%m']\n"
+        "  recent:\n"
+        "    folders: ['science/{date:%Y/%m']\n"
     )
     with pytest.raises(ConfigError) as e:
         load_project(path)
     message = str(e.value)
-    assert str(path) in message and "incremental_prefixes" in message
+    assert str(path) in message and "folders" in message

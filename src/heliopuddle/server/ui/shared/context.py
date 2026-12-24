@@ -160,6 +160,10 @@ class UiContext:
             }
         return {"projects": projects, "actions": actions, "summary": summary}
 
+    def storage_link(self, request: Request, project: str) -> Callable[[str], str]:
+        """``link(storage_location)`` gives the page of a storage location."""
+        return lambda name: self.url(request, "ui_storage_location", project=project, name=name)
+
     def files_link(self, request: Request, project: str) -> Callable[..., str]:
         """``link(view, storage_location, state)`` gives the Files URL of a project."""
         base = self.url(request, "ui_files", project=project)

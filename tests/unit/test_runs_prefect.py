@@ -24,16 +24,14 @@ def api(ctx: AppContext) -> Iterator[TestClient]:
 @pytest.mark.req("API-10")
 def test_submits_a_scheduled_run_of_the_index_deployment(api: TestClient) -> None:
     with get_client(sync_client=True) as client:
-        flow_id = client.create_flow_from_name("index_incremental")
-        deployment_id = client.create_deployment(
-            flow_id=flow_id, name="index-incremental-p1-sl2-demo-secondary"
-        )
+        flow_id = client.create_flow_from_name("index_storage_location")
+        deployment_id = client.create_deployment(flow_id=flow_id, name="index-storage-location")
 
-    body = {"kind": "index", "storage_location": "secondary", "mode": "incremental"}
+    body = {"kind": "index", "storage_location": "secondary"}
     resp = api.post("/projects/demo/runs", json=body)
     assert resp.status_code == 202, resp.text
     info = resp.json()
-    assert info["deployment"] == "index_incremental/index-incremental-p1-sl2-demo-secondary"
+    assert info["deployment"] == "index_storage_location/index-storage-location"
 
     with get_client(sync_client=True) as client:
         flow_run = client.read_flow_run(info["flow_run_id"])
@@ -48,13 +46,13 @@ def test_missing_deployment_is_a_clear_error(api: TestClient) -> None:
 
     with get_client(sync_client=True) as client:
         try:
-            dep = client.read_deployment_by_name("index_full/index-full-p1-sl1-demo-primary")
+            dep = client.read_deployment_by_name("index_storage_location/index-storage-location")
         except ObjectNotFound:
             pass
         else:
             client.delete_deployment(dep.id)
     with pytest.raises(runs.RunSubmitError, match="not found"):
-        runs.submit_index_run("demo", "primary", "full", project_id=1, storage_location_id=1)
+        runs.submit_index_run("demo", "primary")
     resp = api.post("/projects/demo/runs", json={"kind": "index"})
     assert resp.status_code == 503
-    assert "index_full/index-full-p1-sl1-demo-primary" in resp.json()["detail"]
+    assert "index_storage_location/index-storage-location" in resp.json()["detail"]

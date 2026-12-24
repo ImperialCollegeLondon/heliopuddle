@@ -20,6 +20,7 @@ Status key: **planned**, **in review**, **building**, **paused**, **done**.
 | M6A | Number and text versions; rule ages; alpha hardening | done (alpha-readiness additions in PR) |
 | M7 | Storage locations: SFTP, credentials and rclone | done |
 | M7A | Storage location paths: project subfolder and file patterns | in review |
+| M7B | Simpler indexing | in progress |
 | M8 | File analysis and pipelines | planned |
 | M9 | Post-ingest jobs | planned |
 
@@ -185,20 +186,19 @@ Approved plan: [reviews/m3-plan.md](reviews/m3-plan.md).
 
 In scope:
 
-- `index_full(project, storage_location)` and `index_incremental(project,
-  storage_location, since=None)` flows; listed entries are processed by an
-  `index_batch` task per `index.batch_size` entries (default 1).
+- One `index(project, storage_location, scope)` flow for the whole storage
+  location or its recent folders, in runs of limited time (amended M7B).
 - Diff rules for `accept_external_changes` on and off (see
   [indexing](../design/indexing.md)); unknown files are recorded but never
   latest; any `unknown` copy can be accepted by an operator.
 - Latest eligibility: only live files with a `pending` or `available` copy can
   be latest.
 - Repair of stale `pending` (re-verify) and `deleting` (retry) copies.
-- Deployments per storage location with cron schedules from the project
-  `index` config; adoption by a full index on first start; concurrency per
-  storage location (full waits, incremental skips).
+- One deployment with a cron schedule per storage location from the project
+  `index` config; adoption by an index on first start; one run at a time per
+  storage location.
 - `POST /projects/{p}/runs {kind: index}`; `POST /files/{id}/accept`; index
-  times on storage locations. Client `trigger_index`, `accept_file`.
+  progress on storage locations. Client `trigger_index`, `accept_file`.
 - UI: storage-locations panel with "Index now"; "Accept as is" on unknown
   copies.
 - Storage generic over fsspec: no backend-specific code outside
@@ -220,7 +220,7 @@ End-to-end checks:
 1. A local tree of versioned files is adopted on first start; the UI shows
    every file with the right latest.
 2. A file dropped, changed and deleted directly in the store is picked up
-   (incremental for new/changed, full for removals).
+   by the next index.
 3. With `accept_external_changes: false` a dropped file shows as `unknown`
    and not latest; "Accept as is" makes it `available` and latest.
 4. "Index now" from the UI starts a run visible in Prefect.
@@ -251,7 +251,7 @@ approves its decisions R1-R19:
 | R6 | Modified age uses source-copy mtime, falling back to file creation. Content-date age never matches a file without a content date. |
 | R7 | Latest-flag changes bump each affected file's `updated_at`. |
 | R8 | Incremental rules select changed files/copies and age crossings, using `(updated_at, id)` keysets. First incremental runs behave as full. |
-| R9 | Rule and index runs stop after the current file at the first files/bytes/duration limit: defaults 100, `1GB`, `30m`. Index bytes count only content read for hashing. Persist progress after each batch; retain a full-index chain's start until final removal detection. |
+| R9 | (Rules; for the index amended by I2.) Rule and index runs stop after the current file at the first files/bytes/duration limit: defaults 100, `1GB`, `30m`. Index bytes count only content read for hashing. Persist progress after each batch; retain a full-index chain's start until final removal detection. |
 | R10 | Re-query for remaining work and schedule the same deployment after `pause_between_runs` (default `30s`). `retrigger` defaults true; disabled rules do not retrigger. |
 | R11 | All rule options have defaults. `batch.max_files` replaces `max_files`; a minimal rule needs name, action, source, destination except for delete, and match paths. |
 | R12 | Unsaved one-off specs are validated like config and run through `rule-once` in full mode for one batch, with limits as totals and no retrigger. Configured runs accept only mode and dry run, never config overrides. |
@@ -289,7 +289,7 @@ See [rules](../design/rules.md) and [operations](../design/operations.md).
 into line with its rules, and makes no changes when run again.
 
 - `reconcile(project, verify=False, rules=None)` flow, on demand or on an
-  optional schedule: `index_full` for every storage location, an optional
+  optional schedule: an index of every storage location, an optional
   deep verify, then the enabled rules in full mode until nothing changes.
   Idempotent.
 - `POST /projects/{p}/runs {kind: reconcile, verify?, rules?}`, the client's
@@ -302,7 +302,7 @@ Approved implementation plan: [reviews/m5-plan.md](reviews/m5-plan.md).
 | Decision | Scope |
 |---|---|
 | C1 | One flow run. Each phase loops its index or rule batches inline with their continuation, instead of scheduling successor runs. Batch limits bound each batch, progress is saved per batch, and `pause_between_runs` separates batches. No new queues or tables. |
-| C2 | Phases: (1) `index_full` for every active storage location in config order; (2) optional verify (C4); (3) every enabled rule (YAML and DB switch) in full mode, in config order, ignored files excluded. An optional `rules` list limits phase 3 to those rules: an unknown name is `422`, a named disabled rule is skipped and logged. Phases 1 and 2 always cover every storage location. |
+| C2 | Phases: (1) an index of every active storage location in config order; (2) optional verify (C4); (3) every enabled rule (YAML and DB switch) in full mode, in config order, ignored files excluded. An optional `rules` list limits phase 3 to those rules: an unknown name is `422`, a named disabled rule is skipped and logged. Phases 1 and 2 always cover every storage location. |
 | C3 | The rule phase repeats until a whole pass changes nothing, up to `reconcile.max_rule_passes` (default 3). Still changing after the last pass fails the run, naming the rules that changed things. |
 | C4 | `verify=true` re-hashes every `available` copy with the `verify_file` task, batched, holding the storage-location limit; a mismatch becomes `unknown`. Off by default. |
 | C5 | Changes: index added/changed/removed/repaired/swept; verify copies marked `unknown`; rules copied/moved/deleted and newly conflicted (`unknown`) destinations. Skips are not changes. Per-phase and per-rule counts go to the flow-run log; no artifact. |
@@ -603,7 +603,7 @@ In scope:
 - The index lists only selected files (`excluded` count) and never descends
   into directories that an exclude covers or no include could reach.
 - Changed patterns prune the catalogue (hard delete, never the store) in the
-  first phase of an adoption `index_full`, with a `pruned` count; widening
+  first step of an index, with a `pruned` count; widening
   adopts the newly included files in the same run.
 - API `422` for register, upload reserve and overwrite at unselected paths;
   `paths` in the storage-location record; a client pre-check and the same in
@@ -635,6 +635,25 @@ End-to-end checks:
 5. A copy rule from primary into a `*.cdf`-only archive copies only `.cdf`
    files; one into a `paths.project_subfolder` mirror still behaves as in M7.
 6. The Docker image and the Prefect runs show the new summary counts.
+
+## M7B: Simpler indexing
+
+**Goal:** indexing a large store finishes, whatever it meets, without tuning,
+and anyone can see how far it is.
+
+Requirements: SVC-34, SVC-35, UI-17, DB-10; amended: SVC-03, SVC-08, SVC-09,
+SVC-13, SVC-14, SVC-15, SVC-23, API-10, CLI-07, DEP-07, UI-07.
+Plan: [reviews/indexing-overhaul-plan.md](reviews/indexing-overhaul-plan.md).
+
+| # | Topic | Decision |
+|---|---|---|
+| I1 | One index | The full and incremental indexes are one. Every index lists, compares and finds removals; `scope: recent` limits it to the `index.recent` folders |
+| I2 | Runs | At most `HELIOPUDDLE_INDEX_MAX_RUN_TIME` (15m, global), then the next run at once while work remains. No limits by files or bytes, and no settings per project |
+| I3 | Deployment | One deployment; a schedule per storage location carries the parameters |
+| I4 | Position | Saved every few seconds after the last settled file; continuing never lists or reads the same again; the listing is not walked twice |
+| I5 | Failures | A file that fails is recorded and passed; the storage location is checked after 10 failures in a row; no Prefect task per file or batch |
+| I6 | Progress | In `index_progress`, returned by the API and shown on the storage pages; Prefect is only for the details |
+| I7 | Old settings | Refused at startup, naming the new ones; no silent aliases |
 
 ## M8: File analysis and pipelines
 
@@ -698,18 +717,18 @@ End-to-end checks:
 
 | # | Topic | Decision |
 |---|---|---|
-| D1 | Task granularity | Index flows run one `index_batch` task per `index.batch_size` listed entries (project setting, default 1) |
+| D1 | Task granularity | Amended by I5: no tasks per file or batch |
 | D2 | Unknown files | In a location that does not accept external changes, a never-seen file gets a file row and an `unknown` copy |
 | D3 | Latest eligibility | Only live files with at least one `pending` or `available` copy can be latest |
 | D4 | Accept | Any `unknown` copy can be accepted as is: re-hashed, file hash/size updated, copy `available` |
 | D5 | Settle time | Files modified within `index.settle_time` (60s) are skipped until the next run |
 | D6 | Hashing | md5; native md5 from the backend where available, else read |
-| D7 | Incremental | mtime after watermark minus overlap; optional date-templated prefixes with lookback; no removals |
+| D7 | Incremental | Amended by I1: `scope: recent`, date-templated folders with lookback |
 | D8 | System user | `heliopuddle:index` for created_by/updated_by written by the indexer |
-| D9 | Deployments | `index-full-p<pid>-sl<slid>-<p>-<sl>` and `index-incremental-p<pid>-sl<slid>-<p>-<sl>` (SVC-13), cron from config; stale ones removed on start |
-| D10 | Adoption | First start submits `index_full` for storage locations never fully indexed |
-| D11 | Concurrency | `storage-location:<p>:<sl>` limit; full waits, incremental skips when busy |
-| D12 | Repair | Stale `pending` re-verified, stale `deleting` retried by the full index |
+| D9 | Deployments | One, with a schedule per storage location and scope (I3); stale schedules and the old deployments removed on start |
+| D10 | Adoption | Start submits an index of storage locations never fully indexed or with an unfinished index |
+| D11 | Concurrency | `storage-location:<p>:<sl>` limit; a run waits, and ends without work if it stays busy |
+| D12 | Repair | Stale `pending` re-verified, stale `deleting` retried by the index |
 | D13 | Run summary | Counts returned and published as a Prefect markdown artifact; progress saved only on success |
 | D14 | Run endpoint | `POST /projects/{p}/runs {kind: index}` → `202 {flow_run_id, flow_run_url}` |
 
@@ -825,9 +844,9 @@ Approved plan: [reviews/m7a-plan.md](reviews/m7a-plan.md).
 | P3 | Which path | The project path, also with a `project_subfolder` (`upload_mirror/**/*.cdf`) |
 | P4 | Pruned records | Hard delete of the copy row; a file with no copy rows left goes too (history included), latest recomputed; nothing in any store is touched |
 | P5 | Last copy | Pruned like any other, with a warning counting files removed entirely; widening later re-adopts them as new files without old metadata |
-| P6 | When pruning runs | A pattern hash change at config sync drops index progress (not copy observations) and rule watermarks, so the adoption `index_full` prunes first (bounded, checkpointed, under the storage-location lock), then adopts; no new flow |
+| P6 | When pruning runs | A pattern hash change at config sync drops index progress (not copy observations) and rule watermarks, so the index submitted on start prunes first (bounded, checkpointed, under the storage-location lock), then adopts; no new flow |
 | P7 | Applied hash | `patterns_applied_hash` set only when a prune phase completes with nothing skipped; index identity includes the pattern hash |
-| P8 | Owned copies | Live token, `pending`, `overwriting` or `deleting`: skipped (counted), retried by the next full index |
+| P8 | Owned copies | Live token, `pending`, `overwriting` or `deleting`: skipped (counted), retried by the next index |
 | P9 | Index listing | Unselected files dropped before batching (`excluded`); excluded or unreachable directories not descended into; temp files matched by the path they stand for |
 | P10 | One predicate | `PathSettings.selects` replaces every "can this path live here?" check; only the path mapping knows the subfolder; outside the subfolder reads as gone, excluded is merely ignored |
 | P11 | API | `422` on register, reserve and overwrite for unselected paths; reads, deletes and metadata edits keep working; the record carries `paths` |

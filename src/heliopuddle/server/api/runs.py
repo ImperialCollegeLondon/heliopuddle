@@ -40,7 +40,8 @@ def removes_copies(spec: RuleSpec) -> bool:
             "or a reconcile is already unfinished"
         },
         422: {
-            "description": "Invalid one-off specification, unsupported run overrides "
+            "description": "Invalid one-off specification, unsupported run overrides, "
+            "a recent index without index.recent "
             "or unknown reconcile rule names"
         },
         503: {"description": "The deployment is missing or Prefect is unreachable"},
@@ -55,7 +56,7 @@ def submit_run(
 ) -> RunInfo:
     """Submit a validated run without waiting for it.
 
-    Index requests retain their first-storage-location/full defaults.
+    Index requests default to the first storage location and to all of it.
     Configured rules accept only mode and dry run; one-offs validate complete
     unsaved specs, including this project's storage-location references. A
     one-off that can remove or replace copies (delete, move or overwrite) also
@@ -87,16 +88,10 @@ def submit_run(
             raise HTTPException(
                 status_code=409, detail=f"storage location {name!r} in {project!r} is inactive"
             )
-        project_id, storage_location_id = row.project_id, row.id
+    if body.scope == "recent" and cfg.index.recent is None:
+        raise HTTPException(status_code=422, detail=f"project {project!r} sets no index.recent")
     try:
-        return runs.submit_index_run(
-            project,
-            name,
-            body.mode,
-            project_id=project_id,
-            storage_location_id=storage_location_id,
-            settings=ctx.settings,
-        )
+        return runs.submit_index_run(project, name, body.scope, settings=ctx.settings)
     except runs.RunSubmitError as e:
         raise HTTPException(status_code=503, detail=str(e)) from None
 

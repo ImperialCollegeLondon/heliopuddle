@@ -1,50 +1,50 @@
-"""The state of one index run: listing, change candidates and batch bookkeeping.
+"""One index run: its time limit, its saved position and its problems (SVC-23, SVC-35).
 
-``IndexRun`` is driven by the flows in ``index.py``; it runs the
-``index_batch`` task over listed entries and keeps the checkpoint
-(docs/design/indexing.md).
+``IndexRun`` is what the steps of an index share (``index_files.py`` and
+``index_finish.py``); the flow in ``index.py`` drives them. See
+docs/design/indexing.md.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, time, timedelta
-from itertools import islice
+from time import monotonic
+from typing import Literal
 
 from prefect import get_run_logger
 
-from heliopuddle.server import models
 from heliopuddle.server.context import AppContext
+from heliopuddle.server.database.orm import utcnow
 from heliopuddle.server.models import index as index_db
-from heliopuddle.server.services.batches import BatchBudget
-from heliopuddle.server.services.index_diff import NOT_DIFFED, Location
-from heliopuddle.server.services.index_models import (
-    IndexBatchError,
-    IndexBatchResult,
-    IndexEntry,
-    IndexSummary,
-)
-from heliopuddle.server.services.index_names import IndexMode
-from heliopuddle.server.services.index_tasks import index_batch
-from heliopuddle.storage import StorageLocation
-from heliopuddle.storage.location import TEMP_SUFFIX, ListEntry
+from heliopuddle.server.schemas.indexing import IndexPhase
+from heliopuddle.server.services.index_diff import HashingStore, Location
+from heliopuddle.server.services.index_models import StorageEmptyError, StorageUnavailableError
+from heliopuddle.storage.credentials import open_location
+from heliopuddle.storage.paths import StorageRootMissingError
+
+SAVE_EVERY_S = 5.0
+"""How often progress is saved, so at most this much work is ever repeated."""
+LOG_EVERY_S = 60.0
+CHECK_STORAGE_AFTER = 10
+"""Failures in a row before the storage location itself is checked."""
 
 
-def expand_prefixes(templates: Sequence[str], now: datetime, lookback: timedelta) -> list[str]:
-    """Expand ``incremental_prefixes`` templates into the prefixes to list (D7).
+def expand_folders(templates: Sequence[str], now: datetime, lookback: timedelta) -> list[str]:
+    """Expand ``index.recent.folders`` templates into the folders to list (D7).
 
     Each ``{date:<strftime>}`` template is formatted for every UTC day from
-    ``now`` back to ``now - lookback`` (inclusive). Duplicates and prefixes
-    inside another prefix are dropped. No templates means the whole storage
+    ``now`` back to ``now - lookback`` (inclusive). Duplicates and folders
+    inside another one are dropped. No templates means the whole storage
     location (``[""]``).
 
     Args:
         templates: e.g. ``["science/{date:%Y/%m/%d}"]``.
-        now: the listing start time.
+        now: when the index started.
         lookback: how far back to expand.
 
     Returns:
-        Sorted relative prefixes without leading or trailing ``/``.
+        Relative folders without leading or trailing ``/``, in listing order.
     """
     if not templates:
         return [""]
@@ -57,284 +57,226 @@ def expand_prefixes(templates: Sequence[str], now: datetime, lookback: timedelta
         day -= timedelta(days=1)
     expanded = {t.format(date=d).strip("/") for t in templates for d in days}
     kept: list[str] = []
-    for prefix in sorted(expanded):
-        if not any(k == "" or prefix == k or prefix.startswith(k + "/") for k in kept):
-            kept.append(prefix)
+    for folder in sorted(expanded, key=lambda value: value.split("/")):
+        if not any(k == "" or folder == k or folder.startswith(k + "/") for k in kept):
+            kept.append(folder)
     return kept
 
 
-def _listing(store: StorageLocation, prefixes: Sequence[str]) -> Iterator[ListEntry]:
-    for prefix in sorted(prefixes, key=lambda value: tuple(value.split("/"))):
-        yield from store.list_files(prefix)
-
-
-def _path_order(path: str) -> tuple[tuple[int, str], ...]:
-    """Files of each directory precede its name-ordered subdirectories."""
-    parts = path.split("/")
-    return (*((1, part) for part in parts[:-1]), (0, parts[-1]))
-
-
 class IndexRun:
+    """A run of the unfinished index ``index_pass``, for at most ``max_run_time``."""
+
     def __init__(
-        self, ctx: AppContext, loc: Location, mode: IndexMode, checkpoint: index_db.IndexCheckpoint
+        self,
+        ctx: AppContext,
+        loc: Location,
+        index_pass: index_db.IndexPass,
+        *,
+        max_run_time: timedelta,
+        flow_run_id: str | None = None,
     ) -> None:
-        self.ctx, self.loc, self.checkpoint = ctx, loc, checkpoint
-        self.mode: IndexMode = mode
-        self.store = loc.store
-        # Copies and candidates are judged by the patterns alone: a path outside a
-        # changed project_subfolder is handled by its own reset (STO-23, SVC-12).
+        self.ctx, self.loc, self.index_pass = ctx, loc, index_pass
+        self.counts = index_pass.counts
+        self.position = index_pass.cursor
+        self._handled = index_pass.cursor
+        # Copies are judged by the patterns alone: a path outside a changed
+        # project_subfolder is handled by its own reset (STO-23, SVC-12).
         self.patterns = loc.config.paths.patterns_only
-        self.budget = BatchBudget(loc.project.index.batch)
-        self.summary = IndexSummary(
-            project=loc.project.project,
-            storage_location=loc.config.name,
-            mode=mode,
-            started_at=checkpoint.started_at,
+        self.mark = index_db.RunMark(
+            started_at=utcnow(),
+            flow_run_id=flow_run_id,
+            identity=loc.config.identity,
+            resolved_root=loc.resolved_root,
         )
-        self.failed: list[str] = []
-        self.deferred: set[str] = set()
-        self.prefixes = (
-            expand_prefixes(
-                loc.project.index.incremental_prefixes,
-                checkpoint.started_at,
-                loc.project.index.incremental_lookback,
-            )
-            if mode == "incremental"
+        recent = loc.project.index.recent
+        self.folders = (
+            expand_folders(recent.folders, index_pass.started_at, recent.lookback)
+            if index_pass.scope == "recent" and recent is not None
             else [""]
         )
+        self._deadline = monotonic() + max_run_time.total_seconds()
+        self._saved = self._logged = monotonic()
+        self._position_due = False  # saved during a read, so with the position before it
+        self._worked = False
+        self._failures_in_a_row = self._problems_in_a_row = 0
+        index_pass.runs += 1
 
-    def save(self) -> None:
-        if not self.failed and not self.summary.repair_failed:
-            with self.ctx.write_session() as session:
-                index_db.save_index_checkpoint(
-                    session,
-                    self.loc.storage_location_id,
-                    self.mode,
-                    self.checkpoint,
-                    expected_identity=self.loc.config.identity,
-                    expected_root=self.loc.resolved_root,
-                )
+    def connect(self) -> None:
+        """Open the store and see that it is there.
 
-    def batch_size(self) -> int:
-        maximum = self.budget.limits.max_files
-        return min(
-            self.loc.project.index.batch_size,
-            max(1, maximum - self.budget.files)
-            if maximum is not None
-            else self.loc.project.index.batch_size,
-        )
+        Raises:
+            StorageUnavailableError: it does not answer.
+            StorageEmptyError: see :meth:`require_files`.
+        """
+        try:
+            self.store = open_location(self.loc.config, HashingStore)
+            self.store.fs.invalidate_cache()  # an earlier run in this process
+        except Exception as error:
+            raise self._unavailable(error) from error
+        self.store.on_read = self.on_read
+        self.store.on_answer = self.succeeded
+        self.require_files()
 
-    def batch(
-        self, entries: list[IndexEntry], changes: dict[str, index_db.IndexChange] | None = None
-    ) -> None:
-        state = index_batch(
-            self.loc.project.project,
-            self.loc.config.name,
-            entries,
-            self.mode,
-            self.checkpoint.started_at,
-            batch_limits=self.budget.remaining(),
-            return_state=True,
-        )
-        if not state.is_completed():
-            get_run_logger().error("index_batch from %s failed: %s", entries[0].path, state.message)
-            self.failed.append(entries[0].path)
-            error = state.result(raise_on_failure=False)
-            if isinstance(error, IndexBatchError):
-                self.budget.files += error.counts.processed
-                self.budget.bytes += error.counts.hashed_bytes
-            else:
-                self.budget.files += len(entries)
+    # --- the storage location itself ----------------------------------------------
+
+    def require_files(self) -> None:
+        """See that the store holds anything, if hp knows files there.
+
+        A store that is not mounted looks like one whose files are all gone.
+
+        Raises:
+            StorageUnavailableError: it does not answer.
+            StorageEmptyError: it is empty.
+        """
+        try:
+            if self.store.check_root():
+                return
+        except Exception as error:
+            self.storage_failed(error)
             return
-        result: IndexBatchResult = state.result()
-        self.summary.add(result)
-        self.summary.listed += result.processed
-        self.budget.files += result.processed
-        self.budget.bytes += result.hashed_bytes
-        self.deferred.update(result.deferred_paths)
-        if result.cursor_path is not None:
-            if changes is None:
-                self.checkpoint.path = result.cursor_path
-            else:
-                self.checkpoint.cursor = changes[result.cursor_path].cursor
+        if known := self._known_copies():
+            raise StorageEmptyError(
+                f"storage location {self._name} is empty, but {known} files are known there: "
+                "is it mounted? If it really is empty, put any file in it and index it again"
+            )
+
+    def storage_failed(self, error: Exception) -> None:
+        """Handle an error of the store's root: harmless if it was never used.
+
+        Raises:
+            StorageUnavailableError: unless the root does not exist yet and hp
+                knows no files there.
+        """
+        if not isinstance(error, StorageRootMissingError) or self._known_copies():
+            raise self._unavailable(error) from error
+
+    @property
+    def _name(self) -> str:
+        return f"{self.loc.project.project}/{self.loc.config.name}"
+
+    def _known_copies(self) -> int:
+        with self.ctx.sessionmaker() as session:
+            return index_db.count_known_copies(session, self.loc.storage_location_id)
+
+    def _unavailable(self, error: Exception) -> StorageUnavailableError:
+        return StorageUnavailableError(
+            f"storage location {self._name} does not answer: {index_db.short_error(error)}"
+        )
+
+    # --- time -------------------------------------------------------------------
+
+    def out_of_time(self) -> bool:
+        """Whether to stop now. Never before something was handled: every run gets further."""
+        return self._worked and monotonic() >= self._deadline
+
+    # --- progress ---------------------------------------------------------------
+
+    def handled(self, item: str) -> bool:
+        """Note that everything up to ``item`` was handled. True if :attr:`position` is there.
+
+        It stays behind while failures follow each other: if the storage location
+        turns out not to answer, the items that failed for that reason must be
+        tried again.
+        """
+        self._worked = True
+        self._handled = item
+        if self._failures_in_a_row == 0:
+            self.position = item
+        return self.position == item
+
+    def save_due(self) -> bool:
+        """Whether it is time to :meth:`save` again, now that an item was handled."""
+        return self._position_due or self._is_old()
+
+    def _is_old(self) -> bool:
+        return monotonic() - self._saved >= SAVE_EVERY_S
+
+    def save(
+        self,
+        status: Literal["running", "waiting", "retrying", "failed"] = "running",
+        error: str | None = None,
+    ) -> None:
+        """Save the position and counts, and log them once a minute.
+
+        A run that fails while failures follow each other leaves the position
+        before them: they are tried again, so they are not counted yet.
+        """
+        if status in ("retrying", "failed"):
+            self.index_pass.forget_problems(self._problems_in_a_row)
+            self._failures_in_a_row = self._problems_in_a_row = 0
+        with self.ctx.write_session() as session:
+            index_db.save_index_pass(
+                session, self.loc.storage_location_id, self.index_pass, self.mark, status, error
+            )
+        self._saved = monotonic()
+        self._position_due = False
+        if self._saved - self._logged >= LOG_EVERY_S:
+            self._logged = self._saved
+            counts = self.counts
+            get_run_logger().info(
+                "%s: %d files checked, %d added, %d changed, %d failed; at %s",
+                self.index_pass.phase, counts.listed, counts.added, counts.changed,
+                counts.failed, self.index_pass.cursor or "the start",
+            )  # fmt: skip
+
+    def on_read(self, size: int) -> None:
+        """Count bytes read while a file is hashed (outside any transaction).
+
+        So a large file shows as progress too. The position still is before it.
+        """
+        self.counts.hashed_bytes += size
+        if self._is_old():
+            self.save()
+            self._position_due = True
+
+    # --- problems ---------------------------------------------------------------
+
+    def succeeded(self) -> None:
+        """The storage location answers: failures so far are the files' own."""
+        if self._failures_in_a_row:
+            self._failures_in_a_row = self._problems_in_a_row = 0
+            self.position = self._handled
+
+    def confirm_storage(self) -> None:
+        """If the last items failed, see whether the storage location itself answers.
+
+        Raises:
+            StorageUnavailableError: it does not, so the fault is not in the files.
+        """
+        if not self._failures_in_a_row:
+            return
+        try:
+            self.store.check_root()
+        except Exception as error:
+            raise self._unavailable(error) from error
+        self.succeeded()
+
+    def start_phase(self, phase: IndexPhase) -> None:
+        """Move on to the next step."""
+        self.confirm_storage()
+        self.index_pass.phase, self.index_pass.cursor = phase, ""
+        self.position = self._handled = ""
         self.save()
 
-    def prepare(
-        self,
-        entry: ListEntry,
-        target: index_db.IndexTarget | None = None,
-        *,
-        changed: bool = False,
-    ) -> IndexEntry | None:
-        settling = (
-            entry.mtime is not None
-            and entry.mtime > self.checkpoint.started_at - self.loc.project.index.settle_time
-        )
-        is_temp = entry.path.endswith(TEMP_SUFFIX)
-        if is_temp:
-            return IndexEntry.from_listing(entry).model_copy(
-                update={
-                    "temp": self.mode == "full" and not settling,
-                    "skip": self.mode != "full" or settling,
-                }
-            )
-        if settling:
-            if self.mode == "full":
-                return IndexEntry.from_listing(entry, touch_only=True)
-            return IndexEntry.from_listing(entry).model_copy(update={"skip": True})
-        if (
-            not changed
-            and self.mode == "incremental"
-            and self.checkpoint.since is not None
-            and entry.mtime is not None
-            and entry.mtime <= self.checkpoint.since
-            and target is not None
-            and target.copy_id is not None
-        ):
-            self.summary.listed += 1
-            return None
-        return IndexEntry.from_listing(entry)
+    def pause(self) -> None:
+        """Stop here: the next run continues."""
+        self.confirm_storage()
+        self.index_pass.cursor = self.position
+        self.save("waiting")
 
-    def changes(self, limit: int) -> list[index_db.IndexChange]:
-        with self.ctx.sessionmaker() as session:
-            return index_db.incremental_candidates(
-                session,
-                self.loc.storage_location_id,
-                since=self.checkpoint.since,
-                through=self.checkpoint.started_at,
-                after=self.checkpoint.cursor,
-                prefixes=self.prefixes,
-                limit=limit,
-            )
+    def problem(self, path: str, error: BaseException | str) -> None:
+        """Record a file or folder that failed, and go on: it must not stop the index (SVC-35).
 
-    def changed_files(self) -> bool:
-        """Return True only when DB work remains after this run's budget."""
-        while True:
-            candidates = self.changes(self.batch_size())
-            if not candidates:
-                self.checkpoint.path = ""
-                return False
-            last = candidates[-1]
-            if self.budget.exhausted:
-                return True
-            entries: list[IndexEntry] = []
-            # An unselected file is never hashed or changed (SVC-31); it only moves the cursor.
-            candidates = [c for c in candidates if self.patterns.selects(c.path)]
-            if not candidates:
-                self.checkpoint.cursor = last.cursor
-                continue
-            for candidate in candidates:
-                try:
-                    info = self.store.info(candidate.path)
-                except FileNotFoundError:
-                    entries.append(IndexEntry(path=candidate.path, size=0, skip=True))
-                    continue
-                entry = self.prepare(ListEntry(candidate.path, info.size, info.mtime), changed=True)
-                assert entry is not None
-                entries.append(entry)
-            self.batch(entries, {candidate.path: candidate for candidate in candidates})
-            if self.failed:
-                return False
-
-    def unseen(
-        self, entry: ListEntry, target: index_db.IndexTarget | None, *, late: bool = False
-    ) -> bool:
-        if entry.path in self.deferred:
-            return False
-        if (
-            target is not None
-            and target.last_seen_at is not None
-            and target.last_seen_at >= self.checkpoint.started_at
-            and target.copy_size == entry.size
-            and target.copy_mtime == entry.mtime
-        ):
-            return False
-        if late:
-            if entry.path.endswith(TEMP_SUFFIX) or (
-                entry.mtime is not None
-                and entry.mtime > self.checkpoint.started_at - self.loc.project.index.settle_time
-            ):
-                return False
-            try:
-                models.validate_path(entry.path)
-            except ValueError:
-                return False
-            if target is not None and (
-                target.op_token is not None
-                or (target.copy_state in NOT_DIFFED and not target.awaits_recheck)
-            ):
-                return False
-            if (
-                self.mode == "incremental"
-                and self.checkpoint.since is not None
-                and entry.mtime is not None
-                and entry.mtime <= self.checkpoint.since
-                and target is not None
-                and target.copy_id is not None
-            ):
-                return False
-        return True
-
-    def _selected(self, entries: Iterator[ListEntry], *, count: bool) -> Iterator[ListEntry]:
-        """Drop listed files the storage location does not select, counting them (SVC-31)."""
-        for entry in entries:
-            if self.store.selects(entry.path):
-                yield entry
-            elif count:
-                self.summary.excluded += 1
-
-    def entries(
-        self, cursor: str = "", *, count: bool = True
-    ) -> Iterator[tuple[ListEntry, index_db.IndexTarget | None]]:
-        """Join streamed listing pages to DB observations without per-path queries.
-
-        Files that the storage location does not select are dropped (and counted
-        as ``excluded`` unless ``count`` is False, for the late re-walk).
+        Raises:
+            StorageUnavailableError: after :data:`CHECK_STORAGE_AFTER` failures in a
+                row the storage location does not answer either.
         """
-        listing = self._selected(
-            (
-                entry
-                for entry in _listing(self.store, self.prefixes)
-                if not cursor or _path_order(entry.path) > _path_order(cursor)
-            ),
-            count=count,
-        )
-        while chunk := list(islice(listing, 1000)):
-            with self.ctx.sessionmaker() as session:
-                targets = index_db.get_index_targets(
-                    session,
-                    self.loc.project_id,
-                    self.loc.storage_location_id,
-                    [entry.path for entry in chunk],
-                )
-            for entry in chunk:
-                yield entry, targets.get(entry.path)
+        self._problems_in_a_row += self.index_pass.add_problem(path, error)
+        get_run_logger().warning("index: %s: %s", path, index_db.short_error(error))
+        self._failures_in_a_row += 1
+        if self._failures_in_a_row >= CHECK_STORAGE_AFTER:
+            self.confirm_storage()
 
-    def listing(self) -> bool:
-        """Stream files then directories, stopping at an actual unfinished entry."""
-        batch: list[IndexEntry] = []
-        cursor = self.checkpoint.path or ""
-        for entry, target in self.entries(cursor):
-            if not self.unseen(entry, target):
-                continue
-            prepared = self.prepare(entry, target)
-            if prepared is None:
-                continue
-            if self.budget.exhausted:
-                return True
-            batch.append(prepared)
-            if len(batch) >= self.batch_size():
-                self.batch(batch)
-                batch = []
-        if batch:
-            self.batch(batch)
-        if self.failed:
-            return False
-        # A concurrent writer can insert a path before the cursor, even when
-        # there is no DB row for it yet. Re-walk lazily; never sort/materialise.
-        if any(
-            self.unseen(entry, target, late=True) for entry, target in self.entries(count=False)
-        ):
-            self.checkpoint.path = ""
-            return True
-        return False
+
+Step = Callable[[IndexRun], bool]
+"""A step of an index: returns False if the run's time was up before it was done."""

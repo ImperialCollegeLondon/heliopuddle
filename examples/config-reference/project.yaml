@@ -35,22 +35,14 @@ storage_locations:
                                          # resolved when used (cached 60s)
 
 index:
-  full_schedule: "0 3 * * 0"             # cron: full index, Sundays 03:00
-  incremental_schedule: "*/10 * * * *"   # cron: incremental index every 10 min
-  batch_size: 25                         # listed entries per index_batch task
-  batch:                                 # stop a run after the first limit reached
-    max_files: 5000
-    max_bytes: 50GB
-    max_duration: 1h
-  retrigger: true                        # start a follow-up run while work remains
-  pause_between_runs: 30s                # wait before the follow-up run
-  settle_time: 60s                       # skip files modified more recently
+  schedule: "0 3 * * *"                  # cron (UTC): index everything, daily at 03:00
+  settle_time: 60s                       # leave files modified more recently
   reverify_after: 1h                     # repair stale pending/deleting copies
-  lock_timeout: 1h                       # how long a full index waits for the lock
-  incremental_overlap: 5m                # re-check files just before the watermark
-  incremental_lookback: 2d               # days expanded into incremental_prefixes
-  incremental_prefixes:                  # only list these folders incrementally
-    - "science/{date:%Y/%m/%d}"          # strftime placeholder, one folder per day
+  recent:                                # also index only the recent folders
+    schedule: "*/10 * * * *"             # cron (UTC): every 10 min
+    lookback: 2d                         # how many days back
+    folders:
+      - "science/{date:%Y/%m/%d}"        # strftime placeholder, one folder per day
 
 # --8<-- [start:versioning]
 versioning:                              # the first rule whose paths and pattern match wins

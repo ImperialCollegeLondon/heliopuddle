@@ -1,0 +1,3 @@
+{% import "_macros.html" as m with context %}
+{% for item in items %}{% with sl = item.sl, index = item.index %}{% include "storage/_index_status.html" %}{% endwith %}
+{% endfor %}

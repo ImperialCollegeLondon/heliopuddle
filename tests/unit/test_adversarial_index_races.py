@@ -14,7 +14,7 @@ from heliopuddle.server.services import accept as accept_mod
 from heliopuddle.server.services import index_diff
 from heliopuddle.server.services.accept import NotUnknownError, accept_copy
 from heliopuddle.server.services.delete import delete_file
-from heliopuddle.server.services.index import index_full
+from heliopuddle.server.services.index import index
 from heliopuddle.server.services.verify import verify_file
 from heliopuddle.storage import StorageLocation
 from tests.adversarial import (
@@ -74,7 +74,7 @@ def test_accept_loses_to_an_index_that_already_recorded_the_new_content(
         if not state["fired"]:
             state["fired"] = True
             put(loc, PATH, b"changed again, by another tool")
-            index_full.fn("demo", "primary")
+            index.fn("demo", "primary")
         return result
 
     monkeypatch.setattr(accept_mod, "observe", observe)
@@ -130,7 +130,7 @@ def test_full_index_leaves_an_in_flight_new_upload_alone(
     a = reserve(client, OLD).json()
     put(loc, a["write_path"], OLD[:4])  # a partial object, listed by the index
 
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
     assert summary.added == 0 and summary.removed == 0 and summary.missing == 0
     (row,) = rows(ctx)
@@ -160,7 +160,7 @@ def test_full_index_during_the_publish_window_does_not_mark_the_copy_missing(
 
     def mv(store_: StorageLocation, src: str, dst: str) -> None:
         if dst == PATH and not ran and not store_.exists(PATH):
-            ran.append(index_full.fn("demo", "primary"))
+            ran.append(index.fn("demo", "primary"))
         real_mv(store_, src, dst)
 
     patch_upload(monkeypatch, "_mv", mv)
@@ -185,7 +185,7 @@ def test_full_index_during_a_delete_does_not_touch_the_deleting_copy(
 
     def hook(self: StorageLocation, path: str) -> None:
         if path == PATH:
-            ran.append(index_full.fn("demo", "primary"))
+            ran.append(index.fn("demo", "primary"))
             (row,) = rows(ctx)
             assert (row.state, row.token is not None) == (FileState.DELETING, True)
 
@@ -218,7 +218,7 @@ def test_index_never_adds_a_copy_to_a_file_deleted_while_it_was_hashing(
         return result
 
     monkeypatch.setattr(index_diff, "observe", observe)
-    index_full.fn("demo", "secondary")
+    index.fn("demo", "secondary")
 
     assert state["fired"]
     assert [(c.storage_location, c.state) for c in copies(ctx)] == [("primary", FileState.DELETED)]
@@ -246,7 +246,7 @@ def test_index_adding_a_listed_object_loses_to_a_reservation_of_the_same_path(
         return result
 
     monkeypatch.setattr(index_diff, "observe", observe)
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
     assert state["fired"]
     assert len([c for c in copies(ctx) if not c.deleted]) == 1
     assert_invariants(ctx)

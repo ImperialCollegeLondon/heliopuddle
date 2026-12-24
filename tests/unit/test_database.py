@@ -85,11 +85,11 @@ def test_index_progress_migration_matches_models(tmp_path: Path) -> None:
     engine = create_engine_for(url)
     insp = inspect(engine)
     columns = {c["name"]: c for c in insp.get_columns("index_progress")}
-    assert set(columns) >= {"storage_location_id", "last_full_at", "last_incremental_at"}
+    assert set(columns) >= {"storage_location_id", "last_full_at", "last_result"}
     assert insp.get_pk_constraint("index_progress")["constrained_columns"] == [
         "storage_location_id"
     ]
-    assert columns["last_full_at"]["nullable"] and columns["last_incremental_at"]["nullable"]
+    assert columns["last_full_at"]["nullable"] and columns["last_result"]["nullable"]
     (fk,) = insp.get_foreign_keys("index_progress")
     assert fk["referred_table"] == "storage_location"
     engine.dispose()
@@ -108,10 +108,10 @@ def test_rule_state_and_index_cursors_match_models(tmp_path: Path) -> None:
         insp.get_pk_constraint("rule_state")["constrained_columns"]
     )
     assert {
-        "full_started_at",
-        "full_cursor_path",
-        "incremental_cursor_at",
-        "incremental_cursor_id",
+        "pass_scope",
+        "pass_started_at",
+        "phase",
+        "cursor",
     } <= {c["name"] for c in insp.get_columns("index_progress")}
     assert ["updated_at", "id"] in [i["column_names"] for i in insp.get_indexes("file")]
     engine.dispose()

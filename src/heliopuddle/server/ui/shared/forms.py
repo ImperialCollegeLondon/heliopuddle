@@ -16,7 +16,7 @@ from heliopuddle.server.ui.shared.errors import BadRequestError, CrossSiteError
 
 TRUE_VALUES = frozenset({"1", "on", "true", "yes"})
 RUN_MODES: tuple[Literal["full", "incremental"], ...] = ("full", "incremental")
-"""The modes of an index or rule run."""
+"""The modes of a rule run."""
 _FALSE_VALUES = frozenset({"0", "off", "false", "no", ""})
 _RETURN_KEYS = frozenset(
     {

@@ -188,7 +188,8 @@ class StorageConformance:
         assert loc.url in str(excinfo.value)
         assert not loc.root_exists()
         assert not root_exists()
-        assert list(loc.list_files()) == []
+        with pytest.raises(StorageRootMissingError):  # not "it has no files"
+            list(loc.list_files())
 
     @pytest.mark.parametrize("bad", ["", "/abs", "../up", "a/../../up", "a\\b", "."])
     def test_paths_outside_root_rejected(self, loc: StorageLocation, bad: str) -> None:

@@ -57,7 +57,7 @@
         <span class="att-icon st-{{ a.tone }}" aria-hidden="true">{{ state_style(a.state).symbol }}</span>
         <span class="att-text">
           <span class="att-title">{{ a.title }}</span>
-          <span class="att-sub">{% if a.state == "unknown" %}content changed outside heliopuddle{% elif a.state == "missing" %}not found by the last index{% else %}work in progress{% endif %}</span>
+          <span class="att-sub">{{ a.note }}</span>
         </span>
         <a class="btn btn-sm" href="{{ a.url }}">{{ "Review" if a.state in ("unknown", "missing") else "View" }}</a>
       </li>

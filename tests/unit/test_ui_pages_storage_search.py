@@ -82,7 +82,7 @@ def test_storage_location_page_shows_figures_bar_config_and_rules() -> None:
 @pytest.mark.req("UI-13")
 def test_inactive_storage_location_has_no_index_buttons_and_no_rules_says_so() -> None:
     html = ui_client(fleet_factory()).get("/projects/demo/storage/cold").text
-    assert "Index · full" not in html
+    assert 'value="all">Index now' not in html
     assert "No rule reads from or writes to cold." in html
 
 

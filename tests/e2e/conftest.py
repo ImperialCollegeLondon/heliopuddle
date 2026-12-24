@@ -134,6 +134,7 @@ def hp_container(
         "-p", f"127.0.0.1:{prefect_port}:4200",
         "-e", f"HELIOPUDDLE_PREFECT_UI_URL=http://127.0.0.1:{prefect_port}",
         "-e", "HELIOPUDDLE_AUTH_MODE=header",
+        "-e", "PREFECT_RUNNER_POLL_FREQUENCY=2",
         "-e", f"HELIOPUDDLE_ALLOWED_LOCAL_ROOTS={data_dir},{archive_dir}",
         "-v", f"{data_dir}:/data",
         "-v", f"{data_dir}:{data_dir}",
@@ -190,7 +191,7 @@ def _wait_adoption(hp: HpContainer, prefect_url: str) -> None:
         while time.monotonic() < deadline:
             response = client.post(
                 "/flow_runs/filter",
-                json={"flow_runs": {"tags": {"all_": ["heliopuddle-adoption"]}}},
+                json={"flow_runs": {"tags": {"all_": ["heliopuddle-index-on-start"]}}},
             )
             response.raise_for_status()
             runs = [
@@ -322,6 +323,7 @@ def hp_azure(
             "--network", f"container:{azurite}",
             "-e", f"AZURE_CONN={conn}",
             "-e", "HELIOPUDDLE_AUTH_MODE=header",
+            "-e", "PREFECT_RUNNER_POLL_FREQUENCY=2",
             "-v", f"{config_dir}:/config:ro",
             "-v", f"{volume}:/var/lib/heliopuddle",
             hp_image,
@@ -400,6 +402,7 @@ def hp_local_auth(
         "run", "-d", "--name", f"hp-e2e-login-{suffix}",
         "-p", "127.0.0.1::8080",
         "-e", "HELIOPUDDLE_AUTH_MODE=local",
+        "-e", "PREFECT_RUNNER_POLL_FREQUENCY=2",
         "-e", f"HELIOPUDDLE_ADMIN_PASSWORD={LOCAL_ADMIN_PASSWORD}",
         "-e", f"HELIOPUDDLE_ALLOWED_LOCAL_ROOTS={data_dir}",
         "-v", f"{data_dir}:{data_dir}",

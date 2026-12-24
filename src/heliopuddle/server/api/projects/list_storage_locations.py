@@ -33,9 +33,10 @@ def list_storage_locations(
         return [
             StorageLocationRead(
                 **storage_location_read(
+                    ctx,
+                    project,
                     row,
                     progress.get(row.id),
-                    ctx.storage_location_config(project, row.name) if row.active else None,
                     include_url=include_url,
                     full_paths=sees_paths(principal),
                 )

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from sqlalchemy import ColumnElement, and_, delete, or_, select, update
+from sqlalchemy import ColumnElement, and_, delete, or_, select, true, update
 from sqlalchemy.orm import Session
 
 from heliopuddle.server.database.orm import (
@@ -24,7 +25,7 @@ RemoveOutcome = Literal["removed", "missing", "skipped"]
 
 @dataclass(frozen=True)
 class RemovalCandidate:
-    """A copy a full index did not see in its listing.
+    """A copy an index did not see in its listing.
 
     Attributes:
         copy_id: the copy.
@@ -46,6 +47,10 @@ def _removable() -> ColumnElement[bool]:
     )
 
 
+def _below(folder: str) -> ColumnElement[bool]:
+    return File.path.startswith(folder + "/", autoescape=True) if folder else true()
+
+
 def removal_candidates(
     session: Session,
     storage_location_id: int,
@@ -53,8 +58,9 @@ def removal_candidates(
     *,
     after_id: int = 0,
     limit: int = 1000,
+    folders: Sequence[str] = ("",),
 ) -> list[RemovalCandidate]:
-    """Return one page of the copies a full index did not see (set-free, SVC-17).
+    """Return one page of the copies an index did not see (set-free, SVC-17).
 
     Every listed copy gets ``last_seen_at`` = the listing start, so the
     candidates are the storage location's copies of live files that no
@@ -70,6 +76,7 @@ def removal_candidates(
         before: the listing start time.
         after_id: only copies with a larger id (the last id of the previous page).
         limit: the page size.
+        folders: only copies below these folders (``""`` is everything).
     """
     fsl = FileStorageLocation
     rows = session.execute(
@@ -83,6 +90,7 @@ def removal_candidates(
             or_(fsl.last_seen_at.is_(None), fsl.last_seen_at < before),
             fsl.updated_at < before,
             File.deleted_at.is_(None),
+            or_(*(_below(folder) for folder in folders)),
         )
         .order_by(fsl.id)
         .limit(limit)
@@ -99,7 +107,7 @@ def index_remove_copy(
     user: str | None,
     generation: int | None = None,
 ) -> RemoveOutcome:
-    """Record that a copy is gone from its store (full index only).
+    """Record that a copy is gone from its store (it was not listed).
 
     With ``accept`` the copy becomes ``deleted`` and, when the file has no
     other non-deleted copy, the file is soft-deleted (``updated_by`` =
@@ -173,6 +181,15 @@ def stale_copies(
         .order_by(FileStorageLocation.id)
     ).all()
     return [(copy_id, file_id) for copy_id, file_id in rows]
+
+
+def copy_path(session: Session, copy_id: int) -> str | None:
+    """Return the path of a copy's file, or None if there is no such copy."""
+    return session.scalar(
+        select(File.path)
+        .join(FileStorageLocation, FileStorageLocation.file_id == File.id)
+        .where(FileStorageLocation.id == copy_id)
+    )
 
 
 def copy_awaits_repair(session: Session, copy_id: int, state: FileState) -> bool:

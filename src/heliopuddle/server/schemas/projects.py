@@ -6,11 +6,11 @@ other than the schema modules: the client imports it.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from heliopuddle.server.schemas.indexing import IndexStatus
 from heliopuddle.storage.path_settings import PathSettingsRecord
 
 
@@ -33,8 +33,9 @@ class StorageLocationRead(BaseModel):
     create_root: bool | Literal["auto"] = Field(
         default="auto", description="As configured; clients create a missing root the same way"
     )
-    last_full_index_at: datetime | None = None
-    last_incremental_index_at: datetime | None = None
+    index: IndexStatus = Field(
+        default_factory=IndexStatus, description="What indexing is doing and last did (SVC-34)"
+    )
     quota: int | None = None
     status: Literal["ok", "incomplete"] = Field(
         default="ok",

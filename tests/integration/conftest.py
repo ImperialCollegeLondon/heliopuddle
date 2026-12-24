@@ -90,6 +90,8 @@ def base_env(**extra: str) -> dict[str, str]:
     }
     env["HELIOPUDDLE_AUTH_MODE"] = "header"
     env["HELIOPUDDLE_ALLOWED_LOCAL_ROOTS"] = "/"
+    # Prefect looks for new runs every 10 s by default, which the tests would sit out.
+    env["PREFECT_RUNNER_POLL_FREQUENCY"] = "2"
     env.update(extra)
     return env
 

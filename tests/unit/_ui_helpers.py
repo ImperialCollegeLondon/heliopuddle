@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -14,6 +14,9 @@ from heliopuddle.server.schemas import (
     FileRead,
     FileState,
     FileStorageLocationRead,
+    IndexCounts,
+    IndexResult,
+    IndexStatus,
     RuleRead,
     StorageLocationRead,
 )
@@ -223,13 +226,25 @@ def m3_storage_locations() -> list[StorageLocationRead]:
             "primary",
             url="file:///srv/primary",
             accept_external_changes=True,
-            last_full_index_at=INDEXED,
+            index=IndexStatus(
+                state="finished",
+                last_full_at=INDEXED,
+                last=IndexResult(
+                    started_at=INDEXED,
+                    finished_at=INDEXED + timedelta(minutes=14),
+                    runs=2,
+                    counts=IndexCounts(listed=1234, added=12),
+                ),
+                schedule="0 3 * * *",
+                next_at=datetime(2026, 4, 6, 3, 0, tzinfo=UTC),
+                recent_schedule="*/10 * * * *",
+                recent_folders=["science/{date:%Y}"],
+            ),
         ),
         sl_read(
             "archive",
             url="",
             accept_external_changes=False,
-            last_incremental_index_at=INDEXED,
         ),
         sl_read("old", active=False),
     ]

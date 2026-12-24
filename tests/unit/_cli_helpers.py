@@ -112,9 +112,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> FakeRuntime:
     monkeypatch.setattr(start_mod, "prepare_rule_services", lambda projects, deps: None)
     monkeypatch.setattr(start_mod, "prepare_reconcile_services", lambda deps: None)
     monkeypatch.setattr(start_mod, "reconcile_rule_services", lambda ctx: None)
-    monkeypatch.setattr(
-        start_mod, "submit_adoption_runs", lambda ctx, deps: rec.adopted.append(deps)
-    )
+    monkeypatch.setattr(start_mod, "submit_index_runs", lambda ctx: rec.adopted.append(ctx))
     monkeypatch.setattr(start_mod, "install_rclone", lambda settings: None)
     monkeypatch.setattr(
         start_mod, "register_rclone_block_type", lambda: rec.events.append("rclone.register")

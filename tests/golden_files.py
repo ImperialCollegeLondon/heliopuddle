@@ -157,6 +157,8 @@ SUMMARY_EXPECTED: dict[str, Any] = {
             "bytes": 65,
             "states": states(available=1, missing=1, unknown=1, deleting=1),
             "no_copy": 1,
+            "index_state": "never",
+            "index_problems": 0,
         },
         {
             "name": "secondary",
@@ -165,6 +167,8 @@ SUMMARY_EXPECTED: dict[str, Any] = {
             "bytes": 50,
             "states": states(pending=1, deleted=1, overwriting=1),
             "no_copy": 3,
+            "index_state": "never",
+            "index_problems": 0,
         },
         {
             "name": "old",
@@ -173,6 +177,8 @@ SUMMARY_EXPECTED: dict[str, Any] = {
             "bytes": 30,
             "states": states(available=1),
             "no_copy": 4,
+            "index_state": "never",
+            "index_problems": 0,
         },
     ],
     "views": {"needs_attention": 2, "in_progress": 3, "ignored": 1},

@@ -51,7 +51,7 @@ def test_login_browse_and_logout_in_local_mode(
         expect(page.get_by_role("button", name="Log out")).to_be_visible()
         page.locator("summary.avatar").click()
         page.locator("summary", has_text="Actions").click()  # admin may index
-        expect(page.get_by_role("button", name="Full index of primary")).to_be_visible()
+        expect(page.get_by_role("button", name="Index primary now")).to_be_visible()
         page.screenshot(path=str(REVIEWS / "m5a-files.png"), full_page=True)
         page.keyboard.press("Escape")
 

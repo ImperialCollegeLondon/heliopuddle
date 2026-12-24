@@ -116,13 +116,13 @@ newest version first, and with `include_deleted` also the deleted ones.
 totals.
 
 **API-10 (M3)** `POST /projects/{p}/runs {kind: "index", storage_location?,
-mode: "full" | "incremental"}` submits the storage location's index deployment
-run without waiting and returns `202 {flow_run_id, flow_run_url}`. The default
+scope: "all" | "recent"}` (default `all`) submits a run of the index deployment
+for the storage location without waiting and returns `202 {flow_run_id, flow_run_url}`. The default
 storage location is the project's first. Unknown project or storage location →
-`404`; inactive → `409`; bad kind or mode → `422`; the deployment not
+`404`; inactive → `409`; bad kind or scope, or `recent` without `index.recent` → `422`; the deployment not
 registered or Prefect unreachable → `503`. `GET
-/projects/{p}/storage-locations[/{name}]` also returns `last_full_index_at` and
-`last_incremental_index_at`.
+/projects/{p}/storage-locations[/{name}]` also returns `index`, what
+indexing is doing and last did (SVC-34).
 *Verify:* unit tests with run submission mocked; integration test with a real
 Prefect server.
 
@@ -203,12 +203,13 @@ three projects returns within 500 ms.
 **API-17 (M6)** `GET /projects/{p}/summary` (needs read on the project)
 returns `{project, files, latest_files, bytes, deleted_files,
 storage_locations: [{name, active, files, bytes, states: {state: count},
-no_copy}], views: {needs_attention, in_progress, ignored}}`. `files`,
+no_copy, index_state, index_problems}], views: {needs_attention, in_progress, ignored}}`. `files`,
 `latest_files` and `bytes` count live files; `deleted_files` counts deleted
 ones. Per storage location (in config order), `states` counts copies of live
 files in each copy state (every state present, zero included), `files`
 counts live files with a copy there that is not `deleted`, `bytes` sums
-their sizes, and `no_copy` counts live files without such a copy. Views
+their sizes, `no_copy` counts live files without such a copy, and
+`index_state` and `index_problems` say how its index is doing (SVC-34). Views
 count live files: `needs_attention` with a copy `unknown` or `missing`,
 `in_progress` with a copy `pending`, `overwriting` or `deleting`, and
 `ignored` with `ignored_from_all_rules`. Each figure comes from aggregate

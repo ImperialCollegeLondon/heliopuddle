@@ -338,7 +338,7 @@ by content date. The version cannot be changed: it comes from the path
 
 Ownership expires at `op_deadline` (`HELIOPUDDLE_OP_LEASE`, default `1h`,
 extended by renew and when an upload is claimed to complete). An expired
-operation is repaired by the next full index, or by the next operation that
+operation is repaired by the next index, or by the next operation that
 reserves, registers or deletes the path. The repair first takes the copy over
 (a fresh token), then settles it from what the store holds:
 
@@ -379,7 +379,7 @@ notifies matching rules once, without a storage-location restriction so
 logical-content changes and latest-flipped siblings are considered. Dispatch
 is best-effort and outside the repair transactions; live/no-op and incomplete
 repairs do not notify. This hook belongs to repair, not to the shared
-completion helpers or `index_batch`: listing can skip an owned copy whose
+completion helpers or the index's own changes: listing can skip an owned copy whose
 repair subsequently publishes it.
 
 `services.upload` is a package: `results` (result types), `objects` (store
@@ -397,12 +397,12 @@ never raises on a store or config error (an incomplete storage location
 included): it returns `incomplete` and expires
 the repair's own token, so the next run retries at once. A backup left behind
 after a successful publish (its removal failed), and a staged file a client
-wrote after its reservation was repaired, have no owner: the full index sweeps
+wrote after its reservation was repaired, have no owner: the index sweeps
 them.
 
 ### Orphan sweep
 
-The full index lists every `*.hp-tmp` file and, for each of the exact shapes
+The index lists every `*.hp-tmp` file and, for each of the exact shapes
 above, looks up the live file at the final path. If the copy in that storage
 location holds an operation token (live, or expired and awaiting repair) the
 file is left alone: the operation, or its repair, owns it (a claimed upload
@@ -410,8 +410,7 @@ holds a fresh token, so the client token in the name is not compared). Otherwise
 it is an orphan: a staged file is removed; a backup is restored (the final
 object removed first) if the final object is missing or its hash differs from
 the file's recorded hash, else removed; with no live file at the path it is
-removed. Files younger than `index.settle_time` are skipped, and incremental
-runs never sweep. Counts: `swept` (removed or restored), and `skipped` for
+removed. Files younger than `index.settle_time` are skipped. Counts: `swept` (removed or restored), and `skipped` for
 files left. Sweep checks and store actions are not atomic: an operation that
 reserves the path in between is not seen, but its files carry a new token, so
 only the restore of an old backup can race it (negligible with the settle
@@ -428,7 +427,7 @@ generations bump, tokens clear and index progress resets. That includes
 never indexed), and
 `missing` and `unknown` copies, which are looked for again. A `deleting` copy
 stays `deleting` without a token, so the index retries the delete. Startup
-fails if the new root is unusable. The first-start `index_full` then re-checks
+fails if the new root is unusable. The first-start index then re-checks
 each copy: matching content (hash and size) → `available`, different →
 `unknown`, absent → `deleted`/`missing` as for any index. A delete never
 removes an object hp has not observed in the current root.
@@ -488,13 +487,13 @@ fails and the copy stays `deleting`), the repair that retries it repeats that
 destination check before `rm`. When the destination is no longer `available`
 with the file's hash, or its object no longer reads back with that content,
 the repair deletes nothing: the source copy becomes token-less `pending` and
-the next full index re-hashes it. A repair therefore never removes the last
+the next index re-hashes it. A repair therefore never removes the last
 valid copy. Any other operation that takes the copy (a user delete, a URL
 change) clears the recorded destination.
 
 Any failure before step 6 leaves the source untouched and its state
 unchanged. Expired destination tokens use the existing upload repair in the
-full index. A stale transfer must not publish old content as the file's new
+index. A stale transfer must not publish old content as the file's new
 logical hash or clear another operation's token.
 
 Outcomes: `copied`, `moved`, `deleted`, `unchanged`, `conflict` (a newly
@@ -583,8 +582,8 @@ used from both places.
 
 | Level | What |
 |---|---|
-| INFO | `transfer_file`: `transfer <copy or move> of file <id> '<path>': <outcome>: <source> -> <destination>`; `delete_source_copy`; `delete_object` (`deleted <path> from storage location <sl>`); `delete_file` and `delete_files`; `verify_file` (`verified <project>/<path> in storage location <sl>: hash ok`); `verify_files` summary; upload completed, published and every repair result; accepted copy; index: a summary for each batch that added, updated, swept or failed anything, removals, and one summary line at the end of every run (listed, added, updated, removed, missing, unknown, repaired, skipped, bytes hashed) plus a note when a continuation is scheduled; the per-file and summary lines of rule runs and reconcile phases |
-| WARNING | anomalies that leave things as they are: a verify mismatch or missing file (the copy becomes `unknown`), a delete that did not match or lost ownership, an invalid path in an index, a failed publish that is settled from the store |
+| INFO | `transfer_file`: `transfer <copy or move> of file <id> '<path>': <outcome>: <source> -> <destination>`; `delete_source_copy`; `delete_object` (`deleted <path> from storage location <sl>`); `delete_file` and `delete_files`; `verify_file` (`verified <project>/<path> in storage location <sl>: hash ok`); `verify_files` summary; upload completed, published and every repair result; accepted copy; index: where a run starts, a progress line a minute, and one summary line at the end of every run that says whether the index finished or continues; the per-file and summary lines of rule runs and reconcile phases |
+| WARNING | anomalies that leave things as they are: a verify mismatch or missing file (the copy becomes `unknown`), a delete that did not match or lost ownership, an invalid path in an index, a file an index could not handle, a failed publish that is settled from the store |
 | ERROR | failed tasks and files, with the exception for `logger.exception` |
 
 An index run does not log every unchanged file, only the counts.

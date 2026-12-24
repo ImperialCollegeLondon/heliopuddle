@@ -6,40 +6,35 @@ loop, so no worker or work pool is needed and the main thread stays free for
 uvicorn. Flow runs execute in child processes started by the runner; they
 reach config and the database through the ``HELIOPUDDLE_*`` environment.
 
-Index deployments (M3) are built per active storage location from the project
-config and the DB ids: ``index_full/index-full-p<id>-sl<id>-<p>-<sl>`` and
-``index_incremental/index-incremental-p<id>-sl<id>-<p>-<sl>``, with cron
-schedules from the project's ``index:`` settings. Before serving,
-:func:`prepare_index_services` creates the ``storage-location:<p>:<sl>``
-global concurrency limits the index flows hold and deletes index deployments
-no longer in config. After serving, :func:`submit_adoption_runs` submits an
-``index_full`` run for each storage location that has never been fully
-indexed, with a Prefect idempotency key so that racing starts create one run.
+One deployment indexes every storage location: each has its own cron schedule on
+it, from the project's ``index:`` settings, which carries its parameters. Before
+serving, :func:`prepare_index_services` creates the ``storage-location:<p>:<sl>``
+global concurrency limits the index holds and removes schedules no longer in
+config. After serving, :func:`submit_index_runs` submits a run for each storage
+location that was never fully indexed or whose index is unfinished, with a
+Prefect idempotency key so that racing starts create one run.
 """
 
 from __future__ import annotations
 
 import importlib
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 from heliopuddle.server.services.deploy_adopt import (
-    ADOPTION_TAG,
-    adoption_key,
-    choose_adoption_key,
-    submit_adoption_runs,
+    START_TAG,
+    choose_start_key,
+    submit_index_runs,
 )
 from heliopuddle.server.services.deploy_prepare import (
     LIMIT_ATTEMPTS,
     is_conflict,
-    is_index_deployment,
     prepare_index_services,
     prepare_reconcile_services,
     prepare_rule_services,
     reconcile_rule_services,
-    served_index_deployments,
     upsert_limit,
 )
 from heliopuddle.server.services.deploy_runner import (
@@ -48,15 +43,15 @@ from heliopuddle.server.services.deploy_runner import (
     ServicesRunner,
 )
 from heliopuddle.server.services.deploy_state import (
-    AdoptionTarget,
+    IndexTarget,
     rule_enablement,
     storage_location_ids,
-    storage_locations_to_adopt,
+    storage_locations_to_index,
 )
 from heliopuddle.server.services.index_names import (
-    INDEX_FLOW_NAMES,
-    IndexMode,
-    index_deployment_name,
+    INDEX_DEPLOYMENT_NAME,
+    index_parameters,
+    index_schedule_slug,
 )
 from heliopuddle.server.services.rule_names import (
     RULE_ONCE_DEPLOYMENT,
@@ -68,27 +63,25 @@ if TYPE_CHECKING:
     from prefect.deployments.runner import RunnerDeployment
 
     from heliopuddle.config import ProjectConfig
+    from heliopuddle.server.schemas.indexing import IndexScope
 
 __all__ = [
-    "ADOPTION_TAG",
     "LIMIT_ATTEMPTS",
+    "START_TAG",
     "START_TIMEOUT_S",
     "STOP_TIMEOUT_S",
-    "AdoptionTarget",
+    "IndexTarget",
     "ServicesRunner",
-    "adoption_key",
-    "choose_adoption_key",
+    "choose_start_key",
     "is_conflict",
-    "is_index_deployment",
     "prepare_index_services",
     "prepare_reconcile_services",
     "prepare_rule_services",
     "reconcile_rule_services",
     "rule_enablement",
-    "served_index_deployments",
     "storage_location_ids",
-    "storage_locations_to_adopt",
-    "submit_adoption_runs",
+    "storage_locations_to_index",
+    "submit_index_runs",
     "upsert_limit",
 ]
 
@@ -161,125 +154,48 @@ def _load_flow(spec: DeploymentSpec) -> Any | None:
 
 
 @dataclass(frozen=True)
-class IndexDeploymentSpec:
-    """An index deployment for one storage location (SVC-09, SVC-13).
+class IndexScheduleSpec:
+    """One schedule of the index deployment: a storage location, a scope and a cron."""
 
-    Attributes:
-        mode: ``full`` or ``incremental``.
-        project_id: the project's DB id.
-        storage_location_id: the storage location's DB id.
-        project: the project name.
-        storage_location: the storage location name.
-        cron: the cron schedule, or None for on-demand only.
-    """
-
-    mode: IndexMode
-    project_id: int
-    storage_location_id: int
-    project: str
-    storage_location: str
-    cron: str | None
-
-    @property
-    def identity(self) -> tuple[IndexMode, int, int]:
-        """What makes the deployment unique: mode, project id and storage location id."""
-        return (self.mode, self.project_id, self.storage_location_id)
-
-    @property
-    def flow(self) -> str:
-        """The flow name (``index_full`` or ``index_incremental``)."""
-        return INDEX_FLOW_NAMES[self.mode]
-
-    @property
-    def name(self) -> str:
-        """The deployment name, e.g. ``index-full-p1-sl1-demo-primary``."""
-        return index_deployment_name(
-            self.mode,
-            self.project_id,
-            self.storage_location_id,
-            self.project,
-            self.storage_location,
-        )
-
-    @property
-    def full_name(self) -> str:
-        """``<flow>/<deployment>``, as used by ``run_deployment``."""
-        return f"{self.flow}/{self.name}"
-
-    @property
-    def parameters(self) -> dict[str, str]:
-        """The flow run parameters."""
-        return {"project": self.project, "storage_location": self.storage_location}
-
-    @property
-    def description(self) -> str:
-        """Shown in the Prefect UI."""
-        what = "Full index" if self.mode == "full" else "Incremental index"
-        return f"{what} of storage location {self.storage_location} of project {self.project}."
+    slug: str
+    cron: str
+    parameters: dict[str, str]
 
 
-def index_deployment_specs(
+def index_schedule_specs(
     projects: Mapping[str, ProjectConfig], ids: StorageLocationIds
-) -> list[IndexDeploymentSpec]:
-    """Return the index deployments of every storage location in config.
+) -> list[IndexScheduleSpec]:
+    """Return the schedules of the index deployment (SVC-09, SVC-13).
 
-    The storage locations in config are the active ones (config sync marks
-    the others inactive), so each gets a full and an incremental deployment,
-    scheduled from the project's ``index.full_schedule`` and
-    ``index.incremental_schedule`` (None: on demand only).
+    One per storage location in config whose project sets ``index.schedule``,
+    and one more for ``index.recent.schedule``.
 
     Args:
         projects: loaded project configs keyed by name.
         ids: the DB ids of the storage locations (:func:`storage_location_ids`).
 
     Raises:
-        ValueError: if a storage location has no ids, or two specs share an
-            identity (mode, project id, storage location id) or a name;
-            nothing is registered then.
+        ValueError: if a storage location has no ids; nothing is registered then.
     """
-    specs: list[IndexDeploymentSpec] = []
-    for name in sorted(projects):
-        cfg = projects[name]
+    specs: list[IndexScheduleSpec] = []
+    for name, cfg in sorted(projects.items()):
+        recent = cfg.index.recent
+        crons: dict[IndexScope, str | None] = {
+            "all": cfg.index.schedule,
+            "recent": recent.schedule if recent else None,
+        }
         for loc in cfg.storage_locations:
             if (name, loc.name) not in ids:
                 raise ValueError(
                     f"storage location {name}/{loc.name} has no DB id; sync the config first"
                 )
-            pid, slid = ids[(name, loc.name)]
-            schedules: tuple[tuple[IndexMode, str | None], ...] = (
-                ("full", cfg.index.full_schedule),
-                ("incremental", cfg.index.incremental_schedule),
-            )
-            for mode, cron in schedules:
-                specs.append(IndexDeploymentSpec(mode, pid, slid, name, loc.name, cron))
-    _reject_duplicates(specs)
+            for scope, cron in crons.items():
+                if cron is not None:
+                    slug = index_schedule_slug(*ids[(name, loc.name)], name, loc.name, scope)
+                    specs.append(
+                        IndexScheduleSpec(slug, cron, index_parameters(name, loc.name, scope))
+                    )
     return specs
-
-
-def _reject_duplicates(specs: Iterable[IndexDeploymentSpec]) -> None:
-    identities: dict[tuple[IndexMode, int, int], IndexDeploymentSpec] = {}
-    names: dict[str, IndexDeploymentSpec] = {}
-    for spec in specs:
-        for key, seen in ((spec.identity, identities), (spec.full_name, names)):
-            other = seen.get(key)  # type: ignore[call-overload]
-            if other is not None:
-                raise ValueError(
-                    f"index deployments of {other.project}/{other.storage_location} and "
-                    f"{spec.project}/{spec.storage_location} collide ({key}); "
-                    "not registering either"
-                )
-            seen[key] = spec  # type: ignore[index]
-
-
-def _load_index_flows() -> dict[str, Any] | None:
-    """Return the index flows by flow name, or None if the index module does not exist."""
-    flows: dict[str, Any] = {}
-    for flow_name in INDEX_FLOW_NAMES.values():
-        flow = _load_flow(DeploymentSpec(INDEX_MODULE, flow_name, flow_name, ""))
-        if flow is None:
-            return None
-        flows[flow_name] = flow
-    return flows
 
 
 @dataclass(frozen=True)
@@ -386,26 +302,26 @@ def build_deployments(
 
     ``verify_files/verify-files`` and ``delete_files/delete-files``; a spec
     whose module is not part of the installed package is skipped. With
-    ``projects``, also the index deployments of every storage location
-    (:func:`index_deployment_specs`), each limited to one active run at a
-    time. Entrypoints are module paths, so they resolve from an installed
+    ``projects``, also the index deployment with a schedule per storage
+    location (:func:`index_schedule_specs`), and the rule and reconcile
+    deployments. Entrypoints are module paths, so they resolve from an installed
     package.
 
     Args:
         specs: the fixed deployments to build.
-        projects: loaded project configs; None builds no index deployments.
+        projects: loaded project configs; None builds only ``specs``.
         ids: the storage locations' DB ids (required with ``projects``).
         rule_enabled: effective runtime switches, read by :func:`rule_enablement`.
 
     Raises:
-        ValueError: if index deployments would collide or lack ids.
+        ValueError: if a storage location lacks ids or rule deployments would collide.
     """
     from prefect.client.schemas.actions import DeploymentScheduleCreate
     from prefect.client.schemas.objects import ConcurrencyLimitConfig, ConcurrencyLimitStrategy
     from prefect.client.schemas.schedules import CronSchedule
     from prefect.types.entrypoint import EntrypointType
 
-    index_specs = index_deployment_specs(projects, ids or {}) if projects else []
+    index_specs = index_schedule_specs(projects, ids or {}) if projects else []
     rule_specs = rule_deployment_specs(projects, ids or {}, rule_enabled) if projects else []
     reconcile_specs = reconcile_deployment_specs(projects, ids or {}) if projects else []
     deployments: list[RunnerDeployment] = []
@@ -419,18 +335,25 @@ def build_deployments(
             entrypoint_type=EntrypointType.MODULE_PATH,
         )
         deployments.append(cast("RunnerDeployment", deployment))  # sync call: no coroutine
-    flows = _load_index_flows() if index_specs else {}
-    if flows is None and index_specs:
-        logger.warning("Not serving index deployments: module %s does not exist", INDEX_MODULE)
-    for ispec in index_specs if flows is not None else []:
-        assert flows is not None
-        deployment = flows[ispec.flow].to_deployment(
-            name=ispec.name,
-            description=ispec.description,
-            cron=ispec.cron,
-            parameters=ispec.parameters,
+    if projects:
+        index_flow = _load_flow(DeploymentSpec(INDEX_MODULE, "index", INDEX_DEPLOYMENT_NAME, ""))
+        if index_flow is None:
+            raise RuntimeError(f"indexing requires {INDEX_MODULE}")
+        deployment = index_flow.to_deployment(
+            name=INDEX_DEPLOYMENT_NAME,
+            description="Index a storage location: find new, changed and removed files. "
+            "One schedule per storage location; progress is on heliopuddle's storage pages.",
+            schedules=[
+                DeploymentScheduleCreate(
+                    schedule=CronSchedule(cron=ispec.cron),
+                    parameters=ispec.parameters,
+                    slug=ispec.slug,
+                )
+                for ispec in index_specs
+            ],
+            # No limit on the deployment: storage locations are indexed side by side,
+            # and one at a time each by its global concurrency limit.
             tags=[INDEX_TAG],
-            concurrency_limit=1,
             entrypoint_type=EntrypointType.MODULE_PATH,
         )
         deployments.append(cast("RunnerDeployment", deployment))

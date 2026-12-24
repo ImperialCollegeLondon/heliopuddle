@@ -7,16 +7,19 @@ per backend is in :mod:`heliopuddle.storage.backends`.
 from __future__ import annotations
 
 import contextlib
+import errno
 import logging
 import posixpath
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from typing import Any, BinaryIO
 
 import fsspec
 from fsspec.core import url_to_fs
 
 from heliopuddle.storage import backends, nofollow
+from heliopuddle.storage.backend_errors import translate_not_found
 from heliopuddle.storage.hashing import md5_stream
+from heliopuddle.storage.location_listing import ListingMixin, listing_order
 from heliopuddle.storage.location_writes import WritesMixin
 from heliopuddle.storage.path_settings import PathSettings
 from heliopuddle.storage.paths import (
@@ -51,6 +54,7 @@ __all__ = [
     "SymlinkError",
     "TempName",
     "backup_path",
+    "listing_order",
     "normalise_project_subfolder",
     "parse_temp_path",
     "staging_path",
@@ -73,7 +77,7 @@ def _relative(path: str) -> str:
     return "" if normalised == "." else normalised
 
 
-class StorageLocation(WritesMixin):
+class StorageLocation(ListingMixin, WritesMixin):
     """A root URL plus storage options, addressed with relative ``/`` paths.
 
     Args:
@@ -193,12 +197,20 @@ class StorageLocation(WritesMixin):
     def info(self, path: str) -> FileInfo:
         """Return the size and modification time of ``path``.
 
+        Asks the store, never a cached listing.
+
         Raises:
             FileNotFoundError: if it does not exist.
+            IsADirectoryError: it is a directory.
             SymlinkError: ``path`` is, or lies below, a symbolic link (STO-15).
         """
         self.refuse_symlink(path)
-        info = self.fs.info(self.full_path(path))
+        full = self.full_path(path)
+        self.fs.invalidate_cache(posixpath.dirname(full))
+        with translate_not_found():
+            info = self.fs.info(full)
+        if info.get("type") == "directory":
+            raise IsADirectoryError(errno.EISDIR, "is a directory", path)
         return FileInfo(size=int(info["size"]), mtime=backends.info_mtime(info))
 
     def free_space(self, *, quota: int | None = None, indexed_size: int = 0) -> int | None:
@@ -224,7 +236,8 @@ class StorageLocation(WritesMixin):
         full = self.full_path(path)
         if (local := self._local()) is not None:
             return nofollow.open_below(local, posixpath.relpath(full, self.root))
-        return self.fs.open(full, "rb")  # type: ignore[return-value]
+        with translate_not_found():
+            return self.fs.open(full, "rb")  # type: ignore[return-value]
 
     def md5(self, path: str) -> str:
         """Return the hex md5 of ``path`` by hashing its content (never a stored md5).
@@ -245,6 +258,31 @@ class StorageLocation(WritesMixin):
         are implicit); elsewhere the root directory itself.
         """
         return bool(self.fs.exists(backends.root_anchor(self.fs.protocol, self.root)))
+
+    def check_root(self) -> bool:
+        """List the root, past any cache, to see whether the store answers.
+
+        Returns:
+            Whether there is anything in it. An empty root may be the mount
+            point of a file system that is not mounted.
+
+        Raises:
+            StorageRootMissingError: the root is not there.
+            Exception: whatever the backend raises when it does not answer.
+        """
+        self.fs.invalidate_cache()
+        root = self._strip(self.root)
+        try:
+            listing = backends.list_dir(self.fs, root)
+        except FileNotFoundError:
+            self.require_root()
+            return False  # an object store without an object below the root
+        return any(self._strip(str(info.get("name", ""))) != root for info in listing)
+
+    def require_root(self) -> None:
+        """Raise :class:`StorageRootMissingError` if the root does not exist."""
+        if not self.root_exists():
+            raise StorageRootMissingError(self.url)
 
     @property
     def may_create_root(self) -> bool:
@@ -280,93 +318,6 @@ class StorageLocation(WritesMixin):
             self.fs.invalidate_cache()
         if not self.root_exists():
             raise StorageRootMissingError(self.url, "creating it did not take effect")
-
-    def list_files(self, prefix: str = "") -> Iterator[ListEntry]:
-        """Yield every file under ``prefix`` (recursively), with size, mtime and native md5.
-
-        ``prefix`` is a relative directory *project* path (``""`` for the whole
-        storage location); with a ``project_subfolder``, listed paths are project
-        paths too, and a ``prefix`` outside it yields nothing. A prefix that
-        does not exist yields nothing. Directories and directory marker
-        objects are not yielded.
-
-        The listing streams directory by directory, like ``fs.walk`` with
-        ``detail=True`` (one ``fs.ls(detail=True)`` per directory): only the
-        directories still to visit are held in memory and the whole tree is
-        never built or sorted (SVC-17). Each directory's files, then its
-        subdirectories, are visited in name order, so the order is
-        deterministic. A directory that vanishes during the listing is
-        skipped; any other listing error is raised, so an incomplete listing
-        is never mistaken for removed files (``fs.walk`` itself silently
-        omits subdirectories it fails to list, so it is not used). Links,
-        FIFOs, sockets and devices are skipped on every backend (STO-15).
-
-        A subdirectory whose project folder cannot hold a selected path
-        (``paths.may_contain``: an exclude covers it, or no include reaches
-        below it) is not descended into. Files are still yielded whether or
-        not they are selected; the index filters and counts them.
-        """
-        base = self.dir_path(prefix)
-        if base is None:
-            return  # the prefix is outside this storage location's project_subfolder
-        root = self.root.rstrip("/") + "/" if self.root != "/" else "/"
-        pending = [self._strip(base)]
-        while pending:
-            path = pending.pop()
-            try:
-                listing = backends.list_dir(self.fs, path)
-            except FileNotFoundError:
-                continue
-            files: list[tuple[str, dict[str, Any]]] = []
-            subdirs: list[str] = []
-            for info in listing:
-                if backends.is_special_entry(self.fs, info):
-                    continue  # a link may point outside the root; FIFOs etc. are not files
-                name = self._strip(str(info.get("name", "")))
-                if info.get("type") == "directory":
-                    if name and name != path and self._may_descend(root, name):
-                        subdirs.append(name)
-                else:
-                    files.append((name, info))
-            for _name, info in sorted(files, key=lambda f: f[0]):
-                entry = self._list_entry(root, info)
-                if entry is not None:
-                    yield entry
-            pending.extend(sorted(subdirs, reverse=True))  # popped in name order
-
-    def _may_descend(self, root: str, directory: str) -> bool:
-        """Whether the store directory ``directory`` can hold a selected project path."""
-        if not self.paths.has_patterns:
-            return True
-        probe = directory + "/"
-        if not probe.startswith(root):
-            return True  # not below the root: _list_entry decides
-        rel = probe[len(root) : -1]
-        folder = f"{self.project_subfolder}/{rel}" if self.project_subfolder else rel
-        return self.paths.may_contain(folder)
-
-    def _strip(self, name: str) -> str:
-        stripped = str(self.fs._strip_protocol(name))  # pyright: ignore[reportPrivateUsage]
-        return stripped.rstrip("/") or stripped
-
-    def _list_entry(self, root: str, info: dict[str, Any]) -> ListEntry | None:
-        name = str(info.get("name", ""))
-        if info.get("type") == "directory" or not name or name.endswith("/"):
-            return None
-        stripped = str(self.fs._strip_protocol(name))  # pyright: ignore[reportPrivateUsage]
-        if not stripped.startswith(root):
-            # Not addressable as a path below the root: never guess one.
-            logger.warning("skipping listed object outside the root %r: %r", self.root, stripped)
-            return None
-        rel = stripped[len(root) :]
-        if not rel:
-            return None
-        return ListEntry(
-            path=f"{self.project_subfolder}/{rel}" if self.project_subfolder else rel,
-            size=int(info.get("size") or 0),
-            mtime=backends.info_mtime(info),
-            md5=backends.native_md5(info),
-        )
 
     def native_md5(self, path: str) -> str | None:
         """Return the backend's own md5 for ``path`` (hex), or None if it has none.

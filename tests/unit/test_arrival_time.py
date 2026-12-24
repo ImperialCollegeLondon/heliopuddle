@@ -23,7 +23,7 @@ from heliopuddle.server.schemas import FileState
 from heliopuddle.server.services import rule_checkpoint, transfer
 from heliopuddle.server.services import rules as rule_service
 from heliopuddle.server.services.accept import accept_copy
-from heliopuddle.server.services.index import index_full
+from heliopuddle.server.services.index import index
 from heliopuddle.server.services.stores import store_for
 from heliopuddle.server.services.upload import complete_upload, object_present
 from heliopuddle.server.services.verify import verify_file
@@ -171,14 +171,14 @@ def test_upload_arrives_when_it_completes_not_when_it_is_reserved(ctx: AppContex
 def test_index_add_sets_arrival_and_reindex_keeps_it(ctx: AppContext) -> None:
     start = utcnow()
     put(ctx, "primary", PATH, DATA)
-    assert index_full.fn("demo", "primary").added == 1
+    assert index.fn("demo", "primary").added == 1
     assert_recent(arrived(ctx, "primary"), start)
 
     backdate(ctx, "primary")
-    index_full.fn("demo", "primary")  # unchanged
+    index.fn("demo", "primary")  # unchanged
     assert arrived(ctx, "primary") == LONG_AGO
     put(ctx, "primary", PATH, OTHER)  # changed in place: re-indexed, not a new arrival
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
     assert arrived(ctx, "primary") == LONG_AGO
 
 

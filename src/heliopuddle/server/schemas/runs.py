@@ -6,11 +6,12 @@ other than the schema modules: the client imports it.
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from heliopuddle.config.models import RuleSpec
+from heliopuddle.server.schemas.indexing import IndexScope
 
 
 class RunRequest(BaseModel):
@@ -22,7 +23,18 @@ class RunRequest(BaseModel):
     storage_location: str | None = Field(
         default=None, description="Defaults to the project's first storage location"
     )
-    mode: Literal["full", "incremental"] = "full"
+    scope: IndexScope = Field(
+        default="all",
+        description="all: the whole storage location; recent: only the index.recent folders",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _without_mode(cls, data: Any) -> Any:
+        """Accept clients up to 0.3, which always send ``mode``: every index is a full one now."""
+        if isinstance(data, dict) and data.get("mode") in ("full", "incremental"):
+            return {key: value for key, value in data.items() if key != "mode"}
+        return data
 
 
 class RuleRunRequest(BaseModel):

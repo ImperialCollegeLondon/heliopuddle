@@ -13,14 +13,15 @@ project, chosen in the header's project switcher.
 
 | Page | URL | Shows |
 |---|---|---|
-| Projects home | `/` | A card per readable project (files, bytes, storage locations, attention badge) and a "Needs attention" list across projects. One readable project redirects to its Overview. |
-| Overview | `/projects/{p}` | Key figures, copy-state heatmap (storage location × state; cells link to Files), needs attention, rules summary, recently added files, Actions menu (Reconcile, Index per storage location). |
+| Projects home | `/` | A card per readable project (files, bytes, storage locations, attention badge) and a "Needs attention" list across projects: files, and storage locations whose index failed, stopped or had problems. One readable project redirects to its Overview. |
+| Overview | `/projects/{p}` | Key figures, copy-state heatmap (storage location × state; cells link to Files), needs attention (as on the home page, for this project), rules summary, recently added files, Actions menu (Reconcile, Index per storage location). |
 | Files | `/projects/{p}/files` | View tabs (`view=`) with counts, filter chips, a table with a state column per storage location (`col=`, repeatable), paging, the inspector (`?file={id}`). Below 1600px wide the inspector hides the "Created by" column. |
 | Inspector | `/projects/{p}/files/{id}/inspector` | The inspector as an HTML fragment, for the in-page swap. |
 | Download | `/projects/{p}/files/{id}/download` | Streams the file's content through `client.open()`. |
 | File | `/projects/{p}/files/{id}` | The full file page: badges, actions, copies, details, a content preview ([preview](preview.md)), version history, metadata. |
 | Preview | `/projects/{p}/files/{id}/preview`, `/projects/{p}/files/{id}/raw` | The preview as an HTML fragment (loaded after the page with JavaScript; without it the file page's "Show preview" link renders it in the page with `?preview=1`), and an image's bytes for `<img>`. |
-| Storage | `/projects/{p}/storage`, `/projects/{p}/storage/{name}` | Storage-location list and a page per storage location: config, index times and buttons, copy-state bar, rules touching it. An incomplete storage location (STO-18) gets a warning banner on both pages listing its problems, with a link to Prefect's `/blocks` page when the Prefect UI URL is known (plain HTML, no JavaScript). |
+| Storage | `/projects/{p}/storage`, `/projects/{p}/storage/{name}` | Storage-location list and a page per storage location: config, what indexing is doing and its buttons, copy-state bar, rules touching it. An incomplete storage location (STO-18) gets a warning banner on both pages listing its problems, with a link to Prefect's `/blocks` page when the Prefect UI URL is known (plain HTML, no JavaScript). |
+| Index status | `/projects/{p}/index-status` | What indexing is doing (SVC-34), as the HTML fragments the storage pages include: a short one per active storage location, or with `?storage_location=` the full one of that. `hp.js` fetches them again, one request per page, every 5 seconds while an index runs and every 10 otherwise (`data-live`, `data-refresh`), and not while the page is hidden. After errors it waits longer and says since when the page is not up to date; signed out, it stops and says so. At most 4 are answered at once (`503` otherwise): each waits for an API request that the same process may serve. |
 | Rules | `/projects/{p}/rules` | Data-flow diagram, rules table with enable/disable and Run (each row shows the complete selection and options, wrapped, never truncated), one-off run form. |
 | Search | `/search?q=&project=` | Search results grouped by project (API-16). |
 | Login, error | `/login`, error pages | As in M5A. |

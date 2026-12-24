@@ -8,6 +8,7 @@ from urllib.parse import quote
 from heliopuddle.client._base import ClientBase
 from heliopuddle.config.models import RuleSpec
 from heliopuddle.server.schemas import (
+    IndexScope,
     ReconcileRunRequest,
     RuleOnceRunRequest,
     RuleRead,
@@ -100,27 +101,29 @@ class RulesMixin(ClientBase):
     def trigger_index(
         self,
         storage_location: str | None = None,
-        mode: Literal["full", "incremental"] = "full",
+        scope: IndexScope = "all",
     ) -> RunInfo:
-        """Start an index run of a storage location (``POST /projects/{p}/runs``).
+        """Index a storage location now (``POST /projects/{p}/runs``).
 
         The run is submitted to Prefect and this returns at once; follow it in
-        the Prefect UI at ``flow_run_url``.
+        ``list_storage_locations()`` (``index``) or on the UI's storage page. An
+        unfinished index is continued rather than started again.
 
         Args:
             storage_location: storage location name. None means the project's
                 first storage location.
-            mode: ``full`` (also detects removals) or ``incremental``.
+            scope: ``all``, or ``recent`` for the ``index.recent`` folders only.
 
         Returns:
             The flow run id, its Prefect UI URL and the deployment name.
 
         Raises:
             NotFoundError: unknown project or storage location.
-            HelioPuddleError: ``409`` for an inactive storage location; ``503``
+            HelioPuddleError: ``409`` for an inactive storage location; ``422``
+                for ``recent`` without ``index.recent`` in the project; ``503``
                 if the index deployment is not registered or Prefect is down.
         """
-        body = RunRequest(kind="index", storage_location=storage_location, mode=mode)
+        body = RunRequest(kind="index", storage_location=storage_location, scope=scope)
         response = self._request(
             "POST",
             f"/projects/{self._project()}/runs",

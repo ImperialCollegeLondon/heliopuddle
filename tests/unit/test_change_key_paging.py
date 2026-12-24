@@ -14,7 +14,6 @@ from heliopuddle.server import models
 from heliopuddle.server.context import AppContext
 from heliopuddle.server.database.engine import refresh_statistics
 from heliopuddle.server.database.orm import File, FileStorageLocation, Project, Series
-from heliopuddle.server.models.index import incremental_candidates
 from heliopuddle.server.models.rules import select_candidates
 from heliopuddle.server.schemas import FileState
 from heliopuddle.server.schemas.rules import RuleCursor
@@ -68,36 +67,6 @@ def _populate(ctx: AppContext, seed: int) -> tuple[int, int, dict[int, tuple[dat
         return project_id, location.id, expected
 
 
-def _naive(
-    expected: dict[int, tuple[datetime, int]], since: datetime, through: datetime
-) -> list[int]:
-    keys = sorted(key for key in expected.values() if since <= key[0] <= through)
-    return [file_id for _, file_id in keys]
-
-
-@pytest.mark.req("SVC-22", "SVC-17")
-@pytest.mark.parametrize("seed", [1, 2, 3])
-@pytest.mark.parametrize("page", [1, 7, 100])
-def test_incremental_index_pages_follow_the_change_key_exactly(
-    ctx: AppContext, seed: int, page: int
-) -> None:
-    _, location_id, expected = _populate(ctx, seed)
-    since, through = T0 + timedelta(seconds=10), T0 + timedelta(seconds=30)
-    seen: list[int] = []
-    after: RuleCursor | None = None
-    with ctx.sessionmaker() as session:
-        while True:
-            rows = incremental_candidates(
-                session, location_id, since=since, through=through, after=after, limit=page
-            )
-            if not rows:
-                break
-            assert len(rows) <= page
-            seen += [row.file_id for row in rows]
-            after = rows[-1].cursor
-    assert seen == _naive(expected, since, through)
-
-
 @pytest.mark.req("SVC-22", "SVC-04")
 @pytest.mark.parametrize("seed", [4, 5])
 @pytest.mark.parametrize("limit", [1, 13])
@@ -134,8 +103,7 @@ def test_rule_pages_follow_the_change_key_exactly(ctx: AppContext, seed: int, li
 
 
 @pytest.mark.req("SVC-17")
-@pytest.mark.parametrize("kind", ["index", "rule"])
-def test_change_key_pages_seek_the_timestamp_indexes(ctx: AppContext, kind: str) -> None:
+def test_change_key_pages_seek_the_timestamp_indexes(ctx: AppContext) -> None:
     """The emitted page queries read the ``(updated_at, id)`` indexes, not a full scan and sort."""
     project_id, location_id, _ = _populate(ctx, 6)
     cursor = RuleCursor(updated_at=T0 + timedelta(seconds=20), id=0)
@@ -149,22 +117,17 @@ def test_change_key_pages_seek_the_timestamp_indexes(ctx: AppContext, kind: str)
     event.listen(engine, "before_cursor_execute", capture)
     try:
         with ctx.sessionmaker() as session:
-            if kind == "index":
-                incremental_candidates(
-                    session, location_id, since=None, through=T0 + timedelta(days=1), after=cursor
-                )
-            else:
-                select_candidates(
-                    session,
-                    project_id,
-                    location_id,
-                    RuleMatch(paths=["d/**"]),
-                    now=T0 + timedelta(days=1),
-                    changed_after=cursor,
-                )
+            select_candidates(
+                session,
+                project_id,
+                location_id,
+                RuleMatch(paths=["d/**"]),
+                now=T0 + timedelta(days=1),
+                changed_after=cursor,
+            )
     finally:
         event.remove(engine, "before_cursor_execute", capture)
-    refresh_statistics(engine)  # as startup and every finished full index do
+    refresh_statistics(engine)  # as startup and every finished index do
     plans = []
     with engine.connect() as conn:
         for statement, parameters in statements:

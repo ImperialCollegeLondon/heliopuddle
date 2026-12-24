@@ -8,14 +8,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy.orm import Session
 
 from heliopuddle.server.context import AppContext
+from heliopuddle.server.database.orm import utcnow
 from heliopuddle.server.models import index as index_db
 from heliopuddle.server.schemas import FileState
-from heliopuddle.server.services.index import index_full, index_incremental
+from heliopuddle.server.services.index import index
+from heliopuddle.server.services.index_diff import Location
 from heliopuddle.storage import StorageLocation, backends
 from heliopuddle.storage.path_settings import PathSettings
-from tests.unit._index_helpers import OLD, _md5, by_path, copy_state, put, register, stores
+from tests.unit._index_helpers import OLD, by_path, copy_state, put, register, stores
 from tests.unit._index_paths_helpers import file_paths, set_paths
 
 _FIXTURES = (stores,)  # referenced so ruff sees the imports used
@@ -40,13 +43,13 @@ def _tree(root: Path) -> None:
 PATTERNS: dict[str, Any] = {"include": ["science"], "exclude": ["**/.*", "**/*.tmp"]}
 
 
-def test_full_index_adds_only_selected_files_and_counts_the_rest(
+def test_index_adds_only_selected_files_and_counts_the_rest(
     ctx: AppContext, stores: dict[str, Path]
 ) -> None:
     _tree(stores["primary"])
     set_paths(ctx, **PATTERNS)
 
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
     assert file_paths(ctx) == SELECTED
     assert summary.added == 3
@@ -70,44 +73,13 @@ def test_excluded_directories_are_never_listed(
 
     monkeypatch.setattr(backends, "list_dir", spy)
 
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
 
     names = {Path(p).name for p in listed}
     assert ".git" not in names
     assert "objects" not in names  # below .git
     assert "other" not in names and "calibration" not in names  # no include reaches them
     assert {"science", "sub", "deep"} <= names
-
-
-def test_incremental_index_adds_only_selected_files(
-    ctx: AppContext, stores: dict[str, Path]
-) -> None:
-    _tree(stores["primary"])
-    set_paths(ctx, **PATTERNS)
-
-    summary = index_incremental.fn("demo", "primary")
-
-    assert file_paths(ctx) == SELECTED
-    assert summary.excluded == 3
-    assert not summary.remaining
-
-
-def test_incremental_ignores_unselected_changed_db_candidates(
-    ctx: AppContext, stores: dict[str, Path]
-) -> None:
-    root = stores["primary"]
-    register(ctx, "primary", "science/skip.tmp", b"registered")
-    put(root, "science/skip.tmp", b"different content, would be a change")
-    put(root, "science/a.cdf", b"a")
-    set_paths(ctx, exclude=["**/*.tmp"])
-
-    summary = index_incremental.fn("demo", "primary")
-
-    assert summary.changed == 0 and summary.unknown == 0
-    assert by_path(ctx, "science/skip.tmp").hash == _md5(b"registered")
-    assert copy_state(by_path(ctx, "science/skip.tmp"), "primary") == FileState.PENDING
-    assert "science/a.cdf" in file_paths(ctx)
-    assert not summary.remaining
 
 
 def test_orphan_staging_file_next_to_an_included_file_is_swept(
@@ -119,7 +91,7 @@ def test_orphan_staging_file_next_to_an_included_file_is_swept(
     excluded_orphan = put(root, f"science/x.tmp.{uuid.uuid4()}.hp-tmp", b"partial")
     set_paths(ctx, include=["science"], exclude=["**/*.tmp"])
 
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
     assert summary.swept == 1
     assert not orphan.exists()
@@ -127,17 +99,18 @@ def test_orphan_staging_file_next_to_an_included_file_is_swept(
     assert summary.excluded == 1
 
 
-def test_unselected_db_copy_is_not_marked_removed_by_a_full_index(
+def test_unselected_db_copy_is_not_marked_removed_by_an_index(
     ctx: AppContext, stores: dict[str, Path]
 ) -> None:
+    put(stores["primary"], "a.cdf", b"an empty store is not believed")
     register(ctx, "primary", "science/skip.tmp", b"registered, never in the store")
-    index_full.fn("demo", "primary")
+    index.fn("demo", "primary")
     assert copy_state(by_path(ctx, "science/skip.tmp", True), "primary") == FileState.DELETED
 
     # A copy the patterns exclude is absent from the listing because it is excluded.
     register(ctx, "primary", "science/other.tmp", b"registered")
     set_paths(ctx, exclude=["**/*.tmp"])
-    summary = index_full.fn("demo", "primary")
+    summary = index.fn("demo", "primary")
 
     assert summary.removed == 0 and summary.missing == 0
     assert not summary.remaining
@@ -154,22 +127,10 @@ def test_a_run_started_under_old_patterns_does_not_advance_progress(
     set_paths(ctx, exclude=["**/*.tmp"])
 
     with ctx.write_session() as session, pytest.raises(RuntimeError, match="changed while"):
-        index_db.record_index_progress(
-            session,
-            loc.storage_location_id,
-            "full",
-            models_now(),
-            expected_identity=old_identity,
-        )
+        _save(session, loc, old_identity)
     new = index_diff.resolve_location(ctx, "demo", "primary")
     with ctx.write_session() as session:  # the new identity is accepted
-        index_db.record_index_progress(
-            session,
-            new.storage_location_id,
-            "full",
-            models_now(),
-            expected_identity=new.config.identity,
-        )
+        _save(session, new, new.config.identity)
 
 
 def test_identity_without_patterns_is_what_it_was(ctx: AppContext) -> None:
@@ -182,10 +143,14 @@ def test_identity_without_patterns_is_what_it_was(ctx: AppContext) -> None:
     )
 
 
-def models_now() -> Any:
-    from heliopuddle.server.database.orm import utcnow
-
-    return utcnow() - timedelta(minutes=1)
+def _save(session: Session, loc: Location, identity: str) -> None:
+    now = utcnow() - timedelta(minutes=1)
+    index_db.finish_index_pass(
+        session,
+        loc.storage_location_id,
+        index_db.IndexPass(scope="all", started_at=now),
+        index_db.RunMark(now, None, identity, loc.resolved_root),
+    )
 
 
 def test_list_files_skips_folders_with_a_project_subfolder(tmp_path: Path) -> None:

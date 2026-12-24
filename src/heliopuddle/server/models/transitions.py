@@ -233,3 +233,4 @@ def bump(copy: FileStorageLocation) -> None:
     """Record a content-changing transition (increment ``generation``)."""
     copy.generation = (copy.generation or 0) + 1
     copy.published_token = None
+    copy.problem = None

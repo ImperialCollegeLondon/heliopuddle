@@ -13,6 +13,7 @@ from heliopuddle.config.models.common import BatchConfig, Size
 from heliopuddle.config.models.project import (
     IndexConfig,
     ProjectConfig,
+    RecentIndexConfig,
     ReconcileConfig,
     StorageLocationConfig,
 )
@@ -45,6 +46,7 @@ __all__ = [
     "BatchConfig",
     "IndexConfig",
     "ProjectConfig",
+    "RecentIndexConfig",
     "ReconcileConfig",
     "RuleConfig",
     "RuleMatch",

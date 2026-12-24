@@ -1,116 +1,69 @@
-"""Index deployments: specs and builds."""
+"""The index deployment: one, with a schedule per storage location (SVC-09, SVC-13)."""
 
 from __future__ import annotations
 
-import logging
-import types
-from collections.abc import Mapping
-
 import pytest
 
-from heliopuddle.config import ProjectConfig
 from heliopuddle.server.context import AppContext
 from heliopuddle.server.services import deploy
 from heliopuddle.server.services.deploy import (
     INDEX_TAG,
     build_deployments,
-    index_deployment_specs,
-    served_index_deployments,
+    index_schedule_specs,
     storage_location_ids,
 )
-from tests.unit._index_deploy_helpers import (  # noqa: F401
-    _no_reconcile_deployments,
-    _project,
-    index_full,
-    index_incremental,
-    index_module,
-)
+from tests.unit._index_deploy_helpers import _ids, _no_reconcile_deployments, _project
 
-_FIXTURES = (index_module,)  # referenced so ruff sees the imports used
+_FIXTURES = (_no_reconcile_deployments,)  # referenced so ruff sees the imports used
 
 pytestmark = pytest.mark.req("SVC-09")
 
-
-def _ids(projects: Mapping[str, ProjectConfig]) -> dict[tuple[str, str], tuple[int, int]]:
-    """Ids as config sync would give them: projects and storage locations in order."""
-    ids: dict[tuple[str, str], tuple[int, int]] = {}
-    sl_id = 0
-    for pid, name in enumerate(projects, start=1):
-        for loc in projects[name].storage_locations:
-            sl_id += 1
-            ids[(name, loc.name)] = (pid, sl_id)
-    return ids
+RECENT = {"folders": ["{date:%Y}"], "schedule": "*/10 * * * *"}
 
 
-# --- specs ----------------------------------------------------------------------------
-
-
-def test_specs_per_storage_location_with_schedules() -> None:
+def test_a_schedule_per_storage_location_and_scope() -> None:
     projects = {
-        "b": _project("b", ["one"]),
-        "a": _project(
-            "a", ["x", "y"], full_schedule="0 3 * * *", incremental_schedule="*/10 * * * *"
-        ),
+        "b": _project("b", ["one"]),  # no schedule: only on demand
+        "a": _project("a", ["x", "y"], schedule="0 3 * * *", recent=RECENT),
     }
 
-    specs = index_deployment_specs(projects, _ids(projects))
+    specs = index_schedule_specs(projects, _ids(projects))
 
-    assert [(s.full_name, s.cron) for s in specs] == [
-        ("index_full/index-full-p2-sl2-a-x", "0 3 * * *"),
-        ("index_incremental/index-incremental-p2-sl2-a-x", "*/10 * * * *"),
-        ("index_full/index-full-p2-sl3-a-y", "0 3 * * *"),
-        ("index_incremental/index-incremental-p2-sl3-a-y", "*/10 * * * *"),
-        ("index_full/index-full-p1-sl1-b-one", None),
-        ("index_incremental/index-incremental-p1-sl1-b-one", None),
+    assert [(s.slug, s.cron) for s in specs] == [
+        ("p2-sl2-a-x-all", "0 3 * * *"),
+        ("p2-sl2-a-x-recent", "*/10 * * * *"),
+        ("p2-sl3-a-y-all", "0 3 * * *"),
+        ("p2-sl3-a-y-recent", "*/10 * * * *"),
     ]
-    assert specs[0].parameters == {"project": "a", "storage_location": "x"}
-    assert "Full index of storage location x of project a" in specs[0].description
-    assert "Incremental index" in specs[1].description
+    assert specs[1].parameters == {"project": "a", "storage_location": "x", "scope": "recent"}
 
 
 @pytest.mark.req("SVC-13")
-def test_names_that_used_to_collide_are_distinct(index_module: types.ModuleType) -> None:
+def test_names_that_used_to_collide_are_distinct() -> None:
     projects = {
-        "alpha-beta": _project("alpha-beta", ["primary"]),
-        "alpha": _project("alpha", ["beta-primary"]),
+        "alpha-beta": _project("alpha-beta", ["primary"], schedule="0 3 * * *"),
+        "alpha": _project("alpha", ["beta-primary"], schedule="0 3 * * *"),
     }
-
-    deps = build_deployments(projects=projects, ids=_ids(projects))
-
-    index_names = sorted(served_index_deployments(deps))
-    assert index_names == [
-        "index_full/index-full-p1-sl1-alpha-beta-primary",
-        "index_full/index-full-p2-sl2-alpha-beta-primary",
-        "index_incremental/index-incremental-p1-sl1-alpha-beta-primary",
-        "index_incremental/index-incremental-p2-sl2-alpha-beta-primary",
-    ]
-    params = {d.name: d.parameters for d in deps if d.name.startswith("index-full")}
-    assert params == {
-        "index-full-p1-sl1-alpha-beta-primary": {
-            "project": "alpha-beta",
-            "storage_location": "primary",
-        },
-        "index-full-p2-sl2-alpha-beta-primary": {
-            "project": "alpha",
-            "storage_location": "beta-primary",
-        },
+    assert {
+        s.slug: s.parameters["project"] for s in index_schedule_specs(projects, _ids(projects))
+    } == {
+        "p1-sl1-alpha-beta-primary-all": "alpha-beta",
+        "p2-sl2-alpha-beta-primary-all": "alpha",
     }
 
 
 @pytest.mark.req("SVC-13")
-def test_duplicate_identities_are_rejected_before_registration(
-    index_module: types.ModuleType,
-) -> None:
+def test_a_storage_location_without_ids_is_rejected_before_registration() -> None:
     projects = {"p": _project("p", ["a", "b"])}
-
-    with pytest.raises(ValueError, match="collide"):
-        build_deployments(projects=projects, ids={("p", "a"): (1, 7), ("p", "b"): (1, 7)})
     with pytest.raises(ValueError, match="no DB id"):
         build_deployments(projects=projects, ids={("p", "a"): (1, 1)})
 
 
-def test_build_index_deployments(index_module: types.ModuleType) -> None:
-    projects = {"p": _project("p", ["s1"], full_schedule="0 3 * * *")}
+def test_one_deployment_indexes_every_storage_location() -> None:
+    projects = {
+        "p": _project("p", ["s1", "s2"], schedule="0 3 * * *"),
+        "q": _project("q", ["s1"], schedule="0 4 * * *", recent=RECENT),
+    }
 
     deps = {
         f"{d.flow_name}/{d.name}": d
@@ -121,37 +74,32 @@ def test_build_index_deployments(index_module: types.ModuleType) -> None:
         "verify_files/verify-files",
         "delete_files/delete-files",
         "run_rule_once/rule-once",
-        "index_full/index-full-p1-sl1-p-s1",
-        "index_incremental/index-incremental-p1-sl1-p-s1",
+        "index_storage_location/index-storage-location",
     }
-    full = deps["index_full/index-full-p1-sl1-p-s1"]
-    assert full.parameters == {"project": "p", "storage_location": "s1"}
-    assert [s.schedule.cron for s in full.schedules or []] == ["0 3 * * *"]  # type: ignore[union-attr]
-    assert full.tags == [INDEX_TAG]
-    assert full.concurrency_limit == 1
-    assert full.entrypoint is not None and full.entrypoint.endswith(".index_full")
-    incremental = deps["index_incremental/index-incremental-p1-sl1-p-s1"]
-    assert not incremental.schedules
-    assert served_index_deployments(deps.values()) == {
-        "index_full/index-full-p1-sl1-p-s1",
-        "index_incremental/index-incremental-p1-sl1-p-s1",
-    }
+    index = deps["index_storage_location/index-storage-location"]
+    assert index.parameters == {}
+    assert index.tags == [INDEX_TAG]
+    assert index.concurrency_limit is None  # storage locations are indexed side by side
+    assert index.entrypoint == "heliopuddle.server.services.index.index"
+    assert [
+        (s.slug, s.schedule.cron, s.parameters["project"], s.parameters["scope"])  # type: ignore[union-attr]
+        for s in index.schedules or []
+    ] == [
+        ("p1-sl1-p-s1-all", "0 3 * * *", "p", "all"),
+        ("p1-sl2-p-s2-all", "0 3 * * *", "p", "all"),
+        ("p2-sl3-q-s1-all", "0 4 * * *", "q", "all"),
+        ("p2-sl3-q-s1-recent", "*/10 * * * *", "q", "recent"),
+    ]
 
 
-def test_build_without_index_module_serves_no_index_deployments(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_projects_need_the_index_module(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(deploy, "INDEX_MODULE", "heliopuddle.server.services.no_index_here")
     projects = {"p": _project("p", ["s1"])}
-
-    with caplog.at_level(logging.WARNING):
-        deps = build_deployments(projects=projects, ids=_ids(projects))
-
-    assert {d.name for d in deps} == {"verify-files", "delete-files", "rule-once"}
-    assert "Not serving index deployments" in caplog.text
+    with pytest.raises(RuntimeError, match="indexing requires"):
+        build_deployments(projects=projects, ids=_ids(projects))
 
 
-def test_build_without_projects_has_no_index_deployments(index_module: types.ModuleType) -> None:
+def test_build_without_projects_has_no_index_deployment() -> None:
     assert {d.name for d in build_deployments()} == {"verify-files", "delete-files", "rule-once"}
 
 

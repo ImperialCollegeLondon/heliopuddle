@@ -18,6 +18,7 @@ from typing import BinaryIO, cast
 import fsspec
 
 from heliopuddle.storage import backends, nofollow
+from heliopuddle.storage.backend_errors import translate_not_found
 from heliopuddle.storage.hashing import CHUNK_SIZE
 from heliopuddle.storage.paths import StorageRootMissingError, staging_path
 
@@ -215,7 +216,8 @@ class WritesMixin:
         if (local := self._local()) is not None:
             nofollow.unlink_below(local, posixpath.relpath(full, self.root))
             return
-        self.fs.rm(full)
+        with translate_not_found():
+            self.fs.rm(full)
 
     def _local(self) -> str | None:
         """The local root, when files can be used below it without following links."""

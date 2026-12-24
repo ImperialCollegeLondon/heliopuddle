@@ -39,7 +39,7 @@
           {% for c in f.storage_locations %}
           <tr>
             <td class="strong"><a href="{{ path_for('ui_storage_location', project=project, name=c.storage_location) }}">{{ c.storage_location }}</a></td>
-            <td>{{ m.state_pill(c.state) }}</td>
+            <td>{{ m.state_pill(c.state) }}{% if c.problem %}<div class="small muted">{{ c.problem }}</div>{% endif %}</td>
             <td class="num mono"{% if c.size is not none %} title="{{ c.size }} bytes"{% endif %}>{{ c.size | human_size }}</td>
             <td class="nowrap">{% if c.mtime %}<span title="{{ c.mtime | datetime }}">{{ c.mtime | datetime }}</span>{% endif %}</td>
             <td class="nowrap">{% if c.last_seen_at %}<span title="{{ c.last_seen_at | datetime }}">{{ c.last_seen_at | ago }}</span>{% else %}<span class="muted">never</span>{% endif %}</td>

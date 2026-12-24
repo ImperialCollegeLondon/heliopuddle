@@ -43,8 +43,8 @@ badge. An unknown state gives a `400` page.
 
 **UI-07 (M3, amended M6)** The Storage page of each storage location (UI-13)
 shows its URL (or "Restricted" when AUTH-07 withholds it), whether external
-changes are accepted, last full and incremental index times, and "Index"
-buttons (full, incremental) that post a run and link to it in Prefect; the
+changes are accepted, what indexing is doing (UI-17), and "Index now" (and,
+with `index.recent`, "Index recent folders") buttons that post a run and link to it in Prefect; the
 Overview's Actions menu offers the same per storage location. The file page
 and the inspector have an "Accept as is" button for each `unknown` copy of a
 live file. Live files with no `pending` or `available` copy are labelled "not
@@ -98,8 +98,9 @@ screenshots at desktop and phone widths, and one run with JavaScript off.
 
 **UI-10 (M6)** The projects home `/` shows a card per readable project (live
 files, bytes, its storage locations and an attention badge from API-17) and a
-"Needs attention" list across those projects, each entry linking to the
-project's Files page with the matching view and storage location.
+"Needs attention" list across those projects: copies, each entry linking to the
+project's Files page with the matching view and storage location, and storage
+locations whose index failed or has problems (UI-17).
 *Verify:* unit tests with a stub client.
 
 **UI-11 (M6)** The project Overview `/projects/{p}` shows key figures (live
@@ -166,3 +167,15 @@ and a CDF file.
 shows its project subfolder, include and exclude globs (or "all files"), and a
 pruning not yet applied is shown as a note until the applied hash matches.
 *Verify:* UI test + e2e screenshot.
+
+**UI-17 (M7B)** **Indexing is visible without Prefect.** The page of a storage
+location says in words what indexing is doing (SVC-34): the state, step, share
+done, current file, counts, number of runs, problem files with their reasons,
+the last finished index and what comes next, with a link to the flow run. The
+storage list shows the state of each storage location. Both refresh themselves,
+often while an index runs, with one request per page and few at once, and say so
+when they no longer can. They are complete without JavaScript. A storage location
+whose index failed, stalled or has problems is in the "Needs attention" lists,
+and a file that could not be read says why on its page.
+*Verify:* UI tests of every state, of the fragments that are refreshed, and of
+withheld errors; e2e test of the refresh, a signed-out page and errors.

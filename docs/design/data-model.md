@@ -33,8 +33,8 @@ upgraded and must be recreated. New migrations are added after `0001`.
 | name | str | unique per project |
 | url | str | fsspec URL from config, with `${VAR}` references resolved at load (put secrets in `storage_options`, which are not stored) |
 | project_subfolder | str | the project folder the root holds (STO-23, config `paths.project_subfolder`), `''` for the whole project; a change resets the copies like a changed `url` (added as `path_prefix` by migration 0003, renamed by 0005) |
-| file_patterns_hash | str | hash of the configured `paths.include` and `paths.exclude` (STO-26), `''` for none (migration 0005); a change at config sync drops index progress and rule watermarks into the storage location, which triggers the adoption run |
-| patterns_applied_hash | str | the pattern hash the catalogue has been pruned to, `''` for none (migration 0005); set by `index_full` only when its prune phase completes with nothing skipped (SVC-32); a new storage location starts with it equal to `file_patterns_hash`, since it has no copies to prune |
+| file_patterns_hash | str | hash of the configured `paths.include` and `paths.exclude` (STO-26), `''` for none (migration 0005); a change at config sync drops index progress and rule watermarks into the storage location, which triggers an index on start |
+| patterns_applied_hash | str | the pattern hash the catalogue has been pruned to, `''` for none (migration 0005); set by the index only when its prune step completes with nothing skipped (SVC-32); a new storage location starts with it equal to `file_patterns_hash`, since it has no copies to prune |
 | resolved_root | str, nullable | for a storage location configured through Prefect blocks: the root it last resolved to, without credentials (scheme, host, port, path). Its `url` stays `prefect-block:<name>` or the placeholder, so a different resolved root is what resets the copies as a moved root (SVC-12, STO-19). NULL until first resolved, and cleared when the configured `url` changes (migration 0002) |
 | accept_external_changes | bool | |
 | active | bool | false when removed from config; rows are never deleted |
@@ -105,31 +105,35 @@ and version-history queries (M6A).
 Unique on `(file_id, storage_location_id)`.
 
 ### `index_progress` (M3)
+
+One row per storage location: its unfinished index, if any, and its last
+finished one (migration `0006`; [indexing](indexing.md)).
+
 | Column | Type | Notes |
 |---|---|---|
 | storage_location_id | FK storage_location PK | |
-| last_incremental_at | datetime, nullable | watermark |
-| last_full_at | datetime, nullable | |
+| last_full_at | datetime, nullable | start of the last finished index of the whole storage location; null: never fully indexed |
+| last_result | JSON, nullable | the last finished index (scope, start, end, runs, counts, problems) |
+| last_all_result | JSON, nullable | the same for the last index of everything: its problems stay open after one of the recent folders |
+| expected_files | bigint, nullable | files listed by the last whole index, to estimate the share done |
+| pass_scope | str, nullable | `all` or `recent` |
+| pass_started_at | datetime, nullable | start of the unfinished index; null: there is none |
+| phase | str, nullable | its step |
+| cursor | str, nullable | the last item handled in that step: a path in `files`, else a copy id |
+| runs | int | runs of the unfinished index so far |
+| counts | JSON, nullable | its counts so far |
+| problems | JSON, nullable | its first 100 problems (path, error) |
+| status | str, nullable | `running`, `waiting`, `failed` or `finished`, as last saved |
+| run_started_at | datetime, nullable | start of the latest run |
+| flow_run_id | str, nullable | its Prefect flow run |
+| updated_at | datetime, nullable | when progress was last saved; an unfinished index not saved for 5 minutes is shown as stalled |
+| error | str, nullable | why the latest run failed |
 
-M4 adds these nullable continuation columns:
-
-| Column | Type | Notes |
-|---|---|---|
-| full_started_at | datetime | original full-chain listing start |
-| full_cursor_path | str | streamed full-listing resume point, or terminal phase/copy-id marker |
-| incremental_started_at | datetime | original incremental-chain start |
-| incremental_since | datetime | chain's selection lower bound |
-| incremental_cursor_path | str | streamed store-listing resume point; empty string starts the listing after the DB-keyset phase |
-| incremental_cursor_at | datetime | incremental DB change-key timestamp |
-| incremental_cursor_id | int | incremental DB change-key tie-breaker |
-
-Partial full chains do not advance `last_full_at`. Progress is not a custom
-run table: work and scheduling remain Prefect flow runs.
-Full terminal phases use `//expired/<copy id>`, `//removals/<copy id>`,
-`//pending/<copy id>` or `//deleting/<copy id>` in `full_cursor_path`.
-These cannot collide with valid relative file paths. Incremental
-`incremental_cursor_path = NULL` means the DB-keyset phase is unfinished.
-Completion clears the corresponding chain columns.
+This is not a run table: work and scheduling remain Prefect flow runs, and the
+row says only where indexing is. The first group of columns outlives an index;
+finishing one clears `pass_*`, `phase`, `cursor`, `counts` and `problems`.
+Migration `0006` keeps the position of an unfinished full index that was
+listing files.
 
 ### `rule_state` (M4)
 | Column | Type | Notes |
@@ -141,9 +145,9 @@ Completion clears the corresponding chain columns.
 | last_success_at | datetime, nullable | completed selection window for age crossings |
 
 Indexes on `file(updated_at, id)` and `file_storage_location(updated_at, id)`
-serve the two streams that rule and incremental-index pages merge (see
+serve the two streams that rule pages merge (see
 [rules](rules.md)). On SQLite, hp refreshes planner statistics with a bounded
-`ANALYZE` at startup and after every finished full index, so the planner
+`ANALYZE` at startup and after every finished index of a whole storage location, so the planner
 seeks these indexes; Postgres keeps statistics itself. Rule continuations carry
 their current selection window/cursor in Prefect parameters.
 Completed batches checkpoint these internal parameters on their own tagged
@@ -165,7 +169,8 @@ applies to the file when it publishes), `pending_staged` (the pending upload
 writes a staging path and publishes it because an object already existed) and
 `published_token` (the client token whose content a repair published, so its
 late complete is answered `200`; cleared by the next content-changing
-transition). `move_destination_id` is set on a move's source
+transition). `problem` says why the last index could not read an `unknown` copy
+(migration 0006; cleared the same way). `move_destination_id` is set on a move's source
 copy while it is `deleting`, the verified destination copy that a retried
 delete must re-check first (cleared when any other operation takes the copy
 or it leaves `deleting`). `move_destination_id` is indexed (migration 0005): the prune phase asks per copy whether a move names it.
@@ -183,7 +188,7 @@ table or operation column is needed.
 | `deleting` | with a token: delete in progress; without: an earlier delete failed |
 | `deleted` | removed |
 | `missing` | absent from a storage location that does not accept external changes |
-| `unknown` | does not match: hash or size mismatch, unexpected change, never-seen file; an operator can accept it |
+| `unknown` | does not match: hash or size mismatch, unexpected change, never-seen file, or a file that could not be read (`problem`; a new one has an empty `file.hash`); an operator can accept it |
 
 ## `is_latest`
 

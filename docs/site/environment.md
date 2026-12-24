@@ -45,6 +45,7 @@ The tables below are generated from the settings models by
 | `HELIOPUDDLE_PREFECT_UI_URL` |  | Link target for the Prefect UI; derived from PREFECT_API_URL |
 | `HELIOPUDDLE_FRAME_ANCESTORS` | `'none'` | Who may show hp pages in a frame: the sources of the CSP frame-ancestors directive, e.g. 'self' for a portal on the same origin |
 | `HELIOPUDDLE_OP_LEASE` | `1h` | How long an upload, overwrite or delete owns a path before it expires and may be repaired (renew extends it) |
+| `HELIOPUDDLE_INDEX_MAX_RUN_TIME` | `15m` | How long one index run works, for every project. It stops after the file it is on, and the next run starts at once if there is more to do |
 | `HELIOPUDDLE_PREVIEW_MAX_BYTES` | `1GB` | The largest CDF or Parquet file copied to a temporary file to preview it from a storage location without local file paths |
 | `HELIOPUDDLE_PREVIEW_MEMORY` | `1GB` | Memory a CDF or Parquet preview may use in its own process; a file that needs more (e.g. a highly compressed one) is too large to preview |
 | `HELIOPUDDLE_PREVIEW_TIMEOUT` | `1m` | How long a CDF or Parquet preview may take before it is stopped and the file reported as too large to preview |

@@ -51,7 +51,7 @@ SERVICE_MODULES = (
     "heliopuddle.server.services.index_diff",
     "heliopuddle.server.services.index_finish",
     "heliopuddle.server.services.index_run",
-    "heliopuddle.server.services.index_tasks",
+    "heliopuddle.server.services.index_files",
     "heliopuddle.server.services.verify",
     "heliopuddle.server.services.delete",
     "heliopuddle.server.services.transfer",

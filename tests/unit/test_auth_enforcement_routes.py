@@ -22,7 +22,7 @@ from heliopuddle.server.auth.roles import (
     ROLE_WRITER,
 )
 from heliopuddle.server.context import AppContext
-from heliopuddle.server.database.orm import StorageLocation
+from heliopuddle.server.database.orm import IndexProgress, StorageLocation, utcnow
 from tests.unit import _auth_enforcement_helpers as _fixtures
 from tests.unit._auth_enforcement_helpers import ENDPOINTS, STORAGE_ROLE, Act
 
@@ -99,6 +99,17 @@ def test_backend_credentials_require_the_storage_credential_role(
         for row in rows:
             row.url = secret_url
             row.active = active
+            problem = {"path": "a.dat", "error": "private-server refused"}
+            session.add(
+                IndexProgress(
+                    storage_location_id=row.id,
+                    status="failed",
+                    pass_started_at=utcnow(),
+                    updated_at=utcnow(),
+                    problems=[problem],
+                    error="private-server is down",
+                )
+            )
     act_as(f"{role}:demo" if scoped else role)
     listed = client.get("/projects/demo/storage-locations")
     assert listed.status_code == 200

@@ -37,6 +37,7 @@
       <span class="copy-sl">{{ c.storage_location }}</span>
       <span class="copy-state">{{ c.state.value }}</span>
       <span class="copy-seen">{% if c.last_seen_at %}seen {{ c.last_seen_at | ago }}{% endif %}</span>
+      {% if c.problem %}<span class="small muted">{{ c.problem }}</span>{% endif %}
       {% if c.state.value == "unknown" and not f.deleted_at and can('hp-writer') %}
       <form class="inline" method="post" action="{{ path_for('ui_accept_file', project=project, file_id=f.id) }}">
         <input type="hidden" name="storage_location" value="{{ c.storage_location }}">

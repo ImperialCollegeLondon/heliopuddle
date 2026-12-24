@@ -98,6 +98,8 @@ def test_summary_of_a_project_without_files_has_every_state_at_zero(
                 "bytes": 1000,
                 "states": states(available=1),
                 "no_copy": 0,
+                "index_state": "never",
+                "index_problems": 0,
             }
         ],
         "views": {"needs_attention": 0, "in_progress": 0, "ignored": 0},

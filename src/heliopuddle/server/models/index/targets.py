@@ -36,6 +36,7 @@ class IndexTarget:
         op_token: the token of the operation owning the copy, if any.
         op_deadline: when that ownership expires.
         last_seen_at: when an index or verify last saw the copy.
+        problem: why the last index could not read the copy.
     """
 
     file_id: int
@@ -51,6 +52,7 @@ class IndexTarget:
     op_token: str | None = None
     op_deadline: datetime | None = None
     last_seen_at: datetime | None = None
+    problem: str | None = None
 
     def is_owned(self, now: datetime) -> bool:
         """True if a live (unexpired) operation owns the copy.
@@ -100,6 +102,7 @@ def get_index_targets(
             FileStorageLocation.op_token,
             FileStorageLocation.op_deadline,
             FileStorageLocation.last_seen_at,
+            FileStorageLocation.problem,
         )
         .outerjoin(
             FileStorageLocation,

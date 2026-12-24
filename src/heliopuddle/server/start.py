@@ -49,7 +49,7 @@ from heliopuddle.server.services.deploy import (
     reconcile_rule_services,
     rule_enablement,
     storage_location_ids,
-    submit_adoption_runs,
+    submit_index_runs,
 )
 from heliopuddle.server.services.protected_roots import install_protected_roots
 from heliopuddle.server.services.rclone_hooks import (
@@ -469,7 +469,7 @@ def run(options: StartOptions) -> None:
                 reconcile_rule_services(ctx)
             except Exception as e:
                 raise StartupError(str(e)) from None
-            submit_adoption_runs(ctx, deployments)
+            submit_index_runs(ctx)
         specs = plan_servers(settings, ctx, options) if (options.api or options.ui) else []
         if specs:
             run_servers(specs, shutdown, services)

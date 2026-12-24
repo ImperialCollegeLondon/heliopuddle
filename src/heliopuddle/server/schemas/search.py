@@ -5,6 +5,7 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 from heliopuddle.server.schemas.files import FileRead, FileState
+from heliopuddle.server.schemas.indexing import IndexState
 
 
 class SearchResults(BaseModel):
@@ -31,6 +32,12 @@ class StorageLocationSummary(BaseModel):
         description="Copies of live files in each state; every state is present"
     )
     no_copy: int = Field(description="Live files without a non-deleted copy here")
+    index_state: IndexState = Field(
+        default="never", description="As state in the storage location's index (SVC-34)"
+    )
+    index_problems: int = Field(
+        default=0, description="Files and folders the current or last index could not handle"
+    )
 
 
 class ViewCounts(BaseModel):
