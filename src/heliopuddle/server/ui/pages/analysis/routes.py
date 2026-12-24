@@ -7,10 +7,12 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from heliopuddle.server.schemas import AnalysisFilter
+from heliopuddle.server.ui.pages.analysis.period import Period, files_period, period_view
 from heliopuddle.server.ui.pages.analysis.view import groups_view, status_view
+from heliopuddle.server.ui.pages.files.filters import FileFilters
 from heliopuddle.server.ui.shared.context import Ui
 from heliopuddle.server.ui.shared.forms import SameOrigin
+from heliopuddle.server.ui.shared.links import files_url
 from heliopuddle.server.ui.shared.refresh import refreshing
 
 router = APIRouter()
@@ -22,16 +24,26 @@ SHOWN_ISSUES = 12
 def analysis_page(
     request: Request, ui: Ui, project: str, analysis_run: str | None = None
 ) -> Response:
-    """What file analysis found in the project, by kind of issue, file pattern and day."""
+    """What file analysis found in a period, by kind of issue, row and day."""
+    chosen = Period.parse(request.query_params)
     with ui.client_for(request, project) as client:
         summary = client.project_summary()
-        overview = client.project_analysis()
+        overview = client.project_analysis(**chosen.request())
+        days = files_period(overview)
         issues = (
-            client.find(analysis=AnalysisFilter.ISSUES, limit=SHOWN_ISSUES)
+            client.find(
+                **FileFilters.parse({"view": ["issues"]} | {k: [v] for k, v in days}).find_kwargs(),
+                limit=SHOWN_ISSUES,
+            )
             if overview.enabled
             else None
         )
         shell = ui.project_shell(request, client, project, summary)
+    files = ui.url(request, "ui_files", project=project)
+
+    def files_link(*params: tuple[str, str]) -> str:
+        return files_url(files, [*params, *days])
+
     return ui.render(
         request,
         "analysis/analysis.html",
@@ -40,7 +52,10 @@ def analysis_page(
         **shell,
         overview=overview,
         status=status_view(overview.status),
-        groups=groups_view(overview),
+        groups=groups_view(overview, files),
+        period=period_view(chosen, overview, ui.url(request, "ui_analysis", project=project)),
+        period_query=urlencode(chosen.query()),
+        files_link=files_link,
         issues=issues,
         notice=ui.run_notice(analysis_run, "analysis"),
     )
@@ -67,8 +82,9 @@ def analyse_now(request: Request, ui: Ui, project: str) -> Response:
     with ui.client_for(request, project) as client:
         run = client.analyse_files()
     target = ui.url(request, "ui_analysis", project=project)
+    period = Period.parse(request.query_params).query()
     return RedirectResponse(
-        f"{target}?{urlencode({'analysis_run': run.flow_run_id})}", status_code=303
+        files_url(target, [*period, ("analysis_run", run.flow_run_id)]), status_code=303
     )
 
 

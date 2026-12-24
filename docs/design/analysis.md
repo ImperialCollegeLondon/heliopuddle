@@ -148,16 +148,46 @@ are loaded with every file record; the lists only by `GET /files/{id}/analysis`.
 
 ## API, client and UI
 
-- `GET /projects/{p}/analysis`: status, totals, figures per pattern and day.
+- `GET /projects/{p}/analysis?data_from=…&data_to=…`: status, and totals and figures per
+  row and day of that period ([below](#the-figures-of-a-period)).
+- `GET` and `PUT /projects/{p}/analysis/rows`: the rows that people set.
 - `GET /files/{id}/analysis`: everything found in one file.
 - `GET /projects/{p}/files?analysis=…`: `issues`, `gaps`, `bad_data`,
-  `missing_data`, `failed`, `incomplete`, `clean`, `not_analysed`; repeat it for any of several.
+  `missing_data`, `failed`, `incomplete`, `clean`, `analysed`, `not_analysed`; repeat it for any of several.
+  `data_from`, `data_to`: files with data between these times.
 - `analysis` in every file record: the headline.
-- Client: `get_file_analysis`, `project_analysis`, `analyse_files`, and
+- Client: `get_file_analysis`, `project_analysis`, `analysis_rows`,
+  `set_analysis_rows`, `analyse_files`, and
   `find(analysis=…)`. `FileAnalysis.gap_in_window(start, end)` tells whether a
   file lacks records in a period.
 - UI: the Analysis page, a card on the file page, a section in the inspector, a
   view and a filter in Files, and figures on the Overview ([UI](ui.md#file-analysis)).
+
+## The figures of a period
+
+`add_figures` (`models/analysis/overview.py`) reads the analysed files of the period
+once and adds up totals, rows and cells in Python, because rows are globs, which SQL
+cannot match. The totals of the Overview are of all files and come from SQL alone. With
+100,000 analysed files on SQLite, 90 days take about 1 s, and all time 2 s, or 6 s with
+ten rows of two globs each; the most globs allowed take 9 s.
+
+`models/analysis/period.py` decides which files have data in a period, once for these
+figures and once for the file list, so that a cell and the list behind it agree:
+
+- from `first_timestamp` to `last_timestamp`; `content_date` for a file without them.
+- a file counts in every cell it has data in, so the cells of a row can add up to more
+  than its files.
+- a row, also one of a config pattern, has the files that match its paths, whichever
+  pattern they were analysed with: so it equals the list behind it.
+- a gap marks every cell of its file, not only the day of the gap: the file's own page
+  shows where it is.
+- data later than today (a clock that was wrong) does not move the latest day.
+
+The rows are display only and live in the database (`analysis_rows`), not in the config
+file, so that the people who look at the data can change them without a deployment. The
+patterns in the config stay what decides how a file is analysed. Saving locks the
+project's row, since the first rows have none of their own. At most 100 globs in all rows
+keep the page quick, and at most 200 characters in each keep its links short.
 
 ## Code layout
 
@@ -165,12 +195,12 @@ are loaded with every file record; the lists only by `GET /files/{id}/analysis`.
 heliopuddle/analysis/              one file: readers, timing, columns, result
 heliopuddle/sandbox.py             run a function in a limited child process
 heliopuddle/config/models/analysis.py
-server/models/analysis/            selection, results, progress, overview
+server/models/analysis/            selection, results, progress, overview, period, rows
 server/services/analysis.py        the flow
 server/services/analysis_run.py    one run: files, limits, failures
 server/services/analysis_submit.py starting runs
 server/services/analysis_status.py, analysis_names.py, deploy_analysis.py
-server/ui/pages/analysis/          the page, the card of the file page
+server/ui/pages/analysis/          the page, its period and rows, the card of the file page
 ```
 
 pandas is imported only by `heliopuddle.analysis`, that is, only in the child

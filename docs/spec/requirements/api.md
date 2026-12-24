@@ -338,12 +338,24 @@ selected paths are unchanged; the record shows the block and `pruning_pending`.
 **API-26 (M8)** **File analysis in the API.** `GET /files/{id}/analysis` (read)
 returns everything found in a file, `null` if it was not analysed.
 `GET /projects/{p}/analysis` (read) returns whether analysis is set up, its
-status, totals, and figures per pattern and day (ANA-09); with `status_only`, just
+status, and totals and figures per row and day (ANA-09) of the period `data_from` to
+`data_to` (days, both included) or `all_time`; with `status_only`, just
 the status. A file record carries `analysis`, the headline, or null; `out_of_date` in
 it says that the content or the settings changed since, or that it was asked for. The file list takes `analysis`, repeatable for any of several: `issues`,
-`gaps`, `bad_data`, `missing_data`, `failed`, `incomplete`, `clean`, `not_analysed`.
+`gaps`, `bad_data`, `missing_data`, `failed`, `incomplete`, `clean`, `analysed`, `not_analysed`; and
+`data_from` and `data_to` (times), for the files with data between them as in ANA-09. Its
+`path` is repeatable: files that match any.
 `POST /projects/{p}/runs {kind: "analysis", file_ids?, path?}` (operator)
 starts an analysis, and has the named files analysed again first; `404` if one is no
 live file of the project, `422` if the project does not set `file_analysis`. The project summary (API-17) has
 `views.data_issues`, `analysis` (totals, or null) and `analysis_state`.
 *Verify:* API tests of each route, filter, role and error.
+
+**API-27 (M8)** **The rows of the Analysis page.** `GET /projects/{p}/analysis/rows`
+(read) returns the rows that were set (ANA-10), none if there is one per pattern, and who
+set them when. `PUT` (operator) replaces them all; `{"rows": []}` goes back to one per
+pattern. `422` for more than 50 rows, 10 paths in a row or 100 in all, a name or path over
+200 characters or with characters that do not print, two rows of one name, or a path that
+is not a relative glob. A row without a name is called
+by its first path.
+*Verify:* API tests of the roles, the limits and the way back.

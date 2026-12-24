@@ -30,6 +30,9 @@ _FAST_MAX_UNBOUNDED = 2
 """Most overlapping wildcards a glob may have for its regex: backtracking is polynomial in this."""
 
 
+_WILDCARDS = re.compile(r"\*\*/|\*\*|\*|\?")
+
+
 @dataclass(frozen=True)
 class _Glob:
     """A compiled glob: one automaton state per position, bit ``i`` for state ``i``.
@@ -46,6 +49,7 @@ class _Glob:
     any: int = 0  # ``**``: stays on any character
     skip_one: int = 0  # positions that may match nothing (``*``, ``**``, group entry)
     skip_group: int = 0  # ``**/`` entries: may skip the group's three positions
+    parts: tuple[str, ...] = ("",)  # the text between the wildcards
 
     def _close(self, states: int) -> int:
         """Add every position reachable without consuming a character."""
@@ -71,7 +75,19 @@ class _Glob:
         """Whether the whole of ``path`` matches."""
         if self.fast is not None and len(path) <= FAST_PATH_LIMIT:
             return self.fast.match(path) is not None
-        return self._run(path, tree=False)
+        return self._has_parts(path) and self._run(path, tree=False)
+
+    def _has_parts(self, path: str) -> bool:
+        """Whether the fixed parts are there in order: most paths fail this, which is quick."""
+        if not path.startswith(self.parts[0]) or not path.endswith(self.parts[-1]):
+            return False
+        at = len(self.parts[0])
+        for part in self.parts[1:-1]:
+            at = path.find(part, at)
+            if at < 0:
+                return False
+            at += len(part)
+        return True
 
     def match_tree(self, path: str) -> bool:
         """Whether ``path`` or one of its parent folders matches."""
@@ -157,7 +173,17 @@ def compile_glob(pattern: str) -> _Glob:
         pos += 1
     source, unbounded = _regex(pattern)
     fast = re.compile(source, re.DOTALL) if unbounded <= _FAST_MAX_UNBOUNDED else None
-    return _Glob(1 << pos, fast, literal, one, star, any_, skip_one, skip_group)
+    return _Glob(
+        1 << pos,
+        fast,
+        literal,
+        one,
+        star,
+        any_,
+        skip_one,
+        skip_group,
+        tuple(_WILDCARDS.split(pattern)),
+    )
 
 
 def glob_match(path: str, pattern: str) -> bool:

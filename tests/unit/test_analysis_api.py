@@ -125,17 +125,18 @@ def test_finding_files_by_what_was_found(
 
 @pytest.mark.req("API-26", "ANA-09")
 def test_the_projects_analysis(client: HelioPuddleClient, files: dict[str, int]) -> None:
-    overview = client.project_analysis()
+    overview = client.project_analysis(all_time=True)
     assert overview.enabled
     totals = overview.totals
     assert (totals.analysed, totals.issues, totals.gaps) == (6, 4, 1)
     assert (totals.bad_data, totals.missing_data, totals.failed) == (1, 1, 1)
-    assert [g.pattern for g in overview.groups] == ["a/**", "b/**", None]
-    a, b, none = overview.groups
-    assert (a.records, a.totals.analysed, none.totals.failed) == (12, 3, 1)
+    assert [g.name for g in overview.groups] == ["a/**", "b/**"]
+    a = overview.groups[0]
+    assert (a.records, a.totals.analysed, overview.other.failed) == (12, 3, 1)
     assert overview.last_day == NOW.date()  # a clock in the future does not count
-    assert [(d.files, d.gaps) for d in a.days] == [(2, 1)]
-    assert [(d.day, d.bad_data) for d in b.days] == [
+    a, b = client.project_analysis().groups[:2]
+    assert [(d.files, d.gaps) for d in a.cells] == [(2, 1)]
+    assert [(d.start, d.bad_data) for d in b.cells] == [
         (NOW.date() - timedelta(days=ago), 1) for ago in (2, 1)
     ]
     assert (overview.status.state, overview.status.schedule) == ("never", "0 3 * * *")

@@ -22,6 +22,8 @@ from heliopuddle.client.errors import (
 from heliopuddle.config.models import RuleSpec
 from heliopuddle.server.schemas import (
     AnalysisFilter,
+    AnalysisRow,
+    AnalysisRows,
     AuthConfig,
     FilePreview,
     Me,
@@ -42,6 +44,8 @@ from heliopuddle.storage.hashing import file_digest
 
 __all__ = [
     "AnalysisFilter",
+    "AnalysisRow",
+    "AnalysisRows",
     "AuthConfig",
     "AuthenticationError",
     "BusyError",

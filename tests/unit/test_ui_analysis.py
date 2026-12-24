@@ -10,10 +10,11 @@ from typing import Any
 import pytest
 
 from heliopuddle.server.schemas import (
+    AnalysisCell,
     AnalysisCounts,
-    AnalysisDay,
     AnalysisFilter,
     AnalysisGroup,
+    AnalysisPeriod,
     AnalysisRunResult,
     AnalysisStatus,
     AnalysisTotals,
@@ -70,6 +71,11 @@ def overview(status: AnalysisStatus | None = None, **values: Any) -> ProjectAnal
     return ProjectAnalysis(
         enabled=True, paths_to_match=["**"], status=status or AnalysisStatus(), **values
     )
+
+
+def days(first: date, count: int) -> list[AnalysisPeriod]:
+    found = [first + timedelta(days=i) for i in range(count)]
+    return [AnalysisPeriod(start=day, end=day) for day in found]
 
 
 def file_page(analysis: FileAnalysisRead, **values: Any) -> str:
@@ -209,12 +215,13 @@ def test_lengths_of_time_are_readable(seconds: float, text: str) -> None:
 def test_the_page_shows_the_figures_and_leads_to_the_files() -> None:
     bad = found(has_bad_data=True, nan_gap_count=2)
     group = AnalysisGroup(
-        pattern="data/*.csv",
+        name="data/*.csv",
+        paths=["data/*.csv"],
         totals=AnalysisTotals(analysed=3, issues=2, gaps=1, bad_data=1),
         records=12345,
-        days=[
-            AnalysisDay(day=date(2026, 1, 1), files=2, gaps=1, bad_data=1),
-            AnalysisDay(day=date(2026, 1, 3), files=1),
+        cells=[
+            AnalysisCell(start=date(2026, 1, 1), files=2, gaps=1, bad_data=1),
+            AnalysisCell(start=date(2026, 1, 3), files=1),
         ],
     )
     page = overview(
@@ -222,16 +229,21 @@ def test_the_page_shows_the_figures_and_leads_to_the_files() -> None:
         groups=[group],
         first_day=date(2026, 1, 1),
         last_day=date(2026, 1, 3),
+        periods=days(date(2026, 1, 1), 3),
     )
     html = ui_client(Factory(files=[analysed(1, bad), make_file(2)], analysis=page)).get(PAGE).text
     assert "1,234" in html and "1,232 without issues" in html and "12,345 records" in html
-    assert "?analysis=issues&amp;analysis=incomplete&amp;analysis=clean" in html
+    during = "data_from=2026-01-01&amp;data_to=2026-01-03"
+    assert f"?analysis=analysed&amp;{during}" in html
     for kind in ("gaps", "bad_data", "missing_data", "failed"):
-        assert f'href="/projects/demo/files?analysis={kind}"' in html
+        assert f'href="/projects/demo/files?analysis={kind}&amp;{during}"' in html
     assert "file-1.csv" in html and "file-2.csv" not in html
-    assert "/projects/demo/files?view=issues&amp;path=data/%2A.csv" in html.replace("%2F", "/")
+    html = html.replace("%2F", "/")
+    assert f"/projects/demo/files?view=issues&amp;{during}&amp;path=data/%2A.csv" in html
+    one_day = "data_from=2026-01-01&amp;data_to=2026-01-01"
+    assert f"/projects/demo/files?view=issues&amp;{one_day}&amp;path=data/%2A.csv" in html
     assert "2026-01-01: 2 files, 1 with bad data, 1 with gaps" in html
-    kinds = [kind for kind, _ in groups_view(page)[0]["cells"]]
+    kinds = [cell["kind"] for cell in groups_view(page, "/files")[0]["cells"]]
     assert kinds == ["bad", "none", "clean"]
 
 

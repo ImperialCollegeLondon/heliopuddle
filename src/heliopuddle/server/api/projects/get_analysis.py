@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from datetime import date
+from typing import Annotated
+
+from annotated_types import Ge, Le
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from heliopuddle.server import models
 from heliopuddle.server.api.deps import Ctx, CurrentPrincipal, require_project, requires
@@ -10,9 +14,12 @@ from heliopuddle.server.api.problems import sees_paths
 from heliopuddle.server.auth.roles import ROLE_READER
 from heliopuddle.server.models import analysis as analysis_db
 from heliopuddle.server.schemas import ProjectAnalysis
+from heliopuddle.server.schemas.analysis import FIRST_DAY, LAST_DAY
 from heliopuddle.server.services.analysis_status import analysis_status
 
 router = APIRouter()
+
+Day = Annotated[date, Ge(FIRST_DAY), Le(LAST_DAY)]
 
 
 @router.get(
@@ -21,12 +28,22 @@ router = APIRouter()
     dependencies=[Depends(requires(ROLE_READER))],
 )
 def get_project_analysis(
-    project: str, ctx: Ctx, principal: CurrentPrincipal, status_only: bool = False
+    project: str,
+    ctx: Ctx,
+    principal: CurrentPrincipal,
+    data_from: Annotated[Day | None, Query(description="First day of data (UTC)")] = None,
+    data_to: Annotated[Day | None, Query(description="Last day of data, included")] = None,
+    all_time: Annotated[bool, Query(description="Every file, in place of a period")] = False,
+    status_only: bool = False,
 ) -> ProjectAnalysis:
-    """Return what file analysis is doing, and what it found per file pattern and day.
+    """Return what file analysis is doing, and what it found in a period, per row and day.
 
-    ``status_only`` leaves out what it found, which takes longer to add up.
+    Without a period these are the last 90 days, or, if they have no data, the 90
+    days up to the latest that has. ``status_only`` leaves out what it found, which
+    takes longer to add up.
     """
+    if data_from and data_to and data_from > data_to:
+        raise HTTPException(status_code=422, detail="data_from is after data_to")
     config = require_project(ctx, project).file_analysis
     if config is None:
         return ProjectAnalysis(enabled=False)
@@ -45,8 +62,14 @@ def get_project_analysis(
             ),
         )
         if not status_only:
-            answer.groups, answer.first_day, answer.last_day = analysis_db.analysis_groups(
-                session, row.id, [p.pattern for p in config.file_patterns]
+            chosen = analysis_db.get_display_rows(session, row.id).rows
+            answer.customised = bool(chosen)
+            globs = [p.pattern for p in config.file_patterns] or config.paths_to_match
+            analysis_db.add_figures(
+                session,
+                row.id,
+                answer,
+                rows={r.name: r.paths for r in chosen} or {glob: [glob] for glob in globs},
+                wanted=analysis_db.Wanted(data_from, data_to, all_time),
             )
-            answer.totals = analysis_db.sum_totals(group.totals for group in answer.groups)
         return answer

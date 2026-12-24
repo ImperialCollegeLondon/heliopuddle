@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time
 from enum import StrEnum
 from typing import Any, TypeVar
 
@@ -44,13 +44,21 @@ def _parse_day(value: str, name: str) -> date | None:
         raise BadRequestError(f"Invalid date for {name}: {value!r} (use YYYY-MM-DD).") from None
 
 
+def _first_moment(day: date | None) -> datetime | None:
+    return datetime.combine(day, time.min, UTC) if day else None
+
+
+def _last_moment(day: date | None) -> datetime | None:
+    return datetime.combine(day, time.max, UTC) if day else None
+
+
 @dataclass(frozen=True)
 class FileFilters:
     """Files page filters (UI-06, UI-12), parsed from GET query parameters.
 
     Attributes:
         view: the view key (see :data:`VIEWS`).
-        path: path glob, or empty for any path.
+        paths: path globs (any of); empty for any path.
         states: copy states (any of); empty means the view's states, if any.
         storage_location: only files with a copy here (in ``states`` if set).
         content_from: first content date, inclusive.
@@ -58,10 +66,12 @@ class FileFilters:
         latest_only: only files that are the latest of their series.
         include_deleted: also list deleted files.
         analysis: what file analysis found (any of); empty means the view's, if any.
+        data_from: first day of data, inclusive.
+        data_to: last day of data, inclusive.
     """
 
     view: str = "all"
-    path: str = ""
+    paths: tuple[str, ...] = ()
     states: tuple[FileState, ...] = ()
     storage_location: str = ""
     content_from: date | None = None
@@ -69,6 +79,8 @@ class FileFilters:
     latest_only: bool = False
     include_deleted: bool = False
     analysis: tuple[AnalysisFilter, ...] = ()
+    data_from: date | None = None
+    data_to: date | None = None
 
     @classmethod
     def parse(cls, params: Mapping[str, Sequence[str]]) -> FileFilters:
@@ -99,7 +111,7 @@ class FileFilters:
             view = "all"  # what was chosen, not what the view looks for
         return cls(
             view=view,
-            path=first("path").strip(),
+            paths=tuple(dict.fromkeys(p for raw in params.get("path", []) if (p := raw.strip()))),
             states=_choices(FileState, params.get("state", []), "state"),
             storage_location=first("storage_location").strip(),
             content_from=_parse_day(first("content_from"), "content_from"),
@@ -107,6 +119,8 @@ class FileFilters:
             latest_only=_flag(first("latest_only")),
             include_deleted=_flag(first("include_deleted")),
             analysis=analysis,
+            data_from=_parse_day(first("data_from"), "data_from"),
+            data_to=_parse_day(first("data_to"), "data_to"),
         )
 
     @property
@@ -124,24 +138,18 @@ class FileFilters:
         states = self.effective_states
         analysis = self.analysis or VIEWS[self.view].analysis
         return {
-            "path": self.path or None,
+            "path": self.paths[0] if len(self.paths) == 1 else list(self.paths) or None,
             "latest_only": self.latest_only or self.view == "latest",
             "state": list(states) if states else None,
             "storage_location": self.storage_location or None,
-            "content_date_from": (
-                datetime.combine(self.content_from, time.min, UTC) if self.content_from else None
-            ),
-            "content_date_to": (
-                datetime.combine(self.content_to, time.min, UTC)
-                + timedelta(days=1)
-                - timedelta(microseconds=1)
-                if self.content_to
-                else None
-            ),
+            "content_date_from": _first_moment(self.content_from),
+            "content_date_to": _last_moment(self.content_to),
             "include_deleted": self.include_deleted,
             "deleted_only": self.view == "deleted",
             "ignored_from_all_rules": True if self.view == "ignored" else None,
             **({"analysis": list(analysis)} if analysis else {}),
+            **({"data_from": _first_moment(self.data_from)} if self.data_from else {}),
+            **({"data_to": _last_moment(self.data_to)} if self.data_to else {}),
         }
 
     def query(self, *, view: bool = True) -> list[tuple[str, str]]:
@@ -149,8 +157,7 @@ class FileFilters:
         params: list[tuple[str, str]] = []
         if view and self.view != "all":
             params.append(("view", self.view))
-        if self.path:
-            params.append(("path", self.path))
+        params.extend(("path", path) for path in self.paths)
         params.extend(("state", s.value) for s in self.states)
         if self.storage_location:
             params.append(("storage_location", self.storage_location))
@@ -163,6 +170,10 @@ class FileFilters:
         if self.include_deleted:
             params.append(("include_deleted", "1"))
         params.extend(("analysis", found.value) for found in self.analysis)
+        if self.data_from:
+            params.append(("data_from", self.data_from.isoformat()))
+        if self.data_to:
+            params.append(("data_to", self.data_to.isoformat()))
         return params
 
 
@@ -173,6 +184,10 @@ class Chip:
     label: str
     value: str
     remove_url: str
+
+
+def _days_text(first: date | None, last: date | None) -> str:
+    return f"{first or '…'} \u2013 {last or '…'}"
 
 
 def filter_chips(filters: FileFilters, url: Any) -> list[Chip]:
@@ -186,8 +201,9 @@ def filter_chips(filters: FileFilters, url: Any) -> list[Chip]:
         One chip per set filter (one per state).
     """
     chips: list[Chip] = []
-    if filters.path:
-        chips.append(Chip("Path", filters.path, url(replace(filters, path=""))))
+    for path in filters.paths:
+        kept = tuple(p for p in filters.paths if p != path)
+        chips.append(Chip("Path", path, url(replace(filters, paths=kept))))
     for state in filters.states:
         rest = tuple(s for s in filters.states if s != state)
         chips.append(Chip("State", state.value, url(replace(filters, states=rest))))
@@ -200,15 +216,12 @@ def filter_chips(filters: FileFilters, url: Any) -> list[Chip]:
             )
         )
     if filters.content_from or filters.content_to:
-        start = filters.content_from.isoformat() if filters.content_from else "…"
-        end = filters.content_to.isoformat() if filters.content_to else "…"
-        chips.append(
-            Chip(
-                "Content date",
-                f"{start} \u2013 {end}",
-                url(replace(filters, content_from=None, content_to=None)),
-            )
-        )
+        text = _days_text(filters.content_from, filters.content_to)
+        without = replace(filters, content_from=None, content_to=None)
+        chips.append(Chip("Content date", text, url(without)))
+    if filters.data_from or filters.data_to:
+        text = _days_text(filters.data_from, filters.data_to)
+        chips.append(Chip("Data from", text, url(replace(filters, data_from=None, data_to=None))))
     for found in filters.analysis:
         others = tuple(a for a in filters.analysis if a != found)
         label = found.value.replace("_", " ")

@@ -69,3 +69,17 @@ database. What they found is fixed and has tests. The worst:
 
 Left as it is: a file that matches no pattern is only checked for gaps; one with a single record counts as
 having none; a damaged file that never ends to be read is given up after `HELIOPUDDLE_ANALYSIS_TIMEOUT`.
+
+## Period and rows of the Analysis page
+
+Added after the first use on a test environment: any period, and rows with their own paths (ANA-10,
+API-27, UI-19, UI-20). Another review tried to break it. Fixed, with tests:
+
+| Found | Now |
+|---|---|
+| The latest day was that of the latest start: files of many days hid recent data | The latest end, up to today |
+| A cell could lead to more files than it counted | Rows count by path, as the file list does, and links list analysed files only |
+| Dates such as year 1 or 9999 broke the page or gave thousands of cells | Refused or left out |
+| The most rows allowed took 81 s for 100,000 files | At most 100 paths, 9 s |
+| Two people who saved the first rows at once: an error. Later: the first one's work was lost | One waits; the second is told, and can save again |
+| Saving an empty form removed the rows of everyone | Refused |

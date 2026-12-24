@@ -139,9 +139,13 @@ _SECRET_SEGMENTS = frozenset({"users", "auth"})
 def _scrub_validation_error(request: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, RequestValidationError)
     errors = exc.errors()
+    short = [{k: v for k, v in e.items() if k not in ("input", "ctx")} for e in errors]
     if _SECRET_SEGMENTS & set(request.url.path.split("/")):
-        errors = [{k: v for k, v in e.items() if k not in ("input", "ctx")} for e in errors]
-    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
+        errors = short
+    try:
+        return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
+    except UnicodeEncodeError:  # the input is no valid text, so it cannot be repeated
+        return JSONResponse(status_code=422, content={"detail": jsonable_encoder(short)})
 
 
 def install_validation_scrub(app: FastAPI) -> None:

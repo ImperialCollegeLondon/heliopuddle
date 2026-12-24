@@ -357,8 +357,9 @@ nothing in the store; the fake behaves the same; floor run passes.
 
 **CLI-20 (M8)** **File analysis in the client.** `get_file_analysis(path_or_id)`
 returns a `FileAnalysis`, or None if the file was not analysed;
-`project_analysis()`; `analyse_files(file_ids=None, path=None)`;
-`find(analysis=...)` and `find_all(analysis=...)`.
+`project_analysis(data_from=None, data_to=None, all_time=False)`; `analysis_rows()`
+and `set_analysis_rows(rows)`; `analyse_files(file_ids=None, path=None)`; and `find` and
+`find_all` with `analysis`, `data_from` and `data_to`, and with a list of paths.
 `FileAnalysis.gap_in_window(start, end)` tells whether a file lacks records in a
 period. The test fake has the same methods, and `set_analysis` to give a file one
 (CLI-14).

@@ -196,7 +196,7 @@ def test_config_routes_are_get_only(ctx: AppContext) -> None:
         for p in table
         if p.startswith("/projects")
         and "/files" not in p
-        and not p.endswith(("/runs", "/uploads", "/summary"))
+        and not p.endswith(("/runs", "/uploads", "/summary", "/analysis/rows"))
         and not p.endswith(("/enable", "/disable", "/trigger"))
     }
     assert config_paths == {
@@ -225,6 +225,7 @@ def test_config_routes_are_get_only(ctx: AppContext) -> None:
         ("/files/{file_id}/rules-ignore", "patch"),
         ("/projects/{project}/runs", "post"),
         ("/files/{file_id}/accept", "post"),
+        ("/projects/{project}/analysis/rows", "put"),
         ("/projects/{project}/uploads", "post"),
         ("/uploads/{token}/renew", "post"),
         ("/uploads/{token}/content", "put"),

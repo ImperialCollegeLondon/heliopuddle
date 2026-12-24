@@ -336,6 +336,17 @@ class AnalysisProgress(Base):
     last_result: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
 
+class AnalysisRowSet(Base):
+    """The rows that people set for a project's analysis page (ANA-10): none, one per pattern."""
+
+    __tablename__ = "analysis_rows"
+
+    project_id: Mapped[int] = mapped_column(ForeignKey("project.id"), primary_key=True)
+    rows: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+
 class RuleState(Base):
     """Runtime enablement and the last completed change key of a configured rule."""
 

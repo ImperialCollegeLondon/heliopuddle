@@ -1,15 +1,19 @@
-"""Figures of file analysis per project, per pattern and per day (ANA-09)."""
+"""Figures of file analysis per project, per row and per day, week, month or year (ANA-09)."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
-from datetime import UTC, date, datetime, time, timedelta
+from bisect import bisect_right
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import ColumnElement, case, func, select
 from sqlalchemy.orm import Session
 
+from heliopuddle.globs import glob_match
 from heliopuddle.server.database.orm import File, FileAnalysis
+from heliopuddle.server.models.analysis import period
 from heliopuddle.server.models.analysis.results import (
     BAD_DATA,
     FAILED,
@@ -18,10 +22,13 @@ from heliopuddle.server.models.analysis.results import (
     ISSUES,
     MISSING_DATA,
 )
-from heliopuddle.server.schemas import AnalysisDay, AnalysisGroup, AnalysisTotals
-
-DAYS = 60
-"""How many days the overview shows, ending with the latest day that has data."""
+from heliopuddle.server.schemas import (
+    AnalysisCell,
+    AnalysisGroup,
+    AnalysisPeriod,
+    AnalysisTotals,
+    ProjectAnalysis,
+)
 
 
 def _count(condition: ColumnElement[bool]) -> ColumnElement[int]:
@@ -39,111 +46,177 @@ _TOTALS = (
 )
 
 
-def _totals(row: Sequence[Any]) -> AnalysisTotals:
-    return AnalysisTotals(
-        **dict(zip(AnalysisTotals.model_fields, (int(value) for value in row), strict=True))
-    )
-
-
 def _live(project_id: int) -> tuple[ColumnElement[bool], ...]:
     return (File.project_id == project_id, File.deleted_at.is_(None))
 
 
+def _totals(session: Session, *conditions: ColumnElement[bool]) -> AnalysisTotals:
+    query = select(*_TOTALS).join(File, File.id == FileAnalysis.file_id).where(*conditions)
+    values = (int(value) for value in session.execute(query).one())
+    return AnalysisTotals(**dict(zip(AnalysisTotals.model_fields, values, strict=True)))
+
+
 def analysis_totals(session: Session, project_id: int) -> AnalysisTotals:
     """How many live files were analysed, and what was found."""
-    query = select(*_TOTALS).join(File, File.id == FileAnalysis.file_id)
-    return _totals(session.execute(query.where(*_live(project_id))).one())
+    return _totals(session, *_live(project_id))
 
 
-def sum_totals(parts: Iterable[AnalysisTotals]) -> AnalysisTotals:
-    """The totals of several groups together."""
-    rows = [part.model_dump().values() for part in parts]
-    return (
-        _totals([sum(column) for column in zip(*rows, strict=True)]) if rows else AnalysisTotals()
-    )
+@dataclass(frozen=True)
+class Wanted:
+    """The period that someone asked for; without anything, the latest days."""
+
+    first: date | None = None
+    last: date | None = None
+    all_time: bool = False
 
 
-def analysis_groups(
-    session: Session, project_id: int, patterns: Sequence[str], days: int = DAYS
-) -> tuple[list[AnalysisGroup], date | None, date | None]:
-    """The figures per pattern, and per day in the last ``days`` that have data.
+@dataclass
+class _File:
+    """What the figures need of one analysed file."""
+
+    path: str
+    records: int
+    first: datetime | None
+    last: datetime | None
+    gaps: bool
+    bad_data: bool
+    missing_data: bool
+    failed: bool
+    incomplete: bool
+
+    @property
+    def issues(self) -> bool:
+        return self.gaps or self.bad_data or self.missing_data or self.failed
+
+
+@dataclass
+class _Figures:
+    """A group while it is added up."""
+
+    group: AnalysisGroup
+    cells: dict[int, AnalysisCell] = field(default_factory=dict)
+
+    def add(self, file: _File, at: range, periods: Sequence[AnalysisPeriod]) -> None:
+        _add(self.group.totals, file)
+        self.group.records += file.records
+        for index in at:
+            cell = self.cells.get(index)
+            if cell is None:
+                cell = self.cells[index] = AnalysisCell(start=periods[index].start)
+            cell.files += 1
+            cell.gaps += file.gaps
+            cell.bad_data += file.bad_data
+            cell.missing_data += file.missing_data
+            cell.failed += file.failed
+
+    def finished(self) -> AnalysisGroup:
+        self.group.cells = [self.cells[index] for index in sorted(self.cells)]
+        return self.group
+
+
+def _add(totals: AnalysisTotals, file: _File) -> None:
+    totals.analysed += 1
+    totals.issues += file.issues
+    totals.gaps += file.gaps
+    totals.bad_data += file.bad_data
+    totals.missing_data += file.missing_data
+    totals.failed += file.failed
+    totals.incomplete += file.incomplete and not file.issues
+
+
+def add_figures(
+    session: Session,
+    project_id: int,
+    answer: ProjectAnalysis,
+    *,
+    rows: Mapping[str, Sequence[str]],
+    wanted: Wanted | None = None,
+) -> None:
+    """Add the figures of a period to ``answer``: totals, groups and cells.
 
     Args:
         session: an open session.
         project_id: the project.
-        patterns: the globs of ``file_patterns``, in order.
-        days: the length of the period.
-
-    Returns:
-        The groups in the order of ``patterns``, then, if there are any, the files
-        that match none and those analysed with a pattern of earlier settings; and
-        the first and last day of the period.
+        answer: what to fill in.
+        rows: the globs of each row, by its name. A file counts in every row it matches.
+        wanted: the period. By default the last :data:`period.DAYS` days, or, if they
+            have no data, as many up to the latest day that has.
     """
-    rows = session.execute(
-        select(FileAnalysis.pattern, func.sum(FileAnalysis.record_count), *_TOTALS)
-        .join(File, File.id == FileAnalysis.file_id)
-        .where(*_live(project_id))
-        .group_by(FileAnalysis.pattern)
-    )
-    found = {
-        pattern: AnalysisGroup(pattern=pattern, records=int(records or 0), totals=_totals(counts))
-        for pattern, records, *counts in rows
-    }
-    order: list[str | None] = [*dict.fromkeys(patterns)]
-    order += [None] if None in found else []
-    groups = [found.get(pattern) or AnalysisGroup(pattern=pattern) for pattern in order]
-    earlier = sorted(pattern for pattern in found if pattern not in order and pattern)
-    groups += [found[pattern].model_copy(update={"in_config": False}) for pattern in earlier]
-    now = datetime.now(UTC)
-    latest = session.scalar(
-        select(func.max(FileAnalysis.first_timestamp))
-        .join(File, File.id == FileAnalysis.file_id)
-        # A wrong clock in one file must not move the period.
-        .where(*_live(project_id), FileAnalysis.first_timestamp <= now)
-    )
-    if latest is None:
-        return groups, None, None
-    last_day = latest.date()
-    first_day = last_day - timedelta(days=days - 1)
-    _add_days(session, project_id, {g.pattern: g for g in groups}, first_day, last_day)
-    return groups, first_day, last_day
+    wanted = wanted or Wanted()
+    today = datetime.now(UTC).date()
+    known = period.data_days(session, project_id, today)
+    answer.latest_day = known[1] if known else None
+    first, last = _ends(wanted, known, today)
+    answer.first_day, answer.last_day, answer.all_time = first, last, wanted.all_time
+    if first is not None and last is not None:
+        answer.step, answer.periods = period.cells(first, last)
+    groups = [_Figures(AnalysisGroup(name=name, paths=list(rows[name]))) for name in rows]
+    starts = [p.start for p in answer.periods]
+    for file in _files(session, project_id, None if wanted.all_time else (first, last)):
+        _add(answer.totals, file)
+        at = _cells_of(file, starts, last)
+        found = [g for g in groups if any(glob_match(file.path, p) for p in g.group.paths)]
+        for figures in found:
+            figures.add(file, at, answer.periods)
+        if not found:
+            _add(answer.other, file)
+    answer.groups = [figures.finished() for figures in groups]
+    answer.undated = _undated(session, project_id)
 
 
-def _add_days(
-    session: Session,
-    project_id: int,
-    groups: dict[str | None, AnalysisGroup],
-    first_day: date,
-    last_day: date,
-) -> None:
-    start = datetime.combine(first_day, time.min, UTC)
-    end = datetime.combine(last_day + timedelta(days=1), time.min, UTC)
-    rows = session.execute(
+def _ends(
+    wanted: Wanted, known: tuple[date, date] | None, today: date
+) -> tuple[date | None, date | None]:
+    if wanted.all_time:
+        return known or (None, None)
+    if wanted.first or wanted.last:
+        last = wanted.last or max(today, wanted.first or today)
+        return wanted.first or min(known[0] if known else last, last), last
+    first = today - timedelta(days=period.DAYS - 1)
+    if known and known[1] < first:
+        return known[1] - timedelta(days=period.DAYS - 1), known[1]
+    return first, today
+
+
+def _files(
+    session: Session, project_id: int, ends: tuple[date | None, date | None] | None
+) -> Iterator[_File]:
+    query = (
         select(
-            FileAnalysis.pattern,
+            File.path,
+            FileAnalysis.record_count,
             FileAnalysis.first_timestamp,
             FileAnalysis.last_timestamp,
+            File.content_date,
             FileAnalysis.has_gaps,
             FileAnalysis.has_bad_data,
             FileAnalysis.has_missing_data,
+            FAILED,
+            FileAnalysis.incomplete,
         )
         .join(File, File.id == FileAnalysis.file_id)
         .where(*_live(project_id))
-        .where(FileAnalysis.last_timestamp >= start, FileAnalysis.first_timestamp < end)
-        .execution_options(yield_per=1000)
     )
-    found: dict[tuple[str | None, date], AnalysisDay] = {}
-    for pattern, first, last, gaps, bad, missing in rows:
-        if first is None or last is None:
-            continue
-        day, until = max(first.date(), first_day), min(last.date(), last_day)
-        while day <= until:
-            entry = found.setdefault((pattern, day), AnalysisDay(day=day, files=0))
-            entry.files += 1
-            entry.gaps += bool(gaps)
-            entry.bad_data += bool(bad)
-            entry.missing_data += bool(missing)
-            day += timedelta(days=1)
-    for (pattern, _), entry in sorted(found.items(), key=lambda item: item[0][1]):
-        if pattern in groups:
-            groups[pattern].days.append(entry)
+    if ends is not None:
+        query = query.where(period.analysed_between(*period.day_bounds(*ends)))
+    rows: Any = session.execute(query.execution_options(yield_per=1000))
+    for path, records, first, last, content_date, *found in rows:
+        yield _File(
+            path, records or 0, first or content_date, last or first or content_date,
+            *(bool(value) for value in found),
+        )  # fmt: skip
+
+
+def _cells_of(file: _File, starts: Sequence[date], last: date | None) -> range:
+    """The indexes of the cells in which the file has data."""
+    if file.first is None or file.last is None or not starts or last is None:
+        return range(0)
+    begins, ends = file.first.date(), file.last.date()
+    if ends < starts[0] or begins > last:
+        return range(0)
+    return range(max(bisect_right(starts, begins) - 1, 0), bisect_right(starts, ends))
+
+
+def _undated(session: Session, project_id: int) -> AnalysisTotals:
+    """The analysed files with neither times nor a content date: no period has them."""
+    return _totals(session, *_live(project_id), period.DATED.is_(None))

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Barrier
 from typing import Any
 
 import pytest
@@ -12,9 +14,10 @@ import pytest
 from heliopuddle.config.models import FileAnalysisConfig
 from heliopuddle.server.context import AppContext
 from heliopuddle.server.database.migrate import schema_diffs, upgrade_to_head
+from heliopuddle.server.database.orm import AnalysisRowSet
 from heliopuddle.server.models import analysis, list_files
 from heliopuddle.server.models.search import project_summary
-from heliopuddle.server.schemas import AnalysisFilter, FileState
+from heliopuddle.server.schemas import AnalysisFilter, AnalysisRow, FileState, ProjectAnalysis
 from heliopuddle.settings import Settings
 from tests.golden_files import add_file
 
@@ -78,10 +81,18 @@ def test_file_analysis_on_postgres(ctx: AppContext) -> None:
         totals = analysis.analysis_totals(session, 1)
         assert (totals.analysed, totals.issues, totals.gaps, totals.failed) == (3, 3, 1, 1)
         assert project_summary(session, "demo", ["primary"], analysed=True).views.data_issues == 3
-        groups, _, last = analysis.analysis_groups(session, 1, ["sci/**"])
-        assert last == DAY.date()
-        assert [(g.pattern, g.records) for g in groups] == [("sci/**", 5_000_000_007), (None, 0)]
-        assert [(d.files, d.gaps, d.bad_data) for d in groups[0].days] == [(2, 1, 1)]
+        week = analysis.Wanted(DAY.date() - timedelta(days=6), DAY.date())
+        last_week, overview = ProjectAnalysis(enabled=True), ProjectAnalysis(enabled=True)
+        analysis.add_figures(session, 1, last_week, rows={"Science": ["sci/**"]}, wanted=week)
+        assert (last_week.totals.analysed, last_week.undated.analysed) == (2, 1)
+        during = {"data_from": DAY - timedelta(days=6), "data_to": DAY + timedelta(days=1)}
+        assert list_files(session, "demo", path=["sci/a/*", "sci/2*"], **during)[1] == 2
+        everything = analysis.Wanted(all_time=True)
+        analysis.add_figures(session, 1, overview, rows={"Science": ["sci/**"]}, wanted=everything)
+        groups = overview.groups
+        assert overview.latest_day == DAY.date()
+        assert [(g.name, g.records) for g in groups] == [("Science", 5_000_000_007)]
+        assert [(d.files, d.gaps, d.bad_data) for d in groups[0].cells] == [(2, 1, 1)]
         for wanted, expected in {
             AnalysisFilter.GAPS: [ids[0]],
             AnalysisFilter.FAILED: [ids[2]],
@@ -92,6 +103,9 @@ def test_file_analysis_on_postgres(ctx: AppContext) -> None:
             assert ([f.id for f in files], total) == (expected, len(expected)), wanted
 
     with ctx.write_session() as session:
+        shown = [AnalysisRow(name="One", paths=["sci/a/*"])]
+        analysis.set_display_rows(session, 1, shown, "ann")
+        assert analysis.get_display_rows(session, 1).rows == shown
         rows = analysis.rows_to_ask_for(session, 1, path="h_k/*")
         assert len(rows) == 1
         analysis.mark(session, rows, analysis.ASKED_FOR)
@@ -103,3 +117,19 @@ def test_file_analysis_on_postgres(ctx: AppContext) -> None:
         assert len(rows) == 3
         analysis.drop(session, rows)
         assert analysis.rows_not_selected(session, 1, None) == []
+
+
+@pytest.mark.req("API-27")
+def test_two_people_can_set_the_first_rows_at_once(ctx: AppContext) -> None:
+    together = Barrier(2)
+
+    def save(name: str) -> None:
+        with ctx.write_session() as session:
+            assert session.get(AnalysisRowSet, 1) is None  # each looked before the other saved
+            together.wait(timeout=30)
+            analysis.set_display_rows(session, 1, [AnalysisRow(name=name, paths=["a"])], name)
+
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(save, ("ann", "bob")))
+    with ctx.sessionmaker() as session:
+        assert analysis.get_display_rows(session, 1).updated_by in ("ann", "bob")

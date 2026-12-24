@@ -88,6 +88,22 @@ real Prefect.
 
 **ANA-09 (M8)** **How it stands is visible**: per project the state, progress,
 last result and failures of the analysis (`file_analysis_progress`), how many
-files have which kind of issue, and the same per file pattern and per day of
-data over the latest 60 days.
-*Verify:* API tests (API-26) and UI tests (UI-18).
+files have which kind of issue, and the same per row (ANA-10) and per day of data.
+The figures are of a period, any first and last day or all time: the files with data
+in it, by the times that the analysis found, or by the content date of a file without
+known times. Unless asked otherwise it is the last 90 days, or, if they have no data,
+the 90 days up to the latest that has. Files that have neither times nor a content date
+only count in all time; how many they are, and how many of them have issues, is given. Over more than 92 days the figures
+are per week, over more than 92 weeks per month, over more than 92 months per year.
+Days before 1900 or after 2200 are refused, and such times in a file, or times in the
+future, do not move the period.
+*Verify:* API tests (API-26) that compare the figures with the file list; UI tests
+(UI-18, UI-19).
+
+**ANA-10 (M8)** **People choose the rows.** The figures are shown in one row per
+pattern of the config (without patterns, per glob of `paths_to_match`), or in the rows that an operator set for the project: each with a
+name and one or more path globs, so that a row can pick out one set of files where a
+pattern covers many. A file counts in every row it matches; how many match none is
+given. The rows are kept in the database (DB-11), are the same for everyone, and change
+nothing about which files are analysed or how.
+*Verify:* API tests (API-27) and UI tests (UI-20).

@@ -21,6 +21,7 @@ INCOMPLETE = FileAnalysis.incomplete.is_(True) & ~ISSUES
 CLEAN = FileAnalysis.incomplete.is_(False) & ~ISSUES
 
 _FOUND: dict[AnalysisFilter, ColumnElement[bool]] = {
+    AnalysisFilter.ANALYSED: FileAnalysis.id.is_not(None),
     AnalysisFilter.ISSUES: ISSUES,
     AnalysisFilter.GAPS: GAPS,
     AnalysisFilter.BAD_DATA: BAD_DATA,

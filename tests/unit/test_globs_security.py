@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import time
 from pathlib import Path
 
@@ -84,3 +85,19 @@ def test_both_matchers_agree_on_newlines() -> None:
         long = "z/" * 600 + path  # too long for the regex: the automaton decides
         assert glob_match(long, "**/*.txt")
         assert glob_match(path, "**/*.txt")
+
+
+@pytest.mark.req("API-02")
+def test_looking_for_the_fixed_parts_first_changes_nothing() -> None:
+    """The quick look must never refuse a path that the automaton accepts."""
+    rng = random.Random(7)
+    tokens = ["a", "b", "/", "*", "**", "**/", "?", "ab"]
+    paths = ["".join(rng.choices("ab/", k=rng.randint(1, 8))) for _ in range(300)]
+    accepted = 0
+    for _ in range(300):
+        glob = compile_glob("".join(rng.choices(tokens, k=rng.randint(1, 7))))
+        for path in paths:
+            if glob._run(path, tree=False):
+                accepted += 1
+                assert glob._has_parts(path), (glob.parts, path)
+    assert accepted > 1000

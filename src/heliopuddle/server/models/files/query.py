@@ -17,6 +17,7 @@ from heliopuddle.server.database.orm import (
     Series,
     StorageLocation,
 )
+from heliopuddle.server.models.analysis.period import data_between
 from heliopuddle.server.models.analysis.results import SUMMARY_COLUMNS, analysis_condition
 from heliopuddle.server.models.files.errors import NotFoundError
 from heliopuddle.server.models.series import sort_versions
@@ -82,7 +83,7 @@ def list_files(
     session: Session,
     project: str,
     *,
-    path: str | None = None,
+    path: str | Sequence[str] | None = None,
     series_id: int | None = None,
     latest_only: bool = False,
     state: FileState | Sequence[FileState] | None = None,
@@ -96,6 +97,8 @@ def list_files(
     order: Order = "-created_at",
     ignored_from_all_rules: bool | None = None,
     analysis: Sequence[AnalysisFilter] | None = None,
+    data_from: datetime | None = None,
+    data_to: datetime | None = None,
 ) -> tuple[Sequence[File], int]:
     """Return a page of a project's files matching every given filter, and the total.
 
@@ -107,7 +110,7 @@ def list_files(
     Args:
         session: an open session.
         project: project name (an unknown project has no files).
-        path: path glob matched against the whole relative path.
+        path: path glob matched against the whole relative path; several: any of them.
         series_id: only files of this series.
         latest_only: only files with ``is_latest``.
         state: only files with a copy in this state, or in any of these
@@ -124,6 +127,9 @@ def list_files(
         order: ``-created_at`` (newest first) or ``path``; ties by id.
         ignored_from_all_rules: only ignored or non-ignored files; None means both.
         analysis: only files of which file analysis found any of these.
+        data_from: only files with data at or after this time. A file whose times
+            are not known counts by its content date.
+        data_to: only files with data at or before this time.
 
     Returns:
         ``(files, total)``.
@@ -143,15 +149,11 @@ def list_files(
         conditions.append(_copy_exists(states, storage_location))
     if analysis:
         conditions.append(or_(*(analysis_condition(found) for found in analysis)))
-    glob: str | None = None
-    if path is not None:
-        prefix = literal_prefix(path)
-        if prefix == path:
-            conditions.append(File.path == path)
-        else:
-            glob = path
-            if prefix:
-                conditions.append(File.path.like(like_escape(prefix) + "%", escape=LIKE_ESCAPE))
+    if data_from is not None or data_to is not None:
+        conditions.append(data_between(data_from, data_to))
+    globs = [path] if isinstance(path, str) else list(path or ())
+    if globs:
+        conditions.append(or_(*(_may_match(glob) for glob in globs)))
     where = and_(*conditions)
     order_by = (
         (File.path.asc(), File.id.asc())
@@ -159,7 +161,7 @@ def list_files(
         else (File.created_at.desc(), File.id.desc())
     )
 
-    if glob is None:
+    if all(literal_prefix(glob) == glob for glob in globs):  # SQL has matched them exactly
         total = session.scalar(select(func.count(File.id)).join(Project).where(where)) or 0
         files = session.scalars(
             select(File)
@@ -171,7 +173,15 @@ def list_files(
             .options(*_file_options())
         ).all()
         return files, total
-    return _glob_page(session, where, order_by, glob, limit=limit, offset=offset)
+    return _glob_page(session, where, order_by, globs, limit=limit, offset=offset)
+
+
+def _may_match(glob: str) -> Any:
+    """Narrow the paths by the start of the glob; without wildcards that is the whole path."""
+    prefix = literal_prefix(glob)
+    if prefix == glob:
+        return File.path == glob
+    return File.path.like(like_escape(prefix) + "%", escape=LIKE_ESCAPE)
 
 
 def _row_conditions(
@@ -219,18 +229,18 @@ def _glob_page(
     session: Session,
     where: Any,
     order_by: tuple[Any, ...],
-    glob: str,
+    globs: Sequence[str],
     *,
     limit: int,
     offset: int,
 ) -> tuple[Sequence[File], int]:
-    """Match ``glob`` in Python over the SQL-narrowed candidates and page the matches."""
+    """Match ``globs`` in Python over the SQL-narrowed candidates and page the matches."""
     total = 0
     page_ids: list[int] = []
     candidates = select(File.id, File.path).join(Project).where(where).order_by(*order_by)
     rows = session.execute(candidates.execution_options(yield_per=_GLOB_BATCH))
     for file_id, file_path in rows:
-        if not glob_match(file_path, glob):
+        if not any(glob_match(file_path, glob) for glob in globs):
             continue
         if offset <= total < offset + limit:
             page_ids.append(file_id)

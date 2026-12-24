@@ -65,7 +65,7 @@ class FileAnalysisPatternConfig(BaseModel):
     @field_validator("pattern")
     @classmethod
     def _glob(cls, v: str) -> str:
-        return _analysis_glob(v)
+        return analysis_glob(v)
 
     @field_validator("expected_time_between_records")
     @classmethod
@@ -83,7 +83,7 @@ class FileAnalysisPatternConfig(BaseModel):
         return _seconds(text) if text is not None else None
 
 
-def _analysis_glob(glob: str) -> str:
+def analysis_glob(glob: str) -> str:
     """A path glob, without the ``[...]`` of other glob dialects, which would match nothing."""
     if "[" in glob:
         raise ValueError(f"{glob!r}: [...] is not supported; use *, ? and **")
@@ -127,7 +127,7 @@ class FileAnalysisConfig(BaseModel):
     @field_validator("paths_to_match")
     @classmethod
     def _globs(cls, v: list[str]) -> list[str]:
-        return [_analysis_glob(glob) for glob in v]
+        return [analysis_glob(glob) for glob in v]
 
     @field_validator("schedule")
     @classmethod

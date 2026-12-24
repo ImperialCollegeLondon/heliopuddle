@@ -50,7 +50,7 @@ class FilesMixin(FindAllMixin, ClientBase):
 
     def find(
         self,
-        path: str | None = None,
+        path: str | Sequence[str] | None = None,
         latest_only: bool = False,
         state: FileState | str | Sequence[FileState | str] | None = None,
         storage_location: str | None = None,
@@ -64,12 +64,14 @@ class FilesMixin(FindAllMixin, ClientBase):
         order: Order = "-created_at",
         ignored_from_all_rules: bool | None = None,
         analysis: AnalysisFilter | str | Sequence[AnalysisFilter | str] | None = None,
+        data_from: datetime | None = None,
+        data_to: datetime | None = None,
     ) -> FileList:
         """Return one page of the project's files matching every given filter.
 
         Args:
             path: path glob: ``*`` matches within one segment, ``**`` any
-                depth, ``?`` one character.
+                depth, ``?`` one character. A list: files matching any of them.
             latest_only: only the latest version of each series.
             state: only files with a copy in this state, or in any of a
                 list of states (in ``storage_location`` if given).
@@ -85,13 +87,17 @@ class FilesMixin(FindAllMixin, ClientBase):
             ignored_from_all_rules: only ignored or non-ignored files; None means both.
             analysis: only files in which file analysis found this, or any of a
                 list: ``issues`` (any of the next four), ``gaps``, ``bad_data``,
-                ``missing_data``, ``failed``, ``clean`` or ``not_analysed``.
+                ``missing_data``, ``failed``, ``incomplete``, ``clean``, ``analysed`` or
+                ``not_analysed``.
+            data_from: only files with data at or after this time, as file
+                analysis found. A file without known times counts by its content date.
+            data_to: only files with data at or before this time.
 
         Returns:
             The page, with the ``total`` number of matching files.
         """
         params: dict[str, Any] = {
-            "path": path,
+            "path": path if path is None or isinstance(path, str) else list(path),
             "series_id": series_id,
             "latest_only": latest_only,
             "state": query_values(FileState, state),
@@ -105,6 +111,8 @@ class FilesMixin(FindAllMixin, ClientBase):
             "order": order,
             "ignored_from_all_rules": ignored_from_all_rules,
             "analysis": query_values(AnalysisFilter, analysis),
+            "data_from": iso(data_from),
+            "data_to": iso(data_to),
         }
         response = self._request(
             "GET",
@@ -112,9 +120,11 @@ class FilesMixin(FindAllMixin, ClientBase):
             params={k: v for k, v in params.items() if v is not None},
         )
         found = response.json()
-        if params["analysis"] and any("analysis" not in item for item in found["items"]):
+        several = params["path"] is not None and not isinstance(params["path"], str)
+        is_new = several or params["analysis"] or params["data_from"] or params["data_to"]
+        if is_new and any("analysis" not in item for item in found["items"]):
             raise HelioPuddleError(
-                501, "the server is older than file analysis: it ignored the analysis filter"
+                501, "the server is older than file analysis: it ignored a filter"
             )
         return FileList.model_validate(found)
 

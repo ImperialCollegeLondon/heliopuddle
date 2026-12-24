@@ -10,7 +10,7 @@ from sqlalchemy import inspect, text
 from heliopuddle.server.database.engine import create_engine_for
 from heliopuddle.server.database.migrate import downgrade_to, schema_diffs, upgrade_to_head
 
-TABLES = {"file_analysis", "file_analysis_progress"}
+TABLES = {"file_analysis", "file_analysis_progress", "analysis_rows"}
 
 
 @pytest.mark.req("DB-11")

@@ -190,6 +190,12 @@ the settings that apply to it change. Analysis is the least urgent work: it read
 file at a time, in runs of at most 15 minutes, and waits when indexes or rules need the
 server.
 
+The Analysis page shows the last 90 days, or any other period you choose at the top of it,
+with a row of coloured cells per pattern. Patterns are often wide. To follow one set of
+files, select **Edit rows** on the page and give each row a name and its own paths, for
+example `science/**/*_norm_*.cdf`. The rows are the same for everyone, need the role
+`hp-operator` to change, and do not affect which files are analysed.
+
 ```yaml
 --8<-- "examples/config-reference/project.yaml:file_analysis"
 ```

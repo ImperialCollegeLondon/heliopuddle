@@ -195,6 +195,18 @@ finished one. The columns are those of `index_progress` that apply (`pass_starte
 index knew, by id, with a short hash of that. Otherwise it only describes: what is
 left to do follows from `file_analysis`.
 
+### `analysis_rows` (M8)
+
+The rows that people set for the Analysis page (migration `0008`); a project without a
+row here shows one per pattern of its config.
+
+| Column | Type | Notes |
+|---|---|---|
+| `project_id` | int, PK, FK → `project.id` | |
+| `rows` | JSON | In order: `{"name": …, "paths": [glob, …]}`; checked by the API (API-27) |
+| `updated_at` | timestamp | |
+| `updated_by` | text, null | Who set them |
+
 ## Copy states
 
 Ownership and the protocols that move copies between states are in

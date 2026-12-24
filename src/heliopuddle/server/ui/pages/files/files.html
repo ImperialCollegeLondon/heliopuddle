@@ -27,7 +27,7 @@
       <form class="menu-panel stack" method="get" action="{{ path_for('ui_files', project=project) }}">
         {{ m.hidden(keep, skip=("path",)) }}
         <label class="field">Path glob
-          <input type="text" name="path" value="{{ filters.path }}" placeholder="e.g. data/**/*.csv" class="mono">
+          {% for path in filters.paths + ("",) %}<input type="text" name="path" value="{{ path }}" placeholder="{{ "or another" if not loop.first else "e.g. data/**/*.csv" }}" class="mono"{% if not loop.first %} aria-label="Or another path glob"{% endif %}>{% endfor %}
         </label>
         <span class="small muted"><span class="mono">*</span> within a folder, <span class="mono">**</span> any depth, <span class="mono">?</span> one character</span>
         <button class="btn btn-pri btn-sm" type="submit">Apply</button>
@@ -72,6 +72,19 @@
         <button class="btn btn-pri btn-sm" type="submit">Apply</button>
       </form>
     </details>
+
+    {% if analysis_filters or filters.data_from or filters.data_to %}
+    <details class="menu chip-add">
+      <summary class="chip">+ Data from</summary>
+      <form class="menu-panel stack" method="get" action="{{ path_for('ui_files', project=project) }}">
+        {{ m.hidden(keep, skip=("data_from", "data_to")) }}
+        <label class="field">With data from <input type="date" name="data_from" value="{{ filters.data_from or '' }}"></label>
+        <label class="field">To (inclusive) <input type="date" name="data_to" value="{{ filters.data_to or '' }}"></label>
+        <span class="small muted">By the times that file analysis found in the file, else by its content date.</span>
+        <button class="btn btn-pri btn-sm" type="submit">Apply</button>
+      </form>
+    </details>
+    {% endif %}
 
     {% if analysis_filters %}
     <details class="menu chip-add">

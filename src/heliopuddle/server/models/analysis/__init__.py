@@ -5,14 +5,17 @@ See docs/design/analysis.md.
 * ``selection``: which files are new or changed
 * ``results``: saving and reading what was found in a file
 * ``progress``: the unfinished analysis of a project and its last result
-* ``overview``: figures per project and per pattern
+* ``overview``: figures per project, per row and per day
+* ``period``: the period they cover
+* ``rows``: the rows that people set for the page
 """
 
 from heliopuddle.server.models.analysis.overview import (
-    analysis_groups,
+    Wanted,
+    add_figures,
     analysis_totals,
-    sum_totals,
 )
+from heliopuddle.server.models.analysis.period import data_between
 from heliopuddle.server.models.analysis.progress import (
     AnalysisPass,
     analysis_state,
@@ -29,6 +32,7 @@ from heliopuddle.server.models.analysis.results import (
     save_result,
     to_summary,
 )
+from heliopuddle.server.models.analysis.rows import get_display_rows, set_display_rows
 from heliopuddle.server.models.analysis.selection import (
     ASKED_FOR,
     OLD_SETTINGS,
@@ -48,17 +52,20 @@ __all__ = [
     "ASKED_FOR",
     "OLD_SETTINGS",
     "AnalysisPass",
+    "Wanted",
+    "add_figures",
     "analysis_condition",
-    "analysis_groups",
     "analysis_state",
     "analysis_totals",
     "as_indexed",
     "config_hash",
+    "data_between",
     "drop",
     "files_to_analyse",
     "finish_pass",
     "forget_progress",
     "get_analysis",
+    "get_display_rows",
     "get_progress",
     "mark",
     "mark_interrupted",
@@ -67,8 +74,8 @@ __all__ = [
     "rows_with_old_settings",
     "save_pass",
     "save_result",
+    "set_display_rows",
     "still_as_indexed",
-    "sum_totals",
     "to_summary",
     "unfinished_pass",
     "unknown_files",

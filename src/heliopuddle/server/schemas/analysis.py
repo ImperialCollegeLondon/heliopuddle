@@ -8,16 +8,18 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from heliopuddle.config.models.analysis import analysis_glob
 from heliopuddle.server.schemas.indexing import IndexState
 
 
 class AnalysisFilter(StrEnum):
     """What file analysis found, as a filter of the file list."""
 
+    ANALYSED = "analysed"
     ISSUES = "issues"
     GAPS = "gaps"
     BAD_DATA = "bad_data"
@@ -59,6 +61,7 @@ def analysis_matches(found: AnalysisFilter, summary: FileAnalysisSummary | None)
     if summary is None:
         return found is AnalysisFilter.NOT_ANALYSED
     return {
+        AnalysisFilter.ANALYSED: True,
         AnalysisFilter.ISSUES: summary.has_issues,
         AnalysisFilter.GAPS: bool(summary.has_gaps),
         AnalysisFilter.BAD_DATA: bool(summary.has_bad_data),
@@ -145,28 +148,120 @@ class AnalysisTotals(BaseModel):
     incomplete: int = Field(default=0, description="Files without issues, but not fully checked")
 
 
-class AnalysisDay(BaseModel):
-    """The files of one pattern that have data on one day (UTC)."""
+class AnalysisStep(StrEnum):
+    """What one cell of a row stands for: chosen so that a row has at most about 90,
+    but for years: then as many as there are."""
 
-    day: date
-    files: int
+    DAY = "day"
+    WEEK = "week"
+    MONTH = "month"
+    YEAR = "year"
+
+
+class AnalysisPeriod(BaseModel):
+    """The days of one cell, both included."""
+
+    start: date
+    end: date
+
+
+class AnalysisCell(BaseModel):
+    """The files of one group that have data in one period; a file may count in several."""
+
+    start: date = Field(description="The start of the period")
+    files: int = 0
     gaps: int = 0
     bad_data: int = 0
     missing_data: int = 0
+    failed: int = 0
 
 
 class AnalysisGroup(BaseModel):
-    """The figures of the files analysed with one pattern."""
+    """The figures of a row: of the files that match any of its paths."""
 
-    pattern: str | None = Field(default=None, description="null: files that match no pattern")
-    in_config: bool = Field(
-        default=True, description="False: earlier settings; these files are analysed again"
-    )
+    name: str
+    paths: list[str] = Field(description="Globs of its files")
     totals: AnalysisTotals = Field(default_factory=AnalysisTotals)
     records: int = 0
-    days: list[AnalysisDay] = Field(
-        default_factory=list, description="Days with files, in the period of the overview"
+    cells: list[AnalysisCell] = Field(
+        default_factory=list, description="Only the periods in which it has files"
     )
+
+
+FIRST_DAY, LAST_DAY = date(1900, 1, 1), date(2200, 12, 31)
+"""Figures are only of periods within these: other dates in a file are mistakes."""
+MAX_LIST_PATHS = 20
+"""How many path globs one request for files may have."""
+MAX_ROWS = 50
+MAX_ROW_PATHS = 10
+MAX_PATHS = 100
+"""In all rows together: every analysed file is compared with each."""
+MAX_ROW_TEXT = 200
+"""Of a name or path: the links of the page repeat them."""
+
+
+def _printable(text: str) -> str:
+    if not text.isprintable():
+        raise ValueError("line breaks and other characters that do not print are not allowed")
+    return text
+
+
+class AnalysisRow(BaseModel):
+    """A row of the analysis page: a name, and the files it shows."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(
+        default="",
+        max_length=MAX_ROW_TEXT,
+        description="What the page calls it; empty: its first path",
+    )
+    paths: list[Annotated[str, Field(max_length=MAX_ROW_TEXT)]] = Field(
+        min_length=1,
+        max_length=MAX_ROW_PATHS,
+        description="Path globs; a file belongs to the row if any matches",
+    )
+
+    @field_validator("paths")
+    @classmethod
+    def _globs(cls, v: list[str]) -> list[str]:
+        return list(dict.fromkeys(analysis_glob(_printable(glob.strip())) for glob in v))
+
+    @model_validator(mode="after")
+    def _named(self) -> AnalysisRow:
+        self.name = " ".join(_printable(self.name).split()) or self.paths[0]
+        return self
+
+
+class AnalysisRowsUpdate(BaseModel):
+    """``PUT /projects/{p}/analysis/rows``: the rows of the analysis page, in order."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    rows: list[AnalysisRow] = Field(
+        max_length=MAX_ROWS, description="Empty: back to one row per pattern of the config"
+    )
+
+    @field_validator("rows")
+    @classmethod
+    def _different(cls, v: list[AnalysisRow]) -> list[AnalysisRow]:
+        names = [row.name for row in v]
+        twice = next((name for name in names if names.count(name) > 1), None)
+        if twice is not None:
+            raise ValueError(f"two rows are called {twice!r}")
+        if sum(len(row.paths) for row in v) > MAX_PATHS:
+            raise ValueError(f"the rows have more than {MAX_PATHS} paths together")
+        return v
+
+
+class AnalysisRows(BaseModel):
+    """The rows that people set for a project's analysis page."""
+
+    rows: list[AnalysisRow] = Field(
+        default_factory=list, description="Empty: the page has one row per pattern of the config"
+    )
+    updated_at: datetime | None = None
+    updated_by: str | None = None
 
 
 class AnalysisCounts(BaseModel):
@@ -216,7 +311,24 @@ class ProjectAnalysis(BaseModel):
     status: AnalysisStatus = Field(default_factory=AnalysisStatus)
     totals: AnalysisTotals = Field(default_factory=AnalysisTotals)
     groups: list[AnalysisGroup] = Field(
-        default_factory=list, description="Per pattern, in the order of the config"
+        default_factory=list,
+        description="The rows that people set, else one per pattern of the config, in order",
     )
-    first_day: date | None = Field(default=None, description="First day of the groups' days")
-    last_day: date | None = Field(default=None, description="The latest day with data")
+    customised: bool = Field(default=False, description="Whether people set the rows")
+    other: AnalysisTotals = Field(
+        default_factory=AnalysisTotals, description="The files that are in none of the rows"
+    )
+    first_day: date | None = Field(default=None, description="The first day of the period")
+    last_day: date | None = Field(default=None, description="The last day of the period")
+    all_time: bool = Field(
+        default=False, description="The totals have every file, whenever its data is from"
+    )
+    step: AnalysisStep = AnalysisStep.DAY
+    periods: list[AnalysisPeriod] = Field(
+        default_factory=list, description="The cells of every row, in order"
+    )
+    latest_day: date | None = Field(default=None, description="The latest day with data")
+    undated: AnalysisTotals = Field(
+        default_factory=AnalysisTotals,
+        description="Analysed files without times or a content date: only in `all_time`",
+    )

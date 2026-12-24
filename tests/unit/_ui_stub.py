@@ -12,6 +12,8 @@ from typing import Any
 from heliopuddle.client import NotFoundError
 from heliopuddle.server.schemas import (
     AnalysisFilter,
+    AnalysisRow,
+    AnalysisRows,
     AnalysisTotals,
     FileAnalysisRead,
     FileList,
@@ -98,6 +100,10 @@ def _states(f: FileRead) -> dict[str, FileState]:
     return {c.storage_location: c.state for c in f.storage_locations}
 
 
+def _path_matches(path: str, wanted: str | list[str]) -> bool:
+    return any(fnmatch(path, glob) for glob in ([wanted] if isinstance(wanted, str) else wanted))
+
+
 def _several(found: Any) -> list[AnalysisFilter]:
     return [AnalysisFilter(a) for a in ([found] if isinstance(found, str) else found)]
 
@@ -129,6 +135,7 @@ class StubClient:
     preview_error: Exception | None = None
     analyses: dict[int, FileAnalysisRead] = field(default_factory=dict)
     analysis: ProjectAnalysis = field(default_factory=lambda: ProjectAnalysis(enabled=False))
+    rows: AnalysisRows = field(default_factory=AnalysisRows)
 
     def _maybe_raise(self) -> None:
         if self.error is not None:
@@ -206,10 +213,20 @@ class StubClient:
     def _analysed(files: list[FileRead], found: AnalysisFilter) -> list[FileRead]:
         return [f for f in files if analysis_matches(found, f.analysis)]
 
-    def project_analysis(self, *, status_only: bool = False) -> ProjectAnalysis:
+    def project_analysis(self, **asked: Any) -> ProjectAnalysis:
         self._maybe_raise()
-        self.calls.append(("project_analysis", status_only or None))
+        self.calls.append(("project_analysis", asked))
         return self.analysis
+
+    def analysis_rows(self) -> AnalysisRows:
+        self._maybe_raise()
+        return self.rows
+
+    def set_analysis_rows(self, rows: list[AnalysisRow]) -> AnalysisRows:
+        self.calls.append(("set_analysis_rows", rows))
+        if self.action_error is not None:
+            raise self.action_error
+        return AnalysisRows(rows=rows)
 
     def get_file_analysis(self, path_or_id: str | int) -> FileAnalysisRead:
         self.calls.append(("get_file_analysis", path_or_id))
@@ -259,7 +276,7 @@ class StubClient:
             f
             for f in self.files
             if f.project == (self.project or f.project)
-            and (kwargs.get("path") is None or fnmatch(f.path, kwargs["path"]))
+            and (kwargs.get("path") is None or _path_matches(f.path, kwargs["path"]))
             and (not kwargs.get("latest_only") or f.is_latest)
             and copy_ok(f)
             and (

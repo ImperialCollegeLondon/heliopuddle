@@ -342,6 +342,40 @@ def test_a_file_with_a_gap_is_found_and_explained(
         page.close()
 
 
+@pytest.mark.req("UI-19", "UI-20")
+def test_the_rows_and_the_period_of_the_analysis_page_are_chosen(
+    hp_container: HpContainer, hp_client: HelioPuddleClient, browser: Browser
+) -> None:
+    page = browser.new_page(viewport=DESKTOP)
+    url = f"{hp_container.base_url}/projects/{hp_container.project}/analysis"
+    try:
+        page.goto(url)
+        page.get_by_role("link", name="Edit rows").click()
+        page.get_by_role("button", name="Add a row").click()
+        page.get_by_label("Name").last.fill("The file with a gap")
+        page.get_by_label("Paths, one per line").last.fill(GAP_FILE)
+        page.get_by_role("button", name="Count matching files").click()
+        expect(page.get_by_text("Matches 1 analysed file.").last).to_be_visible()
+        no_page_scroll(page)
+        page.get_by_role("button", name="Save for everyone").click()
+        expect(page).to_have_url(url)
+        expect(page.get_by_role("link", name="The file with a gap")).to_be_visible()
+        page.get_by_label("From").fill("2026-01-01")
+        page.get_by_label("to", exact=True).fill("2026-01-31")
+        page.get_by_role("button", name="Show", exact=True).click()
+        page.locator(".an-day.an-bad").last.click()
+        expect(page).to_have_url(re.compile("data_from=2026-01-01&data_to=2026-01-01"))
+        expect(
+            page.get_by_role("link", name=re.compile("power_20260101.csv")).first
+        ).to_be_visible()
+        page.set_viewport_size(PHONE)
+        page.goto(f"{url}?range=all")
+        no_page_scroll(page)
+    finally:
+        page.close()
+        hp_client.set_analysis_rows([])
+
+
 def write_cdf(path: Path, records: int) -> None:
     """A small CDF: an epoch, a 3-vector and a global attribute."""
     import cdflib

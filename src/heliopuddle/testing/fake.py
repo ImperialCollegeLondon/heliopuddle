@@ -39,7 +39,7 @@ import hashlib
 import itertools
 import threading
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +53,9 @@ from heliopuddle.client._sync import SyncMixin
 from heliopuddle.client.paging import FindAllMixin, Order
 from heliopuddle.server.schemas import (
     AnalysisFilter,
+    AnalysisRow,
+    AnalysisRows,
+    AnalysisRowsUpdate,
     AnalysisTotals,
     FileAnalysisRead,
     FileAnalysisSummary,
@@ -65,16 +68,19 @@ from heliopuddle.server.schemas import (
     StorageLocationRead,
     analysis_matches,
 )
+from heliopuddle.server.schemas.analysis import MAX_LIST_PATHS
 from heliopuddle.storage.path_settings import PathSettings, PathSettingsRecord
 from heliopuddle.testing._changes import ChangesMixin
 from heliopuddle.testing._helpers import (
     Call,
     FindFilter,
     analysis_filters,
+    data_in_range,
     matches,
     parse_version,
     utcnow,
     validate_path,
+    whole_days,
 )
 
 
@@ -136,6 +142,7 @@ class FakeHelioPuddleClient(SyncMixin, ChangesMixin, FindAllMixin):
         self.closed = False
         self._files: dict[int, FileRecord] = {}
         self._analyses: dict[int, FileAnalysisRead] = {}
+        self._analysis_rows = AnalysisRows()
         self._ids = itertools.count(1)
         self._busy: dict[str, list[float | None]] = {}
         self._errors: dict[tuple[str, str | None], list[BaseException]] = {}
@@ -291,7 +298,7 @@ class FakeHelioPuddleClient(SyncMixin, ChangesMixin, FindAllMixin):
 
     def find(
         self,
-        path: str | None = None,
+        path: str | Sequence[str] | None = None,
         latest_only: bool = False,
         state: FileState | str | Sequence[FileState | str] | None = None,
         storage_location: str | None = None,
@@ -305,16 +312,20 @@ class FakeHelioPuddleClient(SyncMixin, ChangesMixin, FindAllMixin):
         order: Order = "-created_at",
         ignored_from_all_rules: bool | None = None,
         analysis: AnalysisFilter | str | Sequence[AnalysisFilter | str] | None = None,
+        data_from: datetime | None = None,
+        data_to: datetime | None = None,
     ) -> FileList:
         """Filter like ``GET /projects/{p}/files`` (every live file is latest here)."""
-        self._enter("find", path)
+        self._enter("find", path if path is None or isinstance(path, str) else ", ".join(path))
+        if path is not None and not isinstance(path, str) and len(path) > MAX_LIST_PATHS:
+            raise HelioPuddleError(422, f"path: at most {MAX_LIST_PATHS}")
         if not 1 <= limit <= 1000:
             raise HelioPuddleError(422, "limit must be between 1 and 1000")
         states = None
         if state is not None:
             states = frozenset(str(s) for s in ([state] if isinstance(state, str) else state))
         flt = FindFilter(
-            path=path,
+            paths=(path,) if isinstance(path, str) else tuple(path or ()),
             latest_only=latest_only,
             states=states,
             storage_location=storage_location,
@@ -325,6 +336,8 @@ class FakeHelioPuddleClient(SyncMixin, ChangesMixin, FindAllMixin):
             deleted_only=deleted_only,
             ignored_from_all_rules=ignored_from_all_rules,
             analysis=analysis_filters(analysis),
+            data_from=data_from,
+            data_to=data_to,
         )
         items = [record for record in self._files.values() if matches(record, flt)]
         if order == "path":
@@ -345,11 +358,28 @@ class FakeHelioPuddleClient(SyncMixin, ChangesMixin, FindAllMixin):
         return found.model_copy(update={"out_of_date": record.analysis.out_of_date})
 
     def project_analysis(
-        self, project: str | None = None, *, status_only: bool = False
+        self,
+        project: str | None = None,
+        *,
+        data_from: date | None = None,
+        data_to: date | None = None,
+        all_time: bool = False,
+        status_only: bool = False,
     ) -> ProjectAnalysis:
-        """The totals of what :meth:`set_analysis` recorded, without groups."""
+        """The totals of what :meth:`set_analysis` recorded; without a period, of every file.
+
+        There are no groups, and no latest day.
+        """
         self._enter("project_analysis", None)
-        live = [f.analysis for f in self._files.values() if f.deleted_at is None and f.analysis]
+        if data_from and data_to and data_from > data_to:
+            raise HelioPuddleError(422, "data_from is after data_to")
+        first, last = (None, None) if all_time else (data_from, data_to)
+        start, end = whole_days(first, last)
+        live = [
+            f.analysis
+            for f in self._files.values()
+            if f.deleted_at is None and f.analysis and data_in_range(f, start, end)
+        ]
 
         def count(found: AnalysisFilter) -> int:
             return sum(analysis_matches(found, analysis) for analysis in live)
@@ -357,7 +387,24 @@ class FakeHelioPuddleClient(SyncMixin, ChangesMixin, FindAllMixin):
         kinds = AnalysisTotals.model_fields.keys() - {"analysed"}
         found = {name: count(AnalysisFilter(name)) for name in kinds}
         totals = AnalysisTotals() if status_only else AnalysisTotals(analysed=len(live), **found)
-        return ProjectAnalysis(enabled=True, totals=totals)
+        return ProjectAnalysis(
+            enabled=True, totals=totals, customised=bool(self._analysis_rows.rows),
+            first_day=first, last_day=last, all_time=all_time,
+        )  # fmt: skip
+
+    def analysis_rows(self, project: str | None = None) -> AnalysisRows:
+        """The rows of :meth:`set_analysis_rows`."""
+        self._enter("analysis_rows", None)
+        return self._analysis_rows
+
+    def set_analysis_rows(
+        self, rows: Sequence[AnalysisRow], project: str | None = None
+    ) -> AnalysisRows:
+        """Keep the rows."""
+        self._enter("set_analysis_rows", None)
+        checked = AnalysisRowsUpdate(rows=list(rows)).rows
+        self._analysis_rows = AnalysisRows(rows=checked, updated_at=utcnow() if checked else None)
+        return self._analysis_rows
 
     def analyse_files(
         self, file_ids: Sequence[int] | None = None, path: str | None = None

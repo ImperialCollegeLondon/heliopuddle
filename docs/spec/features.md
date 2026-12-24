@@ -660,7 +660,7 @@ Plan: [reviews/indexing-overhaul-plan.md](reviews/indexing-overhaul-plan.md).
 **Goal:** see what is inside the data files at a high level, and find the ones
 with gaps, bad data or missing data, without opening them.
 
-Requirements: ANA-01 to ANA-09, API-26, CLI-20, UI-18, DB-11; amended: API-17,
+Requirements: ANA-01 to ANA-10, API-26, API-27, CLI-20, UI-18 to UI-20, DB-11; amended: API-17,
 DEP-07, CLI-14. Design: [file analysis](../design/analysis.md). Plan:
 [reviews/file-analysis-plan.md](reviews/file-analysis-plan.md).
 
@@ -674,6 +674,8 @@ DEP-07, CLI-14. Design: [file analysis](../design/analysis.md). Plan:
 | F6 | Failures | On the file, in the UI. Only storage that does not answer fails a run, and Prefect tries it again |
 | F7 | Safety | Files are read in a child process with limits on memory and time |
 | F8 | Scope | One file at a time. No plug-ins, no pipeline framework, no analysis across files |
+| F9 | Rows of the page | Set by operators in the UI, apart from the patterns of the config, which are wider. Kept in the database, the same for everyone |
+| F10 | Period of the page | Any; the last 90 days by default |
 
 End-to-end checks:
 
@@ -682,6 +684,10 @@ End-to-end checks:
 2. The file page shows the gap on the timeline and in the list.
 3. Replace the CSV file with a good one and index: its issue goes away.
 4. Change `expected_range`: only the files of that pattern are analysed again.
+5. Choose the last 30 days: the figures, the cells and the files behind each link are
+   those of these days.
+6. Set a row with the path of one set of files: the page shows it, and no file is
+   analysed again.
 
 ## M9: Post-ingest jobs
 

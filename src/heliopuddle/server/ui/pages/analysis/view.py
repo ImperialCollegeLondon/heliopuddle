@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import timedelta
 from typing import Any
 
 from heliopuddle.server.schemas import (
     AnalysisGroup,
+    AnalysisPeriod,
     AnalysisStatus,
     FileAnalysisRead,
     ProjectAnalysis,
 )
+from heliopuddle.server.ui.pages.analysis.period import files_period
 from heliopuddle.server.ui.pages.analysis.timeline import parse_time, timeline
 from heliopuddle.server.ui.shared.format import number, relative_time, span
+from heliopuddle.server.ui.shared.links import files_url
 
 ACTIVE_REFRESH_S = 5
 IDLE_REFRESH_S = 15
@@ -182,25 +185,34 @@ def _sentence(status: AnalysisStatus) -> str:
     }[status.state]
 
 
-def groups_view(overview: ProjectAnalysis) -> list[dict[str, Any]]:
-    """Per pattern: its figures, and one cell per day."""
-    days = _days(overview.first_day, overview.last_day)
+def groups_view(overview: ProjectAnalysis, files: str) -> list[dict[str, Any]]:
+    """Per row: its figures and links to its files, and one cell per day, week, month or year.
+
+    ``files`` is the URL of the Files page.
+    """
+    days = files_period(overview)
     return [
         {
-            "pattern": group.pattern,
-            "in_config": group.in_config,
+            "group": group,
             "totals": group.totals,
-            "records": group.records,
-            "cells": (cells := _cells(group, days)),
-            "summary": _summary(cells),
+            "url": _files(files, group, [("analysis", "analysed"), *days]),
+            "issues_url": _files(files, group, [("view", "issues"), *days])
+            if group.totals.issues
+            else None,
+            "cells": (cells := _cells(group, overview.periods, files)),
+            "summary": _summary(cells, overview.step),
         }
         for group in overview.groups
     ]
 
 
-def _summary(cells: list[tuple[str, str]]) -> str:
-    """The row of days in words, for those who do not see it."""
-    kinds = [kind for kind, _ in cells]
+def _files(files: str, group: AnalysisGroup, params: list[tuple[str, str]]) -> str:
+    return files_url(files, [*params, *(("path", path) for path in group.paths)])
+
+
+def _summary(cells: list[dict[str, Any]], step: str) -> str:
+    """The row of cells in words, for those who do not see it."""
+    kinds = [cell["kind"] for cell in cells]
     parts = [
         f"{kinds.count(kind)} {what}"
         for kind, what in (
@@ -208,38 +220,44 @@ def _summary(cells: list[tuple[str, str]]) -> str:
             ("gap", "with gaps"),
             ("bad", "with bad data"),
             ("lost", "with missing data"),
+            ("failed", "with files that are not readable"),
             ("none", "without data"),
         )
         if kind in kinds
     ]
-    return f"{len(cells)} days: {', '.join(parts)}"
+    return f"{len(cells)} {step}{'' if len(cells) == 1 else 's'}: {', '.join(parts)}"
 
 
-def _days(first: date | None, last: date | None) -> list[date]:
-    if first is None or last is None:
-        return []
-    return [first + timedelta(days=i) for i in range((last - first).days + 1)]
-
-
-def _cells(group: AnalysisGroup, days: list[date]) -> list[tuple[str, str]]:
-    """``(kind, title)`` of each day: the most serious thing found, and all of it in words."""
-    found = {day.day: day for day in group.days}
+def _cells(group: AnalysisGroup, periods: list[AnalysisPeriod], files: str) -> list[dict[str, Any]]:
+    """Each cell: the most serious thing found, all of it in words, and a link to its files."""
+    found = {cell.start: cell for cell in group.cells}
     cells = []
-    for day in days:
-        entry = found.get(day)
+    for period in periods:
+        start, end = period.start, period.end
+        when = f"{start}" if start == end else f"{start} to {end}"
+        entry = found.get(start)
         if entry is None:
-            cells.append(("none", f"{day}: no data"))
+            cells.append({"kind": "none", "title": f"{when}: no data", "url": None})
             continue
         problems = [
-            (kind, f"{count} with {what}")
+            (kind, f"{count} {what}")
             for kind, count, what in (
-                ("bad", entry.bad_data, "bad data"),
-                ("gap", entry.gaps, "gaps"),
-                ("lost", entry.missing_data, "missing data"),
+                ("failed", entry.failed, "not readable"),
+                ("bad", entry.bad_data, "with bad data"),
+                ("gap", entry.gaps, "with gaps"),
+                ("lost", entry.missing_data, "with missing data"),
             )
             if count
         ]
-        files = "1 file" if entry.files == 1 else f"{entry.files} files"
-        text = ", ".join([files, *(p[1] for p in problems)]) + ("" if problems else ", no issues")
-        cells.append((problems[0][0] if problems else "clean", f"{day}: {text}"))
+        count = "1 file" if entry.files == 1 else f"{number(entry.files)} files"
+        text = ", ".join([count, *(p[1] for p in problems)]) + ("" if problems else ", no issues")
+        params = [("view", "issues") if problems else ("analysis", "analysed")]
+        params += [("data_from", str(start)), ("data_to", str(end))]
+        cells.append(
+            {
+                "kind": problems[0][0] if problems else "clean",
+                "title": f"{when}: {text}",
+                "url": _files(files, group, params),
+            }
+        )
     return cells

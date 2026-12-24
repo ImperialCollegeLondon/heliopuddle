@@ -1,12 +1,17 @@
 """Pydantic API schemas, shared by the server and :mod:`heliopuddle.client`."""
 
 from heliopuddle.server.schemas.analysis import (
+    AnalysisCell,
     AnalysisCounts,
-    AnalysisDay,
     AnalysisFilter,
     AnalysisGroup,
+    AnalysisPeriod,
+    AnalysisRow,
+    AnalysisRows,
+    AnalysisRowsUpdate,
     AnalysisRunResult,
     AnalysisStatus,
+    AnalysisStep,
     AnalysisTotals,
     FileAnalysisRead,
     FileAnalysisSummary,
@@ -90,13 +95,18 @@ from heliopuddle.server.schemas.uploads import UploadMode, UploadRequest, Upload
 
 __all__ = [
     "AcceptRequest",
+    "AnalysisCell",
     "AnalysisCounts",
-    "AnalysisDay",
     "AnalysisFilter",
     "AnalysisGroup",
+    "AnalysisPeriod",
+    "AnalysisRow",
+    "AnalysisRows",
+    "AnalysisRowsUpdate",
     "AnalysisRunRequest",
     "AnalysisRunResult",
     "AnalysisStatus",
+    "AnalysisStep",
     "AnalysisTotals",
     "AuthConfig",
     "Busy",
