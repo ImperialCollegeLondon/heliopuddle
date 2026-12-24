@@ -22,5 +22,8 @@ def project_summary(project: str, ctx: Ctx) -> ProjectSummary:
     cfg = require_project(ctx, project)
     with ctx.sessionmaker() as session:
         return models.project_summary(
-            session, project, [location.name for location in cfg.storage_locations]
+            session,
+            project,
+            [location.name for location in cfg.storage_locations],
+            analysed=cfg.file_analysis is not None,
         )

@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, Response
 
+from heliopuddle.server.schemas import AnalysisFilter
 from heliopuddle.server.ui.pages.files.filters import FileFilters, filter_chips
 from heliopuddle.server.ui.pages.files.lookup import inspector_context
 from heliopuddle.server.ui.pages.files.paging import (
@@ -80,10 +81,11 @@ def files_page(
             "label": v.label,
             "count": counts[v.key],
             "tone": v.tone,
-            "url": link(replace(filters, view=v.key, states=())),
+            "url": link(replace(filters, view=v.key, states=(), analysis=())),
             "active": v.key == filters.view,
         }
         for v in VIEWS.values()
+        if v.key != "issues" or summary.analysis is not None or v.key == filters.view
     ]
     keep = [
         *filters.query(),
@@ -98,6 +100,7 @@ def files_page(
         **shell,
         page=page,
         filters=filters,
+        analysis_filters=list(AnalysisFilter) if summary.analysis is not None else [],
         chips=filter_chips(filters, lambda f: link(f)),
         tabs=tabs,
         keep=[(k, str(v)) for k, v in keep if v is not None and v != ""],

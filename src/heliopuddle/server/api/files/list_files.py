@@ -17,6 +17,7 @@ from heliopuddle.server.api.deps import (
 from heliopuddle.server.auth.roles import ROLE_READER
 from heliopuddle.server.models.files import Order
 from heliopuddle.server.schemas import (
+    AnalysisFilter,
     FileList,
     FileState,
 )
@@ -58,6 +59,10 @@ def list_files(
         bool, Query(description="Only deleted files (implies include_deleted)")
     ] = False,
     ignored_from_all_rules: bool | None = None,
+    analysis: Annotated[
+        list[AnalysisFilter] | None,
+        Query(description="Files in which file analysis found this, or any of these if repeated"),
+    ] = None,
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
     order: Annotated[Order, Query()] = "-created_at",
@@ -78,6 +83,7 @@ def list_files(
             include_deleted=include_deleted,
             deleted_only=deleted_only,
             ignored_from_all_rules=ignored_from_all_rules,
+            analysis=analysis,
             limit=limit,
             offset=offset,
             order=order,

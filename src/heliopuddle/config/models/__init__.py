@@ -1,14 +1,17 @@
 """Pydantic models for project YAML files.
 
-Only the parts needed by the current milestone are modelled; the top-level key
-``analysis`` is accepted and ignored until its milestone.
-
 Split by topic (every public name is re-exported here): :mod:`.common` (names,
 sizes, run batch limits), :mod:`.versioning` (version rules), :mod:`.rules`
-(rule models and age criteria) and :mod:`.project` (the project and its
-storage locations, index and reconcile settings).
+(rule models and age criteria), :mod:`.analysis` (file analysis) and
+:mod:`.project` (the project and its storage locations, index and reconcile
+settings).
 """
 
+from heliopuddle.config.models.analysis import (
+    ColumnCheckConfig,
+    FileAnalysisConfig,
+    FileAnalysisPatternConfig,
+)
 from heliopuddle.config.models.common import BatchConfig, Size
 from heliopuddle.config.models.project import (
     IndexConfig,
@@ -44,6 +47,9 @@ __all__ = [
     "AgeLimit",
     "AgeRange",
     "BatchConfig",
+    "ColumnCheckConfig",
+    "FileAnalysisConfig",
+    "FileAnalysisPatternConfig",
     "IndexConfig",
     "ProjectConfig",
     "RecentIndexConfig",

@@ -35,7 +35,8 @@ src/heliopuddle/
                      index_finish/index_models
     ui/              FastAPI + Jinja2, small vanilla JS enhancements (see ui.md); talks to the API via heliopuddle.client
   preview/           bounded content previews (CSV, JSON, text, Parquet, CDF; M6)
-  pipelines/         stage framework (M8)
+  analysis/          what is in one data file: gaps, bad and missing data (M8)
+  sandbox.py         run a function on a file in a child process with limits
   cli.py             `heliopuddle server start ...`
   cli_entry.py       the console script: install hint when the cli extra is missing
 ```
@@ -308,7 +309,7 @@ dependency):
 | Indexed file manager and indexer flow | indexing, delete flow |
 | Datastore cleanup flow and config | rules |
 | Shared-docs upload flow | M7 mirror rule |
-| File analysis feature branch, `data_pipelines` framework | M8 |
+| File analysis flow: configuration, gap and bad-data checks, table | `analysis`, M8 |
 | Postgres upload and row-retention flows | M9 |
 | Deployment and server-config patterns, duration parsing, datetime provider, disk space | `services/deploy.py`, utils |
 | `prefect-managedfiletransfer`: transfer options, upload/download with temp file and size check, `ensure_space`, `FileMatcher`, `time_util`, `sftp_utils`, rclone command builder, invocation, config blocks and bundled binaries | `storage`, operations, M7 |

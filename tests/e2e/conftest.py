@@ -52,6 +52,8 @@ from .harness import REPORTS, ROOT, HpContainer, docker, docker_logs
 
 PROJECT = "e2e"
 HEALTH_TIMEOUT_S = 90.0
+GAP_FILE = "analysis/power_20260101.csv"
+"""In the store before the container starts, so that it is analysed while other tests run."""
 
 
 def _docker_available() -> bool:
@@ -88,6 +90,16 @@ def hp_image() -> str:
     return image
 
 
+def _write_file_with_a_gap(path: Path) -> None:
+    """A record a minute for two hours, but none from 00:30 to 01:00, and one value too high."""
+    minutes = [m for m in range(120) if not 30 < m < 60]
+    rows = [f"2026-01-01T{m // 60:02}:{m % 60:02}:00,{99 if m == 90 else 28}" for m in minutes]
+    path.parent.mkdir(mode=0o755)
+    path.write_text("\n".join(["time,voltage", *rows]) + "\n")
+    an_hour_ago = time.time() - 3600  # later ones are left to the next index
+    os.utime(path, (an_hour_ago, an_hour_ago))
+
+
 @pytest.fixture(scope="session")
 def hp_container(
     hp_image: str, tmp_path_factory: pytest.TempPathFactory, request: pytest.FixtureRequest
@@ -100,6 +112,7 @@ def hp_container(
     data_dir.chmod(0o777)
     archive_dir.chmod(0o777)
     config_dir.chmod(0o755)
+    _write_file_with_a_gap(data_dir / GAP_FILE)
     (config_dir / f"{PROJECT}.yaml").write_text(
         f"project: {PROJECT}\n"
         "storage_locations:\n"
@@ -120,6 +133,12 @@ def hp_container(
         "      check_for_space_overhead: 0B\n"
         "      retrigger: false\n"
         "    schedule: '0 0 1 1 *'\n"
+        "file_analysis:\n"
+        "  paths_to_match: ['analysis/**']\n"
+        "  file_patterns:\n"
+        "    - pattern: 'analysis/*.csv'\n"
+        "      expected_time_between_records: '00:01:00'\n"
+        "      columns_to_check: [{column_name: voltage, expected_range: [0, 30]}]\n"
     )
     (config_dir / f"{PROJECT}.yaml").chmod(0o644)
 

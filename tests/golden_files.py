@@ -181,5 +181,7 @@ SUMMARY_EXPECTED: dict[str, Any] = {
             "index_problems": 0,
         },
     ],
-    "views": {"needs_attention": 2, "in_progress": 3, "ignored": 1},
+    "views": {"needs_attention": 2, "in_progress": 3, "ignored": 1, "data_issues": 0},
+    "analysis": None,
+    "analysis_state": "never",
 }

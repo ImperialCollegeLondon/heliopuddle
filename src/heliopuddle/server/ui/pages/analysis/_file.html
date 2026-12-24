@@ -1,0 +1,88 @@
+{# What file analysis found in one file: a card of the file page (UI-18). #}
+{%- macro time(value) -%}{% if value %}{{ value.strftime("%Y-%m-%d %H:%M:%S") }}{% if value.microsecond %}<span class="muted">.{{ "%03d" | format(value.microsecond // 1000) }}</span>{% endif %}{% else %}—{% endif %}{%- endmacro -%}
+{%- macro runs(title, kind, rows, total, columns=true) -%}
+{% if rows %}
+<details class="an-runs"{% if rows | length <= 8 %} open{% endif %}>
+  <summary><span class="an-key an-{{ kind }}"></span> {{ title }} <span class="cnt">{{ total | number }}</span></summary>
+  <div class="scroll-x an-scroll">
+  <table class="tbl tbl-tight">
+    <thead><tr>{% if columns %}<th>Column</th>{% endif %}<th>From (UTC)</th><th>To (UTC)</th>{% if rows[0].span %}<th class="num">Lasts</th>{% endif %}{% if columns %}<th class="num">Records</th>{% endif %}</tr></thead>
+    <tbody>
+      {% for r in rows %}<tr>{% if columns %}<td class="mono">{{ r.column }}</td>{% endif %}<td class="mono nowrap">{{ time(r.start) }}</td><td class="mono nowrap">{{ time(r.end) }}</td>{% if rows[0].span %}<td class="num nowrap" title="{{ r.seconds }} s">{{ r.span }}</td>{% endif %}{% if columns %}<td class="num mono">{{ r.count | number }}</td>{% endif %}</tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% if total > rows | length %}<p class="small muted">The first {{ rows | length }} of {{ total | number }}.</p>{% endif %}
+</details>
+{% endif %}
+{%- endmacro -%}
+<section class="card" id="analysis" aria-labelledby="analysis-heading">
+  <div class="card-head card-pad-x">
+    <h2 id="analysis-heading">Data analysis</h2>
+    <span class="an-head-right">
+      {% if analysis %}<span class="muted small">{% if analysis.a.out_of_date %}out of date, will be analysed again · {% endif %}analysed {{ m.when(analysis.a.indexed_date) }}</span>{% endif %}
+      {% if analysis and not f.deleted_at and can('hp-operator') %}
+      <form class="inline" method="post" action="{{ path_for('ui_analyse_file', project=project, file_id=f.id) }}"><button class="btn btn-sm" type="submit">Analyse again</button></form>
+      {% endif %}
+    </span>
+  </div>
+  {% if not analysis %}
+  <p class="empty card-pad">Not analysed. New and changed CDF, CSV and Parquet files that the project's <span class="mono">file_analysis.paths_to_match</span> selects are analysed within a few minutes.</p>
+  {% else %}
+  {%- set a = analysis.a -%}
+  <div class="card-pad stack-lg an-body">
+    <div class="pills">{{ m.verdict_pills(a) }}</div>
+    {% if a.error %}<p class="alert wrap">{{ a.error }}</p>{% else %}
+    <div class="an-tiles">
+      {% for label, value, note in analysis.tiles %}<div class="an-tile"><span class="lbl">{{ label }}</span><span class="an-value">{{ value }}</span>{% if note %}<span class="small muted">{{ note }}</span>{% endif %}</div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    {% if analysis.timeline %}
+    <div class="an-timeline" role="group" aria-label="Timeline from {{ a.first_timestamp | datetime }} to {{ a.last_timestamp | datetime }} UTC">
+      {% for lane in analysis.timeline.lanes %}
+      <span class="an-lane-label small">{{ lane.label }}{% if lane.note %}<span class="muted"> {{ lane.note }}</span>{% endif %}</span>
+      <div class="an-lane{% if lane.kind == 'gap' %} an-lane-records{% endif %}">{% for k in lane.marks %}<span class="an-mark an-{{ lane.kind }}" style="left: {{ k.left }}%; width: {{ k.width }}%" title="{{ k.title }}"></span>{% endfor %}</div>
+      {% endfor %}
+      <span></span>
+      <div class="an-axis" aria-hidden="true">{% for left, text in analysis.timeline.ticks %}<span style="left: {{ left }}%">{{ text }}</span>{% endfor %}</div>
+      <span></span>
+      <ul class="legend an-legend"><li><span class="an-key an-clean"></span> records</li><li><span class="an-key an-gap"></span> gap</li>{% if a.nan_gaps %}<li><span class="an-key an-bad"></span> bad or empty value</li>{% endif %}{% if a.missing_data_gaps %}<li><span class="an-key an-lost"></span> empty value</li>{% endif %}</ul>
+    </div>
+    {% endif %}
+
+    {% if analysis.columns %}
+    <div class="scroll-x">
+    <table class="tbl tbl-tight an-columns">
+      <thead><tr><th>Column</th><th class="num">Values</th><th class="num">Bad</th><th class="num">Missing</th><th class="an-share-col">Share</th><th class="num">Min</th><th class="num">Mean</th><th class="num">Max</th></tr></thead>
+      <tbody>
+        {% for c in analysis.columns %}
+        <tr>
+          <td class="mono strong">{{ c.name }}</td>
+          <td class="num mono">{{ c.total | number }}</td>
+          <td class="num mono nowrap">{% if c.bad %}{{ c.bad | number }} <span class="muted">{{ c.bad_text }}</span>{% if c.outside %}<div class="small muted">{{ c.outside | number }} out of range</div>{% endif %}{% else %}<span class="muted">0</span>{% endif %}</td>
+          <td class="num mono nowrap">{% if c.lost %}{{ c.lost | number }} <span class="muted">{{ c.lost_text }}</span>{% else %}<span class="muted">0</span>{% endif %}</td>
+          <td class="an-share-col"><div class="segbar an-share" role="img" aria-label="{{ c.bad_text }} bad, {{ c.lost_text }} missing">{% if c.bad %}<span class="seg an-bad" style="width: {{ c.bad_share }}%"></span>{% endif %}{% if c.lost %}<span class="seg an-lost" style="width: {{ c.lost_share }}%"></span>{% endif %}<span class="seg an-clean" style="flex: 1"></span></div></td>
+          <td class="num mono">{{ c.min }}</td><td class="num mono">{{ c.mean }}</td><td class="num mono">{{ c.max }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% endif %}
+
+    {{ runs("Gaps in time", "gap", analysis.gaps, a.gap_count, false) }}
+    {{ runs("Records with bad or empty values", "bad", analysis.nan_gaps, a.nan_gap_count) }}
+    {{ runs("Records with empty values", "lost", analysis.missing, a.missing_data_gap_count) }}
+
+    <dl class="kv kv-wide">
+      {% if a.first_timestamp %}<dt>First record</dt><dd class="mono">{{ time(a.first_timestamp) }} UTC</dd><dt>Last record</dt><dd class="mono">{{ time(a.last_timestamp) }} UTC</dd>{% endif %}
+      {% for name, value in analysis.attributes.items() %}<dt class="mono">{{ name }}</dt><dd class="wrap">{{ value }}</dd>{% endfor %}
+      <dt>Settings used</dt><dd>{% if a.pattern %}<span class="mono">{{ a.pattern }}</span>{% else %}<span class="muted">the defaults: no pattern matches</span>{% endif %}</dd>
+    </dl>
+    {% if a.notes %}<ul class="an-notes small">{% for note in a.notes %}<li>{{ note }}</li>{% endfor %}</ul>{% endif %}
+  </div>
+  {% endif %}
+</section>

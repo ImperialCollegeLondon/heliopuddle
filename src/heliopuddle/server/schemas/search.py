@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from heliopuddle.server.schemas.analysis import AnalysisTotals
 from heliopuddle.server.schemas.files import FileRead, FileState
 from heliopuddle.server.schemas.indexing import IndexState
 
@@ -46,6 +47,9 @@ class ViewCounts(BaseModel):
     needs_attention: int = Field(description="A copy is unknown or missing")
     in_progress: int = Field(description="A copy is pending, overwriting or deleting")
     ignored: int = Field(description="Ignored from all rules")
+    data_issues: int = Field(
+        default=0, description="File analysis found a gap, bad or missing data, or failed"
+    )
 
 
 class ProjectSummary(BaseModel):
@@ -58,3 +62,9 @@ class ProjectSummary(BaseModel):
     deleted_files: int
     storage_locations: list[StorageLocationSummary] = Field(description="In config order")
     views: ViewCounts
+    analysis: AnalysisTotals | None = Field(
+        default=None, description="null: the project does not set file_analysis"
+    )
+    analysis_state: IndexState = Field(
+        default="never", description="As state of the project's analysis status"
+    )

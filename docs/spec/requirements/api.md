@@ -203,7 +203,8 @@ three projects returns within 500 ms.
 **API-17 (M6)** `GET /projects/{p}/summary` (needs read on the project)
 returns `{project, files, latest_files, bytes, deleted_files,
 storage_locations: [{name, active, files, bytes, states: {state: count},
-no_copy, index_state, index_problems}], views: {needs_attention, in_progress, ignored}}`. `files`,
+no_copy, index_state, index_problems}], views: {needs_attention, in_progress, ignored, data_issues},
+analysis, analysis_state}` (the last ones: API-26). `files`,
 `latest_files` and `bytes` count live files; `deleted_files` counts deleted
 ones. Per storage location (in config order), `states` counts copies of live
 files in each copy state (every state present, zero included), `files`
@@ -333,3 +334,16 @@ and detail carry `paths: {project_subfolder, include, exclude}` instead of
 to the current patterns). Unknown keys under `paths` are ignored by clients.
 *Verify:* API tests for each call: 422 and no row, no object, no reservation;
 selected paths are unchanged; the record shows the block and `pruning_pending`.
+
+**API-26 (M8)** **File analysis in the API.** `GET /files/{id}/analysis` (read)
+returns everything found in a file, `404` if it was not analysed.
+`GET /projects/{p}/analysis` (read) returns whether analysis is set up, its
+status, totals, and figures per pattern and day (ANA-09). A file record carries
+`analysis`, the headline, or null; `out_of_date` in it says that the content changed
+since. The file list takes `analysis`, repeatable for any of several: `issues`,
+`gaps`, `bad_data`, `missing_data`, `failed`, `clean`, `not_analysed`.
+`POST /projects/{p}/runs {kind: "analysis", file_ids?, path?}` (operator)
+starts an analysis, and has the named files analysed again first; `422` if the
+project does not set `file_analysis`. The project summary (API-17) has
+`views.data_issues`, `analysis` (totals, or null) and `analysis_state`.
+*Verify:* API tests of each route, filter, role and error.

@@ -10,11 +10,12 @@
 </div>
 {{ m.notice(notice) }}
 
-<section class="kpis" aria-label="Key figures">
+<section class="kpis{% if summary.analysis is not none %} kpis-6{% endif %}" aria-label="Key figures">
   <a class="card kpi" href="{{ path_for('ui_files', project=project) }}"><span class="lbl">Live files</span><span class="kpi-value">{{ summary.files | number }}</span><span class="kpi-sub">{{ summary.deleted_files | number }} deleted</span></a>
   <a class="card kpi" href="{{ path_for('ui_files', project=project) }}?view=latest"><span class="lbl">Latest files</span><span class="kpi-value">{{ summary.latest_files | number }}</span><span class="kpi-sub">latest of their series</span></a>
   <div class="card kpi"><span class="lbl">Stored</span><span class="kpi-value">{{ summary.bytes | human_size }}</span><span class="kpi-sub">size of live files</span></div>
   <a class="card kpi{% if counts.attention %} kpi-alert{% endif %}" href="{{ path_for('ui_files', project=project) }}?view=attention"><span class="lbl">Needs attention</span><span class="kpi-value">{{ counts.attention | number }}</span><span class="kpi-sub">unknown or missing copy</span></a>
+  {% if summary.analysis is not none %}<a class="card kpi{% if counts.issues %} kpi-gap{% endif %}" href="{{ path_for('ui_analysis', project=project) }}"><span class="lbl">Data issues</span><span class="kpi-value">{{ counts.issues | number }}</span><span class="kpi-sub">of {{ summary.analysis.analysed | number }} files analysed</span></a>{% endif %}
   <a class="card kpi{% if counts.progress %} kpi-busy{% endif %}" href="{{ path_for('ui_files', project=project) }}?view=progress"><span class="lbl">In progress</span><span class="kpi-value">{{ counts.progress | number }}</span><span class="kpi-sub">pending, overwriting or deleting</span></a>
 </section>
 

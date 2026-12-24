@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
+from enum import StrEnum
 from typing import Any
 
 from heliopuddle.client._base import ClientBase
@@ -11,6 +12,7 @@ from heliopuddle.client.errors import NotFoundError
 from heliopuddle.client.paging import FindAllMixin, Order
 from heliopuddle.server.schemas import (
     AcceptRequest,
+    AnalysisFilter,
     ContentDateUpdate,
     FileList,
     FileRead,
@@ -61,6 +63,7 @@ class FilesMixin(FindAllMixin, ClientBase):
         offset: int = 0,
         order: Order = "-created_at",
         ignored_from_all_rules: bool | None = None,
+        analysis: AnalysisFilter | str | Sequence[AnalysisFilter | str] | None = None,
     ) -> FileList:
         """Return one page of the project's files matching every given filter.
 
@@ -80,6 +83,9 @@ class FilesMixin(FindAllMixin, ClientBase):
             offset: number of matching files to skip.
             order: ``-created_at`` (newest first) or ``path``.
             ignored_from_all_rules: only ignored or non-ignored files; None means both.
+            analysis: only files in which file analysis found this, or any of a
+                list: ``issues`` (any of the next four), ``gaps``, ``bad_data``,
+                ``missing_data``, ``failed``, ``clean`` or ``not_analysed``.
 
         Returns:
             The page, with the ``total`` number of matching files.
@@ -88,7 +94,7 @@ class FilesMixin(FindAllMixin, ClientBase):
             "path": path,
             "series_id": series_id,
             "latest_only": latest_only,
-            "state": state_values(state),
+            "state": query_values(FileState, state),
             "storage_location": storage_location,
             "content_date_from": iso(content_date_from),
             "content_date_to": iso(content_date_to),
@@ -98,6 +104,7 @@ class FilesMixin(FindAllMixin, ClientBase):
             "offset": offset,
             "order": order,
             "ignored_from_all_rules": ignored_from_all_rules,
+            "analysis": query_values(AnalysisFilter, analysis),
         }
         response = self._request(
             "GET",
@@ -274,13 +281,11 @@ class FilesMixin(FindAllMixin, ClientBase):
         return FileRead.model_validate(response.json())
 
 
-def state_values(state: FileState | str | Sequence[FileState | str] | None) -> list[str] | None:
-    """Return a ``state`` filter as a list of query values (repeated params), or None."""
-    if state is None:
+def query_values(kind: type[StrEnum], value: str | Sequence[str] | None) -> list[str] | None:
+    """Return a filter as a list of query values (repeated params), or None."""
+    if value is None:
         return None
-    if isinstance(state, str):
-        return [FileState(state).value]
-    return [FileState(s).value for s in state] or None
+    return [kind(v).value for v in ([value] if isinstance(value, str) else value)] or None
 
 
 def iso(value: datetime | None) -> str | None:

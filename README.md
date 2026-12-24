@@ -44,6 +44,9 @@ is a general-purpose tool.
 - **External changes are accepted.** Index flows pick up files that are added,
   changed or removed directly in the store, so an existing folder or bucket
   can be adopted as it is.
+- **Data issues are found.** File analysis opens CDF, CSV and Parquet files and
+  records their time range, gaps, bad values and missing values, as a few lines
+  of configuration say, and again whenever a file changes.
 - **Archiving rules.** Rules `copy`, `move` or `delete` files that match path
   globs, age, content date and `is_latest`. A source file is never deleted
   until the destination's hash has been verified.
@@ -454,7 +457,7 @@ rules:
 - [`docs/spec/requirements/`](docs/spec/requirements): requirement IDs per
   component, used by the tests.
 - [`docs/design/`](docs/design): architecture, data model, versioning,
-  operations, indexing, rules and deployment.
+  operations, indexing, file analysis, rules and deployment.
 
 ## Development
 

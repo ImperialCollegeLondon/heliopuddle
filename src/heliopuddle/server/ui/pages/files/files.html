@@ -73,6 +73,22 @@
       </form>
     </details>
 
+    {% if analysis_filters %}
+    <details class="menu chip-add">
+      <summary class="chip">+ Analysis</summary>
+      <form class="menu-panel stack" method="get" action="{{ path_for('ui_files', project=project) }}">
+        {{ m.hidden(keep, skip=("analysis",)) }}
+        <fieldset class="checks">
+          <legend class="lbl">File analysis found any of</legend>
+          {% for a in analysis_filters %}
+          <label class="check"><input type="checkbox" name="analysis" value="{{ a.value }}"{% if a in filters.analysis %} checked{% endif %}> {{ a.value | replace("_", " ") }}</label>
+          {% endfor %}
+        </fieldset>
+        <button class="btn btn-pri btn-sm" type="submit">Apply</button>
+      </form>
+    </details>
+    {% endif %}
+
     {% if not filters.latest_only and filters.view != "latest" %}
     <form class="inline" method="get" action="{{ path_for('ui_files', project=project) }}">
       {{ m.hidden(keep, skip=("latest_only",)) }}<input type="hidden" name="latest_only" value="1">
@@ -118,6 +134,7 @@
             <th scope="col">Ver</th>
             <th scope="col" class="num">Size</th>
             {% for name in columns %}<th scope="col" class="col-st" title="Copy state in {{ name }}">{{ name }}</th>{% endfor %}
+            {% if analysis_filters %}<th scope="col">Data</th>{% endif %}
             <th scope="col">Content date</th>
             <th scope="col">Created</th>
             <th scope="col" class="col-by">Created by</th>
@@ -136,6 +153,7 @@
             <td class="mono nowrap">{{ f | version_label }}{% if f.is_latest %} {{ m.latest_pill() }}{% endif %}</td>
             <td class="mono num nowrap" title="{{ f.size }} bytes">{{ f.size | human_size }}</td>
             {% for name in columns %}<td class="col-st">{{ m.st(states.get(name)) }}</td>{% endfor %}
+            {% if analysis_filters %}<td class="nowrap"><span class="pills pills-line">{{ m.verdict_pills(f.analysis) }}</span></td>{% endif %}
             <td class="mono nowrap"{% if f.content_date %} title="{{ f.content_date | datetime }}"{% endif %}>{{ f.content_date.strftime("%Y-%m-%d") if f.content_date else "" }}</td>
             <td class="nowrap muted"><time datetime="{{ f.created_at.isoformat() }}" title="{{ f.created_at | datetime }}">{{ f.created_at | ago }}</time></td>
             <td class="nowrap muted col-by">{{ f.created_by or "" }}</td>

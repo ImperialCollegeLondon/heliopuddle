@@ -127,6 +127,7 @@
       <a href="{{ path_for('ui_overview', project=project) }}"{% if tab == "overview" %} aria-current="page"{% endif %}>Overview</a>
       <a href="{{ path_for('ui_files', project=project) }}"{% if tab == "files" %} aria-current="page"{% endif %}>Files</a>
       <a href="{{ path_for('ui_storage', project=project) }}"{% if tab == "storage" %} aria-current="page"{% endif %}>Storage</a>
+      <a href="{{ path_for('ui_analysis', project=project) }}"{% if tab == "analysis" %} aria-current="page"{% endif %}>Analysis</a>
       <a href="{{ path_for('ui_rules', project=project) }}"{% if tab == "rules" %} aria-current="page"{% endif %}>Rules</a>
     </nav>
     {% endif %}

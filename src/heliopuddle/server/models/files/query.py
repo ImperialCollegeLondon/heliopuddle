@@ -6,10 +6,10 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Literal
 
-from sqlalchemy import and_, exists, func, select
+from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from heliopuddle.globs import glob_match, literal_prefix
+from heliopuddle.globs import LIKE_ESCAPE, glob_match, like_escape, literal_prefix
 from heliopuddle.server.database.orm import (
     File,
     FileStorageLocation,
@@ -17,9 +17,10 @@ from heliopuddle.server.database.orm import (
     Series,
     StorageLocation,
 )
+from heliopuddle.server.models.analysis.results import SUMMARY_COLUMNS, analysis_condition
 from heliopuddle.server.models.files.errors import NotFoundError
 from heliopuddle.server.models.series import sort_versions
-from heliopuddle.server.schemas import FileState
+from heliopuddle.server.schemas import AnalysisFilter, FileState
 
 
 def _file_options() -> tuple[Any, ...]:
@@ -27,6 +28,7 @@ def _file_options() -> tuple[Any, ...]:
         joinedload(File.project),
         joinedload(File.series),
         selectinload(File.copies).joinedload(FileStorageLocation.storage_location),
+        joinedload(File.analysis).load_only(*SUMMARY_COLUMNS),
     )
 
 
@@ -65,16 +67,6 @@ Order = Literal["-created_at", "path"]
 
 # Candidate rows fetched per batch when a path glob is matched in Python.
 _GLOB_BATCH = 1000
-_LIKE_ESCAPE = "\\"
-
-
-def like_escape(text: str) -> str:
-    """Escape ``\\``, ``%`` and ``_`` in ``text`` for a ``LIKE ... ESCAPE '\\'`` pattern."""
-    return (
-        text.replace(_LIKE_ESCAPE, _LIKE_ESCAPE * 2)
-        .replace("%", _LIKE_ESCAPE + "%")
-        .replace("_", _LIKE_ESCAPE + "_")
-    )
 
 
 def _states(state: FileState | Sequence[FileState] | None) -> list[FileState]:
@@ -103,6 +95,7 @@ def list_files(
     offset: int = 0,
     order: Order = "-created_at",
     ignored_from_all_rules: bool | None = None,
+    analysis: Sequence[AnalysisFilter] | None = None,
 ) -> tuple[Sequence[File], int]:
     """Return a page of a project's files matching every given filter, and the total.
 
@@ -130,6 +123,7 @@ def list_files(
         offset: number of matching files to skip.
         order: ``-created_at`` (newest first) or ``path``; ties by id.
         ignored_from_all_rules: only ignored or non-ignored files; None means both.
+        analysis: only files of which file analysis found any of these.
 
     Returns:
         ``(files, total)``.
@@ -147,6 +141,8 @@ def list_files(
     states = _states(state)
     if states or storage_location is not None:
         conditions.append(_copy_exists(states, storage_location))
+    if analysis:
+        conditions.append(or_(*(analysis_condition(found) for found in analysis)))
     glob: str | None = None
     if path is not None:
         prefix = literal_prefix(path)
@@ -155,7 +151,7 @@ def list_files(
         else:
             glob = path
             if prefix:
-                conditions.append(File.path.like(like_escape(prefix) + "%", escape=_LIKE_ESCAPE))
+                conditions.append(File.path.like(like_escape(prefix) + "%", escape=LIKE_ESCAPE))
     where = and_(*conditions)
     order_by = (
         (File.path.asc(), File.id.asc())

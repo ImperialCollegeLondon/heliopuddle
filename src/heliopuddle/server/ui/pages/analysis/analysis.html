@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% import "_macros.html" as m with context %}
+{% block title %}Analysis · {{ project }} · heliopuddle{% endblock %}
+{% block content %}
+{%- set files = path_for('ui_files', project=project) -%}
+<div class="page-head">
+  <div class="page-title">
+    <h1>Analysis</h1>
+    <span class="sub">gaps, bad and missing data inside the files</span>
+  </div>
+  {% if overview.enabled and can('hp-operator') %}
+  <form class="inline" method="post" action="{{ path_for('ui_analyse_now', project=project) }}">
+    <button class="btn" type="submit" title="New and changed files are analysed by themselves; this starts at once">Analyse new files now</button>
+  </form>
+  {% endif %}
+</div>
+{{ m.notice(notice) }}
+
+{% if not overview.enabled %}
+<section class="card card-pad stack" aria-labelledby="off-heading">
+  <h2 id="off-heading">File analysis is off for this project</h2>
+  <p>It opens each CDF, CSV and Parquet file and records its time range, gaps, bad values and missing values. Switch it on in the project's config file:</p>
+  <pre class="code-block">file_analysis:
+  paths_to_match: ["data/**"]
+  file_patterns:
+    - pattern: "data/**/*.cdf"
+      expected_time_between_records: "00:00:01"
+      columns_to_check:
+        - column_name: "temperature"</pre>
+</section>
+{% else %}
+{%- set t = overview.totals -%}
+<section class="kpis" aria-label="Key figures">
+  <a class="card kpi" href="{{ files }}?analysis=clean"><span class="lbl">Files analysed</span><span class="kpi-value">{{ t.analysed | number }}</span><span class="kpi-sub">{{ (t.analysed - t.issues) | number }} without issues</span></a>
+  <a class="card kpi{% if t.gaps %} kpi-gap{% endif %}" href="{{ files }}?analysis=gaps"><span class="lbl">Gaps</span><span class="kpi-value">{{ t.gaps | number }}</span><span class="kpi-sub">files with a gap in time</span></a>
+  <a class="card kpi{% if t.bad_data %} kpi-bad{% endif %}" href="{{ files }}?analysis=bad_data"><span class="lbl">Bad data</span><span class="kpi-value">{{ t.bad_data | number }}</span><span class="kpi-sub">fill or out-of-range values</span></a>
+  <a class="card kpi{% if t.missing_data %} kpi-lost{% endif %}" href="{{ files }}?analysis=missing_data"><span class="lbl">Missing data</span><span class="kpi-value">{{ t.missing_data | number }}</span><span class="kpi-sub">empty or not-a-number values</span></a>
+  <a class="card kpi{% if t.failed %} kpi-alert{% endif %}" href="{{ files }}?analysis=failed"><span class="lbl">Not readable</span><span class="kpi-value">{{ t.failed | number }}</span><span class="kpi-sub">could not be analysed</span></a>
+</section>
+
+<section class="card card-pad" aria-labelledby="groups-heading">
+  <div class="card-head">
+    <h2 id="groups-heading">By kind of file</h2>
+    {% if overview.last_day %}<span class="muted small">one cell per day of data, {{ overview.first_day }} to {{ overview.last_day }}</span>{% endif %}
+  </div>
+  <ul class="legend an-legend" aria-label="Colours of the days">
+    <li><span class="an-key an-clean"></span> no issues</li><li><span class="an-key an-gap"></span> gaps</li><li><span class="an-key an-bad"></span> bad data</li><li><span class="an-key an-lost"></span> missing data</li><li><span class="an-key an-none"></span> no files</li>
+  </ul>
+  <div class="an-groups">
+    {% for g in groups %}
+    <div class="an-group">
+      <div class="an-group-head">
+        {% if g.pattern %}<a class="mono wrap strong" href="{{ files }}?path={{ g.pattern | urlencode }}">{{ g.pattern }}</a>{% else %}<span class="strong">Files that match no pattern</span>{% endif %}
+        <span class="small muted">{{ g.totals.analysed | number }} files · {{ g.records | number }} records{% if g.totals.failed %} · {{ g.totals.failed | number }} not readable{% endif %} · {% if g.totals.issues and g.pattern %}<a href="{{ files }}?view=issues&amp;path={{ g.pattern | urlencode }}">{{ g.totals.issues | number }} with issues</a>{% else %}{{ g.totals.issues | number }} with issues{% endif %}</span>
+      </div>
+      {% if g.cells %}<div class="an-days" role="img" aria-label="{{ g.totals.gaps }} files with gaps, {{ g.totals.bad_data }} with bad data, {{ g.totals.missing_data }} with missing data">{% for kind, title in g.cells %}<span class="an-day an-{{ kind }}" title="{{ title }}"></span>{% endfor %}</div>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</section>
+
+<div class="grid-2 grid-top">
+  <section class="card" aria-labelledby="issues-heading">
+    <div class="card-head card-pad-x">
+      <h2 id="issues-heading">Newest files with issues</h2>
+      <a class="small" href="{{ files }}?view=issues">All {{ t.issues | number }} →</a>
+    </div>
+    {% if issues.items %}
+    <div class="scroll-x">
+    <table class="tbl an-issues">
+      <thead><tr><th>File</th><th>Found</th><th class="num">Records</th><th>Starts</th></tr></thead>
+      <tbody>
+        {% for f in issues.items %}
+        {%- set parts = f.path | split_path -%}
+        <tr>
+          <td><a class="recent-path" href="{{ path_for('ui_file_detail', project=project, file_id=f.id) }}#analysis" title="{{ f.path }}"><span class="mono recent-name">{{ parts[1] }}</span><span class="mono dir small">{{ parts[0] or "/" }}</span></a></td>
+          <td><span class="pills">{{ m.verdict_pills(f.analysis) }}</span></td>
+          <td class="num mono">{{ f.analysis.record_count | number }}</td>
+          <td class="nowrap mono">{{ f.analysis.first_timestamp | date }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% elif t.analysed %}
+    <div class="all-clear card-pad"><span class="all-clear-icon">{{ m.icon("check", 18) }}</span><span>No issues found in {{ t.analysed | number }} files.</span></div>
+    {% else %}
+    <p class="empty card-pad">Nothing analysed yet.</p>
+    {% endif %}
+  </section>
+
+  <section class="card card-pad" aria-labelledby="status-heading">
+    <div class="card-head"><h2 id="status-heading">What it is doing</h2></div>
+    {% include "analysis/_status.html" %}
+  </section>
+</div>
+{% endif %}
+{% endblock %}

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from heliopuddle.server.schemas import FileRead, FileState
+from heliopuddle.server.schemas import FileAnalysisSummary, FileRead, FileState
+from heliopuddle.server.ui.shared.format import number
 from heliopuddle.server.ui.shared.states import ELIGIBLE, IN_PROGRESS, READABLE
 
 
@@ -59,3 +60,22 @@ def file_health(file: FileRead) -> tuple[str, str]:
     if not states or all(s == FileState.DELETED for s in states):
         return "no copy", "none"
     return "all copies available", "available"
+
+
+def verdict(found: FileAnalysisSummary | None) -> list[tuple[str, str]]:
+    """The pills of a file: what was found, as ``(kind, text)``."""
+    if found is None:
+        return []
+    if found.error:
+        return [("failed", "analysis failed")]
+    pills: list[tuple[str, str]] = []
+    if found.has_gaps:
+        what = "gap" if found.gap_count == 1 else "gaps"
+        pills.append(("gap", f"{number(found.gap_count)} {what}"))
+    if found.has_bad_data:
+        pills.append(("bad", "bad data"))
+    if found.has_missing_data:
+        pills.append(("lost", "missing data"))
+    if not pills:
+        pills.append(("clean", "no issues"))
+    return pills

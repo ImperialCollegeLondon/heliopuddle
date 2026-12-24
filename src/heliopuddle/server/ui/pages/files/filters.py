@@ -5,9 +5,10 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Any
+from enum import StrEnum
+from typing import Any, TypeVar
 
-from heliopuddle.server.schemas import FileState
+from heliopuddle.server.schemas import AnalysisFilter, FileState
 from heliopuddle.server.ui.pages.files.tabs import VIEWS
 from heliopuddle.server.ui.shared.errors import BadRequestError
 from heliopuddle.server.ui.shared.forms import TRUE_VALUES
@@ -15,6 +16,22 @@ from heliopuddle.server.ui.shared.forms import TRUE_VALUES
 
 def _flag(value: str | None) -> bool:
     return (value or "").strip().lower() in TRUE_VALUES
+
+
+_Choice = TypeVar("_Choice", bound=StrEnum)
+
+
+def _choices(kind: type[_Choice], raw: Sequence[str], name: str) -> tuple[_Choice, ...]:
+    """The values of a parameter that may repeat or hold several separated by commas."""
+    found: dict[_Choice, None] = {}
+    for part in (part.strip() for value in raw for part in value.split(",")):
+        if not part:
+            continue
+        try:
+            found[kind(part)] = None
+        except ValueError:
+            raise BadRequestError(f"Unknown {name} {part!r}.") from None
+    return tuple(found)
 
 
 def _parse_day(value: str, name: str) -> date | None:
@@ -40,6 +57,7 @@ class FileFilters:
         content_to: last content date, inclusive.
         latest_only: only files that are the latest of their series.
         include_deleted: also list deleted files.
+        analysis: what file analysis found (any of); empty means the view's, if any.
     """
 
     view: str = "all"
@@ -50,6 +68,7 @@ class FileFilters:
     content_to: date | None = None
     latest_only: bool = False
     include_deleted: bool = False
+    analysis: tuple[AnalysisFilter, ...] = ()
 
     @classmethod
     def parse(cls, params: Mapping[str, Sequence[str]]) -> FileFilters:
@@ -75,27 +94,16 @@ class FileFilters:
         view = first("view").strip() or "all"
         if view not in VIEWS:
             raise BadRequestError(f"Unknown view {view!r}.")
-        states: list[FileState] = []
-        for raw in params.get("state", []):
-            for part in raw.split(","):
-                part = part.strip()
-                if not part:
-                    continue
-                try:
-                    parsed = FileState(part)
-                except ValueError:
-                    raise BadRequestError(f"Unknown state {part!r}.") from None
-                if parsed not in states:
-                    states.append(parsed)
         return cls(
             view=view,
             path=first("path").strip(),
-            states=tuple(states),
+            states=_choices(FileState, params.get("state", []), "state"),
             storage_location=first("storage_location").strip(),
             content_from=_parse_day(first("content_from"), "content_from"),
             content_to=_parse_day(first("content_to"), "content_to"),
             latest_only=_flag(first("latest_only")),
             include_deleted=_flag(first("include_deleted")),
+            analysis=_choices(AnalysisFilter, params.get("analysis", []), "analysis"),
         )
 
     @property
@@ -111,6 +119,7 @@ class FileFilters:
     def find_kwargs(self) -> dict[str, Any]:
         """Keyword arguments for :meth:`HelioPuddleClient.find`."""
         states = self.effective_states
+        analysis = self.analysis or VIEWS[self.view].analysis
         return {
             "path": self.path or None,
             "latest_only": self.latest_only or self.view == "latest",
@@ -129,6 +138,7 @@ class FileFilters:
             "include_deleted": self.include_deleted,
             "deleted_only": self.view == "deleted",
             "ignored_from_all_rules": True if self.view == "ignored" else None,
+            **({"analysis": list(analysis)} if analysis else {}),
         }
 
     def query(self, *, view: bool = True) -> list[tuple[str, str]]:
@@ -149,6 +159,7 @@ class FileFilters:
             params.append(("latest_only", "1"))
         if self.include_deleted:
             params.append(("include_deleted", "1"))
+        params.extend(("analysis", found.value) for found in self.analysis)
         return params
 
 
@@ -195,6 +206,10 @@ def filter_chips(filters: FileFilters, url: Any) -> list[Chip]:
                 url(replace(filters, content_from=None, content_to=None)),
             )
         )
+    for found in filters.analysis:
+        others = tuple(a for a in filters.analysis if a != found)
+        label = found.value.replace("_", " ")
+        chips.append(Chip("Analysis", label, url(replace(filters, analysis=others))))
     if filters.latest_only:
         chips.append(Chip("Latest only", "", url(replace(filters, latest_only=False))))
     if filters.include_deleted:

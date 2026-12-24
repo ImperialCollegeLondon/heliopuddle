@@ -9,7 +9,7 @@ writes it.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Literal, cast
 
 from sqlalchemy import select
@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from heliopuddle.server.database.orm import IndexProgress, Project, StorageLocation, utcnow
 from heliopuddle.server.models.projects import row_identity
+from heliopuddle.server.models.run_state import is_alive, short_error, shown_state
 from heliopuddle.server.schemas.indexing import (
     IndexCounts,
     IndexPhase,
@@ -26,29 +27,9 @@ from heliopuddle.server.schemas.indexing import (
     IndexState,
     open_problems,
 )
-from heliopuddle.storage.redact import redact_text
 
 MAX_PROBLEMS = 100
 """Problems kept by path; ``counts.failed`` is the total."""
-MAX_ERROR_LENGTH = 300
-STALLED_AFTER = timedelta(minutes=5)
-"""A run saves its progress every few seconds; after this long without, it is gone."""
-RETRIES = 3
-RETRY_DELAY = timedelta(minutes=5)
-"""How often, and after how long, Prefect tries a failed run again."""
-_ALIVE_FOR = {
-    "running": STALLED_AFTER,
-    "waiting": STALLED_AFTER,
-    "retrying": RETRY_DELAY + STALLED_AFTER,
-}
-"""How long after its last progress an unfinished index still counts as going on."""
-
-
-def short_error(error: BaseException | str) -> str:
-    """The first line of an error without its secrets (STO-16), short enough for a page or a log."""
-    text = redact_text(error if isinstance(error, str) else f"{type(error).__name__}: {error}")
-    line = text.strip().split("\n", 1)[0]
-    return line if len(line) <= MAX_ERROR_LENGTH else line[: MAX_ERROR_LENGTH - 1] + "…"
 
 
 @dataclass
@@ -141,17 +122,8 @@ def index_state(progress: IndexProgress | None, now: datetime) -> IndexState:
     """What indexing a storage location is doing."""
     if progress is None:
         return "never"
-    state = progress.status or ("finished" if progress.last_full_at else "never")
-    if state in _ALIVE_FOR and not _is_alive(progress, now):
-        return "stalled"
-    return cast(IndexState, state)
-
-
-def _is_alive(progress: IndexProgress, now: datetime) -> bool:
-    limit = _ALIVE_FOR.get(progress.status or "")
-    return (
-        limit is not None and progress.updated_at is not None and now - progress.updated_at <= limit
-    )
+    status = progress.status or ("finished" if progress.last_full_at else None)
+    return shown_state(status, progress.updated_at, now)
 
 
 def index_problem_count(progress: IndexProgress | None) -> int:
@@ -183,7 +155,7 @@ def is_carried_on(
     return (
         row is not None
         and row.pass_started_at is not None
-        and _is_alive(row, now)
+        and is_alive(row.status, row.updated_at, now)
         and (row.status == "waiting" or flow_run_id is None or row.flow_run_id != flow_run_id)
     )
 

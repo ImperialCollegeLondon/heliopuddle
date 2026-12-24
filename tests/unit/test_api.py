@@ -202,6 +202,7 @@ def test_config_routes_are_get_only(ctx: AppContext) -> None:
     assert config_paths == {
         "/projects",
         "/projects/{project}",
+        "/projects/{project}/analysis",
         "/projects/{project}/storage-locations",
         "/projects/{project}/storage-locations/{name}",
         "/projects/{project}/rules",

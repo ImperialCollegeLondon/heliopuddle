@@ -95,6 +95,24 @@ def format_duration(value: timedelta) -> str:
     return f"{seconds}s"
 
 
+def span(value: timedelta) -> str:
+    """A length of time in its two largest units: ``0.5 s``, ``3 min 20 s``, ``2 days 4 h``."""
+    seconds = value.total_seconds()
+    if seconds < 0.001:
+        return "0 s" if seconds == 0 else f"{seconds * 1e6:.0f} µs"
+    if seconds < 1:
+        return f"{seconds * 1000:.4g} ms"
+    if seconds < 60:
+        return f"{seconds:.3g} s"
+    whole = round(seconds)
+    days, hours, minutes = whole // 86400, whole // 3600 % 24, whole // 60 % 60
+    parts = [
+        (days, "day" if days == 1 else "days"), (hours, "h"), (minutes, "min"), (whole % 60, "s")
+    ]  # fmt: skip
+    first = next(i for i, part in enumerate(parts) if part[0])
+    return " ".join(f"{count} {unit}" for count, unit in parts[first : first + 2] if count)
+
+
 def metadata_value(value: Any) -> str:
     """Render a metadata value: strings as they are, anything else as indented JSON."""
     if isinstance(value, str):

@@ -9,6 +9,7 @@ from fastapi import APIRouter
 
 from heliopuddle.server.api.files import (
     accept,
+    analysis,
     by_path,
     check,
     content,
@@ -31,6 +32,7 @@ router.include_router(list_files.router)
 router.include_router(get.router)
 router.include_router(content.router)
 router.include_router(preview.router)
+router.include_router(analysis.router)
 router.include_router(delete.router)
 router.include_router(accept.router)
 router.include_router(metadata.router)

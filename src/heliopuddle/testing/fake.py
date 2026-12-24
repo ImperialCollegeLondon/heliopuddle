@@ -52,6 +52,9 @@ from heliopuddle.client._retry import (
 from heliopuddle.client._sync import SyncMixin
 from heliopuddle.client.paging import FindAllMixin, Order
 from heliopuddle.server.schemas import (
+    AnalysisFilter,
+    FileAnalysisRead,
+    FileAnalysisSummary,
     FileCheckResult,
     FileList,
     FileState,
@@ -60,7 +63,15 @@ from heliopuddle.server.schemas import (
 )
 from heliopuddle.storage.path_settings import PathSettings, PathSettingsRecord
 from heliopuddle.testing._changes import ChangesMixin
-from heliopuddle.testing._helpers import Call, FindFilter, matches, parse_version, validate_path
+from heliopuddle.testing._helpers import (
+    Call,
+    FindFilter,
+    analysis_filters,
+    matches,
+    parse_version,
+    utcnow,
+    validate_path,
+)
 
 
 class FakeHelioPuddleClient(SyncMixin, ChangesMixin, FindAllMixin):
@@ -120,6 +131,7 @@ class FakeHelioPuddleClient(SyncMixin, ChangesMixin, FindAllMixin):
         self.calls: list[Call] = []
         self.closed = False
         self._files: dict[int, FileRecord] = {}
+        self._analyses: dict[int, FileAnalysisRead] = {}
         self._ids = itertools.count(1)
         self._busy: dict[str, list[float | None]] = {}
         self._errors: dict[tuple[str, str | None], list[BaseException]] = {}
@@ -288,6 +300,7 @@ class FakeHelioPuddleClient(SyncMixin, ChangesMixin, FindAllMixin):
         offset: int = 0,
         order: Order = "-created_at",
         ignored_from_all_rules: bool | None = None,
+        analysis: AnalysisFilter | str | Sequence[AnalysisFilter | str] | None = None,
     ) -> FileList:
         """Filter like ``GET /projects/{p}/files`` (every live file is latest here)."""
         self._enter("find", path)
@@ -307,6 +320,7 @@ class FakeHelioPuddleClient(SyncMixin, ChangesMixin, FindAllMixin):
             series_id=series_id,
             deleted_only=deleted_only,
             ignored_from_all_rules=ignored_from_all_rules,
+            analysis=analysis_filters(analysis),
         )
         items = [record for record in self._files.values() if matches(record, flt)]
         if order == "path":
@@ -316,6 +330,26 @@ class FakeHelioPuddleClient(SyncMixin, ChangesMixin, FindAllMixin):
         return FileList(
             items=items[offset : offset + limit], total=len(items), limit=limit, offset=offset
         )
+
+    def get_file_analysis(self, path_or_id: str | int) -> FileAnalysisRead | None:
+        """What :meth:`set_analysis` recorded for the file, or None."""
+        self._enter("get_file_analysis", path_or_id)
+        return self._analyses.get(self._resolve(path_or_id).id)
+
+    def set_analysis(self, path_or_id: str | int, **found: Any) -> FileAnalysisRead:
+        """Test hook: record an analysis of a file, as file analysis would have.
+
+        Args:
+            path_or_id: the file.
+            found: fields of :class:`~heliopuddle.client.FileAnalysis`, such as
+                ``record_count=10, has_gaps=False``.
+        """
+        record = self._resolve(path_or_id)
+        fields = {"file_id": record.id, "indexed_date": utcnow()} | found
+        analysis = self._analyses[record.id] = FileAnalysisRead.model_validate(fields)
+        summary = FileAnalysisSummary.model_validate(analysis.model_dump())
+        self._put(record.model_copy(update={"analysis": summary}))
+        return analysis
 
     def latest(self, path: str) -> FileRecord:
         """The live file at ``path`` if it is latest (has an ``available`` copy)."""

@@ -354,3 +354,13 @@ storage location and the reason) before any byte is written, the same in the
 test fake (`storage_paths`). This works at the client floors (DEP-18).
 *Verify:* `tests/client`: a direct-access write to an excluded path leaves
 nothing in the store; the fake behaves the same; floor run passes.
+
+**CLI-20 (M8)** **File analysis in the client.** `get_file_analysis(path_or_id)`
+returns a `FileAnalysis`, or None if the file was not analysed;
+`project_analysis()`; `analyse_files(file_ids=None, path=None)`;
+`find(analysis=...)` and `find_all(analysis=...)`.
+`FileAnalysis.gap_in_window(start, end)` tells whether a file lacks records in a
+period. The test fake has the same methods, and `set_analysis` to give a file one
+(CLI-14).
+*Verify:* tests through the in-process API; the contract tests on the fake and
+the real client.

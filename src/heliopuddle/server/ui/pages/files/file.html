@@ -26,6 +26,7 @@
     {% endif %}
   </div>
 </div>
+{{ m.notice(notice) }}
 
 <div class="file-grid">
   <div class="stack-lg">
@@ -60,6 +61,8 @@
       <p class="empty card-pad">No copies.</p>
       {% endif %}
     </section>
+
+    {% if analysis or summary.analysis is not none %}{% include "analysis/_file.html" %}{% endif %}
 
     <section class="card preview-card" id="preview" aria-labelledby="preview-heading">
       <div class="card-head card-pad-x"><h2 id="preview-heading">Preview</h2><span class="muted small">the start of the file's content</span></div>

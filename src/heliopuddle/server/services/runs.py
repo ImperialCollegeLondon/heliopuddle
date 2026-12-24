@@ -7,6 +7,8 @@ The runs endpoint resolves and validates the storage location, then calls
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from prefect.deployments import run_deployment
@@ -15,6 +17,7 @@ from prefect.exceptions import ObjectNotFound
 from heliopuddle.config.models import RuleSpec
 from heliopuddle.server.schemas import RunInfo
 from heliopuddle.server.schemas.indexing import IndexScope
+from heliopuddle.server.services.analysis_names import ANALYSIS_DEPLOYMENT
 from heliopuddle.server.services.index_names import INDEX_DEPLOYMENT, index_parameters
 from heliopuddle.settings import Settings, get_settings, prefect_ui_url
 
@@ -74,6 +77,21 @@ def submit_index_run(
     return _submit(INDEX_DEPLOYMENT, index_parameters(project, storage_location, scope), settings)
 
 
+def submit_analysis_run(
+    project: str, project_id: int, *, settings: Settings | None = None
+) -> RunInfo:
+    """Submit a file analysis run, or return the project's run that waits to start.
+
+    Raises:
+        RunSubmitError: the deployment does not exist, or Prefect could not be reached.
+    """
+    from heliopuddle.server.services.analysis_submit import submit
+
+    with _submitting(ANALYSIS_DEPLOYMENT):
+        flow_run = submit(project, project_id)
+    return _info(flow_run, ANALYSIS_DEPLOYMENT, settings)
+
+
 def submit_rule_run(
     project: str,
     rule: str,
@@ -123,7 +141,7 @@ def submit_rule_once(project: str, spec: RuleSpec, *, settings: Settings | None 
 
 
 def _submit(deployment: str, parameters: dict[str, Any], settings: Settings | None) -> RunInfo:
-    try:
+    with _submitting(deployment):
         # ``_sync=True``: always the blocking variant, even if called from a thread
         # that has an event loop.
         flow_run = cast(
@@ -136,6 +154,14 @@ def _submit(deployment: str, parameters: dict[str, Any], settings: Settings | No
                 _sync=True,  # type: ignore[call-arg]
             ),
         )
+    return _info(flow_run, deployment, settings)
+
+
+@contextmanager
+def _submitting(deployment: str) -> Iterator[None]:
+    """Turn what Prefect raises into a :class:`RunSubmitError`."""
+    try:
+        yield
     except ObjectNotFound:
         raise RunSubmitError(
             deployment,
@@ -146,6 +172,9 @@ def _submit(deployment: str, parameters: dict[str, Any], settings: Settings | No
         raise RunSubmitError(
             deployment, f"could not submit {deployment!r} to Prefect: {type(e).__name__}: {e}"
         ) from e
+
+
+def _info(flow_run: FlowRun, deployment: str, settings: Settings | None) -> RunInfo:
     run_id = str(flow_run.id)
     return RunInfo(
         flow_run_id=run_id, flow_run_url=flow_run_url(run_id, settings), deployment=deployment

@@ -20,8 +20,8 @@ Status key: **planned**, **in review**, **building**, **paused**, **done**.
 | M6A | Number and text versions; rule ages; alpha hardening | done (alpha-readiness additions in PR) |
 | M7 | Storage locations: SFTP, credentials and rclone | done |
 | M7A | Storage location paths: project subfolder and file patterns | in review |
-| M7B | Simpler indexing | in progress |
-| M8 | File analysis and pipelines | planned |
+| M7B | Simpler indexing | in review |
+| M8 | File analysis | in review |
 | M9 | Post-ingest jobs | planned |
 
 ---
@@ -655,11 +655,33 @@ Plan: [reviews/indexing-overhaul-plan.md](reviews/indexing-overhaul-plan.md).
 | I6 | Progress | In `index_progress`, returned by the API and shown on the storage pages; Prefect is only for the details |
 | I7 | Old settings | Refused at startup, naming the new ones; no silent aliases |
 
-## M8: File analysis and pipelines
+## M8: File analysis
 
-- A ported and improved pipeline stage framework (`heliopuddle.pipelines`).
-- Analyser plugins plus a built-in, config-driven time-series analyser.
-- Results stored in `file_analysis` and shown in the API, client and UI.
+**Goal:** see what is inside the data files at a high level, and find the ones
+with gaps, bad data or missing data, without opening them.
+
+Requirements: ANA-01 to ANA-09, API-26, CLI-20, UI-18, DB-11; amended: API-17,
+DEP-07, CLI-14. Design: [file analysis](../design/analysis.md). Plan:
+[reviews/file-analysis-plan.md](reviews/file-analysis-plan.md).
+
+| # | Topic | Decision |
+|---|---|---|
+| F1 | Origin | The logic, configuration keys and table of an existing, proven analysis; differences are listed in the plan |
+| F2 | What to analyse | Derived by comparing content and settings hashes. No queue and no job table |
+| F3 | When | Within a minute after a file changes, after every index and on start |
+| F4 | Runs | At most 15 minutes, then the next one, as for indexing |
+| F5 | Priority | The lowest: one file at a time over all projects, and a run leaves when other work is late |
+| F6 | Failures | On the file, in the UI. Only storage that does not answer fails a run, and Prefect tries it again |
+| F7 | Safety | Files are read in a child process with limits on memory and time |
+| F8 | Scope | One file at a time. No plug-ins, no pipeline framework, no analysis across files |
+
+End-to-end checks:
+
+1. Start hp on a folder with a CDF file that has a gap, a CSV file with empty
+   values and a broken file: within minutes the Analysis page counts one of each.
+2. The file page shows the gap on the timeline and in the list.
+3. Replace the CSV file with a good one and index: its issue goes away.
+4. Change `expected_range`: only the files of that pattern are analysed again.
 
 ## M9: Post-ingest jobs
 

@@ -13,6 +13,7 @@ from playwright.sync_api import Browser, Locator, Page, Route, expect
 
 from heliopuddle.client import HelioPuddleClient
 
+from .conftest import GAP_FILE
 from .harness import REPORTS, HpContainer
 
 SHOTS = REPORTS / "screenshots"
@@ -302,6 +303,41 @@ def test_index_status_refreshes_itself(hp_container: HpContainer, browser: Brows
         state["status"] = "signed out"
         wait_for(note, "You are signed out")
         assert page.url.endswith("/storage/primary")
+    finally:
+        page.close()
+
+
+@pytest.mark.req("UI-18", "ANA-07")
+def test_a_file_with_a_gap_is_found_and_explained(
+    hp_container: HpContainer, hp_client: HelioPuddleClient, browser: Browser
+) -> None:
+    # The file was there before the server started: nobody asks for the analysis.
+    deadline = time.monotonic() + 150
+    while not (found := hp_client.find(path=GAP_FILE, analysis="gaps").items):
+        assert time.monotonic() < deadline, hp_client.project_analysis()
+        time.sleep(1)
+    page = browser.new_page(viewport=DESKTOP)
+    try:
+        page.goto(f"{hp_container.base_url}/projects/{hp_container.project}/analysis")
+        expect(page.locator("#analysis-status .pill")).to_have_text("up to date", timeout=30_000)
+        expect(page.locator(".an-day.an-bad")).to_have_attribute(
+            "title", "2026-01-01: 1 file, 1 with bad data, 1 with gaps"
+        )
+        no_page_scroll(page)
+        shoot(page, "m8-analysis")
+        page.get_by_role("link", name="power_20260101.csv").click()
+        expect(page).to_have_url(re.compile(rf"/files/{found[0].id}#analysis"))
+        mark = page.locator(".an-mark.an-gap")
+        expect(mark).to_have_attribute(
+            "title", "2026-01-01 00:30:00 to 2026-01-01 01:00:00 UTC, 30 min"
+        )
+        card = page.locator("#analysis")
+        expect(card).to_contain_text("1 out of range")
+        shoot(page, "m8-file")
+        page.set_viewport_size(PHONE)
+        no_page_scroll(page)
+        card.get_by_role("button", name="Analyse again").click()
+        expect(page.get_by_text("File analysis submitted")).to_be_visible()
     finally:
         page.close()
 

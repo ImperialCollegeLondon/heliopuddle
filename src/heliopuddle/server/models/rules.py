@@ -11,7 +11,7 @@ from sqlalchemy import ColumnElement, Row, Select, and_, case, func, or_, select
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from heliopuddle.config.models import AgeField, RuleMatch, age_cutoff
-from heliopuddle.globs import glob_match_tree, literal_prefix
+from heliopuddle.globs import LIKE_ESCAPE, glob_match_tree, like_escape, literal_prefix
 from heliopuddle.server.database.orm import (
     File,
     FileStorageLocation,
@@ -19,7 +19,6 @@ from heliopuddle.server.database.orm import (
     RuleState,
     StorageLocation,
 )
-from heliopuddle.server.models.files import like_escape
 from heliopuddle.server.schemas import FileState
 from heliopuddle.server.schemas.rules import RuleCursor
 from heliopuddle.storage.path_settings import PathSettings
@@ -284,7 +283,7 @@ def _base_selection(
         FileStorageLocation.op_token.is_(None),
         or_(
             *(
-                File.path.like(like_escape(literal_prefix(pattern)) + "%", escape="\\")
+                File.path.like(like_escape(literal_prefix(pattern)) + "%", escape=LIKE_ESCAPE)
                 for pattern in match.paths
             )
         ),
@@ -325,7 +324,7 @@ def _narrow_to_destination(
         # LIKE narrows the rows (it can use the path index) but ignores case on
         # SQLite; the exact, case-sensitive prefix comparison decides.
         base = base.where(
-            File.path.like(like_escape(sub) + "/%", escape="\\"),
+            File.path.like(like_escape(sub) + "/%", escape=LIKE_ESCAPE),
             func.substr(File.path, 1, len(folder)) == folder,
         )
     if paths.include is not None:
@@ -334,7 +333,7 @@ def _narrow_to_destination(
         prefixes = [literal_prefix(glob.rstrip("/")) for glob in paths.include]
         if all(prefixes):
             base = base.where(
-                or_(*(File.path.like(like_escape(p) + "%", escape="\\") for p in prefixes))
+                or_(*(File.path.like(like_escape(p) + "%", escape=LIKE_ESCAPE) for p in prefixes))
             )
     return base
 

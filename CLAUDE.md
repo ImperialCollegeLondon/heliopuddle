@@ -37,7 +37,7 @@ The project owner expects every milestone to follow these steps, in order:
 src/heliopuddle/
   settings.py   config/   client/   testing/   storage/   versioning.py
   server/{api,database,models,schemas,services,ui}/
-  pipelines/    cli.py
+  analysis/     sandbox.py    cli.py
 tests/{unit,integration,e2e}/
 docs/{spec,design,site}/
 examples/   docker/

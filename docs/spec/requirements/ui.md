@@ -179,3 +179,18 @@ whose index failed, stalled or has problems is in the "Needs attention" lists,
 and a file that could not be read says why on its page.
 *Verify:* UI tests of every state, of the fragments that are refreshed, and of
 withheld errors; e2e test of the refresh, a signed-out page and errors.
+
+**UI-18 (M8)** **What is wrong inside the files is easy to find and to see.** The
+**Analysis** page of a project shows the number of files with each kind of issue
+(each leads to those files), per file pattern one cell per day of data coloured by
+what was found, the newest files with issues, and what the analysis is doing,
+which refreshes itself (as UI-17). The **file page** shows all that was found in the
+file: headline, figures, a timeline of its gaps and of its bad and missing data,
+statistics per column, the lists behind the timeline, attributes and notes, or why
+it could not be analysed; an operator can have it analysed again. **Files** has a
+"Data issues" view, a filter and a column; the inspector has the headline; the
+Overview counts files with issues and lists them under "Needs attention". Each kind
+of finding has one colour everywhere, always with a word. All of it works without
+JavaScript, and none of it shows in a project without file analysis, except a page
+that says how to switch it on.
+*Verify:* UI tests of each part and state; e2e test with a file that has a gap.

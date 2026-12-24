@@ -178,3 +178,16 @@ def literal_prefix(pattern: str) -> str:
     """Return the part of ``pattern`` before its first wildcard (for SQL ``LIKE``)."""
     m = re.search(r"[*?]", pattern)
     return pattern if m is None else pattern[: m.start()]
+
+
+LIKE_ESCAPE = "\\"
+"""The escape character of :func:`like_escape`."""
+
+
+def like_escape(text: str) -> str:
+    """Escape ``\\``, ``%`` and ``_`` in ``text`` for a ``LIKE ... ESCAPE '\\'`` pattern."""
+    return (
+        text.replace(LIKE_ESCAPE, LIKE_ESCAPE * 2)
+        .replace("%", LIKE_ESCAPE + "%")
+        .replace("_", LIKE_ESCAPE + "_")
+    )

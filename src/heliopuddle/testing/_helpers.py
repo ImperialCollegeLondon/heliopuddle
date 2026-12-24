@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from heliopuddle.client import ConflictError, FileRecord, HelioPuddleError
 from heliopuddle.globs import glob_match
-from heliopuddle.server.schemas import FileState, FileStorageLocationRead, VersionOverride
+from heliopuddle.server.schemas import (
+    AnalysisFilter,
+    FileState,
+    FileStorageLocationRead,
+    VersionOverride,
+    analysis_matches,
+)
 from heliopuddle.storage.paths import path_problem
 
 _CHUNK = 1024 * 1024
@@ -125,6 +132,16 @@ class FindFilter:
     series_id: int | None = None
     deleted_only: bool = False
     ignored_from_all_rules: bool | None = None
+    analysis: frozenset[AnalysisFilter] | None = None
+
+
+def analysis_filters(
+    value: AnalysisFilter | str | Sequence[AnalysisFilter | str] | None,
+) -> frozenset[AnalysisFilter] | None:
+    """The ``analysis`` argument of ``find`` as a set."""
+    if value is None:
+        return None
+    return frozenset(AnalysisFilter(v) for v in ([value] if isinstance(value, str) else value))
 
 
 def _status_matches(record: FileRecord, f: FindFilter) -> bool:
@@ -158,5 +175,7 @@ def matches(record: FileRecord, f: FindFilter) -> bool:
     if not _copies_match(record, f):
         return False
     if not in_range(record.content_date, f.content_date_from, f.content_date_to):
+        return False
+    if f.analysis and not any(analysis_matches(a, record.analysis) for a in f.analysis):
         return False
     return f.ignored_from_all_rules in (None, record.ignored_from_all_rules)

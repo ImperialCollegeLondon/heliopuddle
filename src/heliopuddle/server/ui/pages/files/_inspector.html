@@ -66,6 +66,21 @@
     </dl>
   </section>
 
+  {% if f.analysis %}
+  <section class="insp-section" aria-label="Data analysis">
+    <h3 class="lbl">Data analysis</h3>
+    <div class="pills">{{ m.verdict_pills(f.analysis) }}</div>
+    {% if f.analysis.error %}<p class="small wrap">{{ f.analysis.error }}</p>{% else %}
+    <dl class="kv">
+      <dt>Records</dt><dd class="mono">{{ f.analysis.record_count | number or "—" }}</dd>
+      {% if f.analysis.first_timestamp %}<dt>First</dt><dd class="mono">{{ f.analysis.first_timestamp | datetime }}</dd><dt>Last</dt><dd class="mono">{{ f.analysis.last_timestamp | datetime }}</dd>{% endif %}
+      {% if f.analysis.has_gaps and f.analysis.total_gap_duration %}<dt>In gaps</dt><dd>{{ f.analysis.total_gap_duration | span }}</dd>{% endif %}
+    </dl>
+    {% endif %}
+    <a class="small" href="{{ path_for('ui_file_detail', project=project, file_id=f.id) }}#analysis">All that was found →</a>
+  </section>
+  {% endif %}
+
   <section class="insp-section" aria-label="Version history">
     <h3 class="lbl">Version history</h3>
     <ol class="timeline">

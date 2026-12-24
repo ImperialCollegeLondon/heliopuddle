@@ -7,7 +7,7 @@ header; in ``local`` and ``oidc`` mode the user logs in (see
 :mod:`heliopuddle.server.ui.auth`) and the client carries the session's token.
 
 Pages follow docs/design/ui.md: the projects home, and per project an Overview,
-Files (with the inspector), a file page, Storage and Rules, plus search. Each
+Files (with the inspector), a file page, Storage, Analysis and Rules, plus search. Each
 page is a package under :mod:`heliopuddle.server.ui.pages` with its own router;
 this module only builds the app and includes them. Code several pages use is in
 :mod:`heliopuddle.server.ui.shared`.
@@ -27,7 +27,7 @@ from heliopuddle.server.body_limit import BodyLimitMiddleware
 from heliopuddle.server.security_headers import SecurityHeadersMiddleware
 from heliopuddle.server.ui import auth as ui_auth
 from heliopuddle.server.ui.auth import routes as auth_routes
-from heliopuddle.server.ui.pages import files, home, overview, rules, search, storage
+from heliopuddle.server.ui.pages import analysis, files, home, overview, rules, search, storage
 from heliopuddle.server.ui.shared.clients import (
     ClientFactory,
     default_api_url,
@@ -139,7 +139,7 @@ def create_ui(
 
     if login_mode:
         app.include_router(auth_routes.router)
-    for page in (home, overview, files, storage, rules, search):
+    for page in (home, overview, files, storage, analysis, rules, search):
         app.include_router(page.router)
     install_error_handlers(app, ui)
     return app

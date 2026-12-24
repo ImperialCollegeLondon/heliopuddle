@@ -11,6 +11,9 @@ from typing import Any
 
 from heliopuddle.client import NotFoundError
 from heliopuddle.server.schemas import (
+    AnalysisFilter,
+    AnalysisTotals,
+    FileAnalysisRead,
     FileList,
     FilePreview,
     FileRead,
@@ -18,6 +21,7 @@ from heliopuddle.server.schemas import (
     FileStorageLocationRead,
     PreviewColumn,
     PreviewTable,
+    ProjectAnalysis,
     ProjectRead,
     ProjectSummary,
     RuleRead,
@@ -26,6 +30,7 @@ from heliopuddle.server.schemas import (
     SeriesVersions,
     StorageLocationRead,
     StorageLocationSummary,
+    analysis_matches,
 )
 from heliopuddle.server.schemas.search import ViewCounts
 
@@ -93,6 +98,10 @@ def _states(f: FileRead) -> dict[str, FileState]:
     return {c.storage_location: c.state for c in f.storage_locations}
 
 
+def _several(found: Any) -> list[AnalysisFilter]:
+    return [AnalysisFilter(a) for a in ([found] if isinstance(found, str) else found)]
+
+
 @dataclass
 class StubClient:
     """Stands in for HelioPuddleClient; records how it was built and used."""
@@ -118,6 +127,8 @@ class StubClient:
     content: bytes = b"a,b\n1,2\n"
     previews: dict[int, FilePreview] = field(default_factory=dict)
     preview_error: Exception | None = None
+    analyses: dict[int, FileAnalysisRead] = field(default_factory=dict)
+    analysis: ProjectAnalysis = field(default_factory=lambda: ProjectAnalysis(enabled=False))
 
     def _maybe_raise(self) -> None:
         if self.error is not None:
@@ -177,8 +188,38 @@ class StubClient:
                     for f in live
                 ),
                 ignored=sum(f.ignored_from_all_rules for f in live),
+                data_issues=len(self._analysed(live, AnalysisFilter.ISSUES)),
             ),
+            analysis=AnalysisTotals(
+                analysed=sum(f.analysis is not None for f in live),
+                issues=len(self._analysed(live, AnalysisFilter.ISSUES)),
+                gaps=len(self._analysed(live, AnalysisFilter.GAPS)),
+                bad_data=len(self._analysed(live, AnalysisFilter.BAD_DATA)),
+                missing_data=len(self._analysed(live, AnalysisFilter.MISSING_DATA)),
+                failed=len(self._analysed(live, AnalysisFilter.FAILED)),
+            )
+            if self.analysis.enabled
+            else None,
         )
+
+    @staticmethod
+    def _analysed(files: list[FileRead], found: AnalysisFilter) -> list[FileRead]:
+        return [f for f in files if analysis_matches(found, f.analysis)]
+
+    def project_analysis(self) -> ProjectAnalysis:
+        self._maybe_raise()
+        self.calls.append(("project_analysis", None))
+        return self.analysis
+
+    def get_file_analysis(self, path_or_id: str | int) -> FileAnalysisRead:
+        self.calls.append(("get_file_analysis", path_or_id))
+        return self.analyses[int(path_or_id)]
+
+    def analyse_files(self, files: list[int] | None = None) -> RunInfo:
+        self.calls.append(("analyse_files", files))
+        if self.action_error is not None:
+            raise self.action_error
+        return RunInfo(flow_run_id=RUN_ID, deployment="analyse_files/analyse-files")
 
     def list_files(self, limit: int = 100, offset: int = 0) -> FileList:
         self._maybe_raise()
@@ -229,6 +270,10 @@ class StubClient:
             and (start is None or (f.content_date is not None and f.content_date >= start))
             and (end is None or (f.content_date is not None and f.content_date <= end))
             and (ignored is None or f.ignored_from_all_rules == ignored)
+            and (
+                not kwargs.get("analysis")
+                or any(analysis_matches(a, f.analysis) for a in _several(kwargs["analysis"]))
+            )
         ]
         return FileList(
             items=items[offset : offset + limit], total=len(items), limit=limit, offset=offset

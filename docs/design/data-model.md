@@ -156,7 +156,42 @@ without another hp state table. The DB watermark and `last_success_at`
 validate recovered checkpoints; writes never reset `enabled`.
 
 ### `file_analysis` (M8)
-`file_id`, `analyser`, summary columns, `details` JSON, `analysed_at`.
+
+What [file analysis](analysis.md) found in a file; at most one row per file
+(migration `0007`).
+
+| Column | Type | Notes |
+|---|---|---|
+| id | bigint PK | |
+| file_id | FK file, unique | `ON DELETE CASCADE` |
+| indexed_date | datetime | when it was analysed |
+| file_hash | str | the content it was made from; another `file.hash`: analyse again |
+| config_hash | str, nullable | the settings it was made from; null: analyse again |
+| pattern | str, nullable | the `file_patterns` entry used; null: the defaults |
+| error | str, nullable | why the file could not be analysed; the columns below are then null |
+| notes | JSON, nullable | what could not be checked |
+| record_count | bigint, nullable | |
+| first_timestamp, last_timestamp | datetime, nullable | earliest and latest record |
+| has_gaps, has_missing_data, has_bad_data | bool, nullable | null: not known |
+| total_time_without_gaps, total_gap_duration | interval, nullable | |
+| min_, max_, avg_, median_delta_between_timestamps | interval, nullable | time between records |
+| gaps | JSON, nullable | `[{start_time, end_time, duration_seconds}]` |
+| nan_gaps | JSON, nullable | runs of missing or bad values: `[{column, start_time, end_time, duration_seconds, count}]` |
+| missing_data_gaps | JSON, nullable | runs of missing values: `[{column, start_time, end_time, count}]` |
+| gap_count, nan_gap_count, missing_data_gap_count | int | full lengths; the lists stop at 1,000 |
+| cdf_attributes | JSON, nullable | the chosen global attributes |
+| column_stats | JSON, nullable | per column: `null_count`, `total_count`, `bad_data_count`, `out_of_range_count`, `min`, `max`, `mean` |
+
+`file.updated_at` does not change when a file is analysed, so rules are not
+triggered.
+
+### `file_analysis_progress` (M8)
+
+One row per project: the unfinished analysis, if any, and the result of the last
+finished one. The columns are those of `index_progress` that apply (`pass_started_at`,
+`runs`, `total`, `position`, `counts`, `status`, `flow_run_id`, `updated_at`,
+`error`, `last_result`). It only describes: what is left to do follows from
+`file_analysis`.
 
 ## Copy states
 
