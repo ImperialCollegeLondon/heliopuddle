@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -34,9 +35,19 @@ pytestmark = pytest.mark.usefixtures("prefect_harness")
 
 
 @pytest.fixture
-def root(stores: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setattr(index_mod, "LOCK_WAIT", timedelta(seconds=1))
+def root(stores: dict[str, Path]) -> Path:
     return stores["primary"]
+
+
+@contextmanager
+def held(lock: str) -> Iterator[None]:
+    """Hold ``lock``, such as a copy does, and let an index wait only a second for it.
+
+    Only meanwhile: getting a free lock can take a slow machine longer.
+    """
+    with hp_concurrency(lock, timeout_seconds=60), pytest.MonkeyPatch.context() as patch:
+        patch.setattr(index_mod, "LOCK_WAIT", timedelta(seconds=1))
+        yield
 
 
 @pytest.mark.req("SVC-23")
@@ -45,7 +56,7 @@ def test_an_index_tries_again_later_while_something_else_uses_the_storage_locati
 ) -> None:
     lock = storage_location_lock("demo", "primary")
     ensure_concurrency_limit(lock)
-    with hp_concurrency(lock, timeout_seconds=10):  # such as a copy
+    with held(lock):
         summary = index("demo", "primary")
         index("demo", "primary")
     assert summary.nothing_to_do == "in use" and not summary.remaining
@@ -73,7 +84,7 @@ def test_a_next_run_that_cannot_get_the_storage_location_tries_again(
     items_per_run(1)
     assert index("demo", "primary").remaining
     lock = storage_location_lock("demo", "primary")
-    with hp_concurrency(lock, timeout_seconds=10):
+    with held(lock):
         assert index(**successors[0]["parameters"]).nothing_to_do == "in use"
     assert len(successors) == 2
     assert successors[1]["parameters"] == successors[0]["parameters"]
