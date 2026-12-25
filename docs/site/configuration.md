@@ -178,6 +178,66 @@ optional and must be positive, but at least one must stay set.
 | `max_bytes` | size | `1GB` | Bytes per run. |
 | `max_duration` | duration | `30m` | Time per run. |
 
+## File analysis
+
+File analysis opens data files (`.cdf`, `.csv`, `.parquet`) and records their time
+range, gaps in time, and bad and missing values. The **Analysis** page shows which files
+have issues, and the page of a file shows where they are. Leave the `file_analysis`
+block out to switch it off.
+
+A file is analysed within a few minutes after it is added or changed, and again when
+the settings that apply to it change. Analysis is the least urgent work: it reads one
+file at a time, in runs of at most 15 minutes, and waits when indexes or rules need the
+server.
+
+The Analysis page shows the last 90 days, or any other period you choose at the top of it,
+with a row of coloured cells per pattern. Patterns are often wide. To follow one set of
+files, select **Edit rows** on the page and give each row a name and its own paths, for
+example `science/**/*_norm_*.cdf`. Tick **Latest versions only** to leave out files that
+have a newer version, so that a row shows how the data stands now. The rows are the same for everyone, need the role
+`hp-operator` to change, and do not affect which files are analysed.
+
+```yaml
+--8<-- "examples/config-reference/project.yaml:file_analysis"
+```
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `paths_to_match` | list of globs | required | Which files to analyse. `*` matches within one folder, `**` across folders. `[...]` is refused. |
+| `file_patterns` | list | none | What to expect in them; the first entry whose `pattern` matches a file applies. Other files are checked for gaps only. |
+| `default_gap_threshold_seconds` | number | `60` | A longer time between two records is a gap, where a pattern sets no `expected_time_between_records`. |
+| `nan_sentinel` | number | `-9.999999848243207e+30` | A number that means "not measured". It counts as bad data. |
+| `schedule` | cron | none | Also look for files to analyse at these times, in UTC. Not needed: file changes and indexes start it. |
+
+Each entry of `file_patterns`:
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `pattern` | glob | required | The files it applies to. |
+| `datetime_column` | text | found by name | The column or CDF variable with the time of each record. By default the first whose name contains `epoch`, `time`, `timestamp` or `date`. |
+| `expected_time_between_records` | `"HH:MM:SS"` | none | How far apart records are, in quotes; fractions are allowed (`"00:00:00.200"`). More than twice this is a gap. At most 10 years. |
+| `cdf_attributes_to_index` | list | none | CDF global attributes to show on the file's page. |
+| `columns_to_check` | list | none | Columns or CDF variables to check for bad and missing values. |
+
+Each entry of `columns_to_check`:
+
+| Option | Type | Default | Meaning |
+|---|---|---|---|
+| `column_name` | text | required | The name, exactly as in the file. |
+| `check_for_empty` | bool | `true` | Look for missing values: empty, null or not a number. In a CSV file the texts `NULL`, `None`, `NaN` and `#N/A` are empty too. |
+| `check_for_bad_data` | bool | `true` | Look for fill values, the texts below and values out of range. |
+| `match_as_bad_data` | list of texts | `NA`, `N/A`, `-` and the sentinel | Texts in CSV and Parquet files that stand for bad data. One that is a number, such as `"-999"`, also matches `-999.0`. |
+| `expected_range` | `[min, max]` | none | Values outside are bad data. |
+
+What happens when something is wrong:
+
+| Problem | What happens |
+|---|---|
+| A file cannot be read, or needs too much time or memory | It is listed under **Data issues** with the reason, and tried again when it or its settings change, or with **Analyse again** on its page. The limits are [environment variables](environment.md). |
+| A column is not in the file | The rest is analysed; a note on the file's page says so. You can list the names that a column has in one file or another. |
+| Something could not be checked: the file has no times, no records or none of the listed columns | It is marked **partly checked**, and its page says why. |
+| The storage location does not answer | The run is tried again 3 times, 5 minutes apart, and then with the next change or index. |
+
 ## Versions (`versioning`)
 
 The file name decides a file's series and version. The `versioning` list holds

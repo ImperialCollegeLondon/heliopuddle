@@ -47,6 +47,7 @@ def prefect_harness() -> Iterator[None]:
 
 
 SERVICE_MODULES = (
+    "heliopuddle.server.services.analysis",
     "heliopuddle.server.services.index",
     "heliopuddle.server.services.index_diff",
     "heliopuddle.server.services.index_finish",

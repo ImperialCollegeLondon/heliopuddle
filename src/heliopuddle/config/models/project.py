@@ -15,6 +15,7 @@ from pydantic import (
     model_validator,
 )
 
+from heliopuddle.config.models.analysis import FileAnalysisConfig
 from heliopuddle.config.models.common import NAME_PATTERN, Size, validate_cron
 from heliopuddle.config.models.rules import RuleConfig, RuleSpec
 from heliopuddle.config.models.versioning import DEFAULT_VERSION_RULES, VersionRule
@@ -334,6 +335,9 @@ class ProjectConfig(BaseModel):
     )
     rules: list[RuleConfig] = Field(default_factory=list)
     reconcile: ReconcileConfig = Field(default_factory=ReconcileConfig)
+    file_analysis: FileAnalysisConfig | None = Field(
+        default=None, description="Find gaps and bad data in data files; unset: not analysed"
+    )
 
     @field_validator("storage_locations")
     @classmethod
@@ -360,8 +364,7 @@ class ProjectConfig(BaseModel):
 
     @model_validator(mode="after")
     def _known_extras(self) -> ProjectConfig:
-        allowed = {"analysis"}
-        unknown = set((self.model_extra or {}).keys()) - allowed
+        unknown = set((self.model_extra or {}).keys())
         if unknown:
             raise ValueError(f"unknown keys: {', '.join(sorted(unknown))}")
         for index, rule in enumerate(self.rules):

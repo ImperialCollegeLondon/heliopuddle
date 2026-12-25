@@ -29,12 +29,10 @@ from heliopuddle.server.models.files.errors import (
     VersionImmutable,
     describe_version,
 )
-from heliopuddle.server.models.files.query import _LIKE_ESCAPE as _LIKE_ESCAPE
 from heliopuddle.server.models.files.query import (
     Order,
     get_file,
     get_file_by_path,
-    like_escape,
     list_files,
     list_versions,
     project_name_of_file,
@@ -79,7 +77,6 @@ __all__ = [
     "get_copy",
     "get_file",
     "get_file_by_path",
-    "like_escape",
     "list_files",
     "list_versions",
     "locate",

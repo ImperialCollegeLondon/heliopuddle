@@ -39,6 +39,7 @@ from heliopuddle.server.database.migrate import (
     is_at_head,
     upgrade_to_head,
 )
+from heliopuddle.server.services.analysis_submit import submit_analysis_runs
 from heliopuddle.server.services.blocks import install_block_resolver
 from heliopuddle.server.services.deploy import (
     ServicesRunner,
@@ -51,6 +52,7 @@ from heliopuddle.server.services.deploy import (
     storage_location_ids,
     submit_index_runs,
 )
+from heliopuddle.server.services.deploy_analysis import prepare_analysis_services
 from heliopuddle.server.services.protected_roots import install_protected_roots
 from heliopuddle.server.services.rclone_hooks import (
     close_rclone_sessions,
@@ -459,6 +461,7 @@ def run(options: StartOptions) -> None:
                 prepare_index_services(ctx.projects, deployments)
                 prepare_rule_services(ctx.projects, deployments)
                 prepare_reconcile_services(deployments)
+                prepare_analysis_services(deployments)
             except Exception as e:
                 raise StartupError(
                     f"Preparing the service deployments failed: {type(e).__name__}: {e}"
@@ -470,6 +473,7 @@ def run(options: StartOptions) -> None:
             except Exception as e:
                 raise StartupError(str(e)) from None
             submit_index_runs(ctx)
+            submit_analysis_runs(ctx)
         specs = plan_servers(settings, ctx, options) if (options.api or options.ui) else []
         if specs:
             run_servers(specs, shutdown, services)

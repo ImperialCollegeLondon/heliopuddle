@@ -36,7 +36,11 @@ def overview(request: Request, ui: Ui, project: str, reconcile_run: str | None =
         recent=recent.items[:RECENT_FILES],
         heat=heatmap(summary.storage_locations, lambda n, s: link(None, n, s)),
         attention=attention_items(
-            summary, link, ui.storage_link(request, project), include_progress=True
+            summary,
+            link,
+            ui.storage_link(request, project),
+            ui.url(request, "ui_analysis", project=project),
+            include_progress=True,
         ),
         counts=view_counts(summary),
         notice=ui.run_notice(reconcile_run, "reconcile"),

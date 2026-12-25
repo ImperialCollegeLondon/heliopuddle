@@ -102,7 +102,9 @@ def test_summary_of_a_project_without_files_has_every_state_at_zero(
                 "index_problems": 0,
             }
         ],
-        "views": {"needs_attention": 0, "in_progress": 0, "ignored": 0},
+        "views": {"needs_attention": 0, "in_progress": 0, "ignored": 0, "data_issues": 0},
+        "analysis": None,
+        "analysis_state": "never",
     }
 
 
@@ -123,7 +125,7 @@ def test_empty_project_and_storage_locations_without_rows(ctx: AppContext) -> No
             assert location.active is True
             assert location.states == dict.fromkeys(FileState, 0)
             assert (location.files, location.bytes, location.no_copy) == (0, 0, 0)
-        assert summary.views.model_dump() == {"needs_attention": 0, "in_progress": 0, "ignored": 0}
+        assert set(summary.views.model_dump().values()) == {0}
 
 
 @pytest.mark.req("API-17")

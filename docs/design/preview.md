@@ -14,7 +14,8 @@ heliopuddle/preview/          pure readers: (open file or local path) -> FilePre
   parquet.py                  pyarrow
   cdf.py                      crump (bounded reads, grouping, column names)
   cells.py                    cell conversion and limits; clipped JSON encoding
-  sandbox.py                  CDF and Parquet readers in a limited child process
+  sandbox.py                  runs the CDF and Parquet readers in a limited child process,
+                              at most two at once (built on heliopuddle/sandbox.py)
   streams.py                  byte-limiting reader; storage-failure guard
 server/services/preview.py    picks the copy, opens it, caches results
 server/api/files/preview.py   GET /files/{id}/preview
@@ -93,7 +94,8 @@ what the preview reads is downloaded (also bounded by
 cdflib inflates a whole-file-compressed CDF's body, and Arrow a whole
 Parquet page, in memory before anything is cut to 100 rows, so a file of a
 few kilobytes can expand to gigabytes. Both readers therefore run in a
-child process (`sandbox.run_sandboxed`), never in the server:
+child process (`preview/sandbox.py`, on top of the general `heliopuddle/sandbox.py` that
+[file analysis](analysis.md) uses too), never in the server:
 
 - Children fork from a `forkserver` that has already imported the readers
   (`spawn` where there is no fork), so a preview costs a fork and the

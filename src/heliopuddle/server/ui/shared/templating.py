@@ -47,6 +47,8 @@ def make_templates() -> Jinja2Templates:
     env.filters["datetime"] = format.format_datetime
     env.filters["date"] = format.format_date
     env.filters["ago"] = format.relative_time
+    env.filters["span"] = format.span
+    env.filters["verdict"] = fileinfo.verdict
     env.filters["version_label"] = fileinfo.version_label
     env.filters["metadata_value"] = format.metadata_value
     env.filters["split_path"] = format.split_path

@@ -46,7 +46,10 @@ def index(request: Request, ui: Ui) -> Response:
             )
             attention.extend(
                 attention_items(
-                    summary, ui.files_link(request, p.name), ui.storage_link(request, p.name)
+                    summary,
+                    ui.files_link(request, p.name),
+                    ui.storage_link(request, p.name),
+                    ui.url(request, "ui_analysis", project=p.name),
                 )
             )
     summaries = [c["summary"] for c in cards if c["summary"] is not None]

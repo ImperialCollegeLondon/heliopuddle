@@ -30,6 +30,7 @@ from heliopuddle.server.database.engine import refresh_statistics
 from heliopuddle.server.database.orm import utcnow
 from heliopuddle.server.models import index as index_db
 from heliopuddle.server.schemas.indexing import IndexCounts, IndexPhase, IndexScope
+from heliopuddle.server.services.analysis_submit import trigger_analysis
 from heliopuddle.server.services.concurrency import ensure_concurrency_limit, hp_concurrency
 from heliopuddle.server.services.index_diff import Location, resolve_location
 from heliopuddle.server.services.index_files import index_files
@@ -111,6 +112,7 @@ def index(
         _start_run(summary, summary.next_run)
     elif summary.nothing_to_do == "in use":
         _start_run(summary, continues, later=True)
+    trigger_analysis(get_context(), project)
     return summary
 
 

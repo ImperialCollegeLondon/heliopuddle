@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime
 from typing import Literal
 
-from heliopuddle.server.schemas import FileList, FileRead, FileState
+from heliopuddle.server.schemas import AnalysisFilter, FileList, FileRead, FileState
 
 Order = Literal["-created_at", "path"]
 """Sort order of file listings: newest first, or by path."""
@@ -19,7 +19,7 @@ class FindAllMixin:
 
     def find_all(
         self,
-        path: str | None = None,
+        path: str | Sequence[str] | None = None,
         latest_only: bool = False,
         state: FileState | str | Sequence[FileState | str] | None = None,
         storage_location: str | None = None,
@@ -31,6 +31,9 @@ class FindAllMixin:
         order: Order = "-created_at",
         page_size: int = 500,
         ignored_from_all_rules: bool | None = None,
+        analysis: AnalysisFilter | str | Sequence[AnalysisFilter | str] | None = None,
+        data_from: datetime | None = None,
+        data_to: datetime | None = None,
     ) -> Iterator[FileRead]:
         """Iterate over every file matching the filters, fetching page by page.
 
@@ -57,6 +60,9 @@ class FindAllMixin:
                 offset=offset,
                 order=order,
                 ignored_from_all_rules=ignored_from_all_rules,
+                analysis=analysis,
+                data_from=data_from,
+                data_to=data_to,
             )
             yield from page.items
             offset += len(page.items)

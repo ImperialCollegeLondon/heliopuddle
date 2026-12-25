@@ -15,6 +15,7 @@ from pydantic import (
 )
 
 from heliopuddle.durations import Duration
+from heliopuddle.globs import compile_glob
 
 NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.-]*$"
 
@@ -55,3 +56,21 @@ class BatchConfig(BaseModel):
         if self.max_files is None and self.max_bytes is None and self.max_duration is None:
             raise ValueError("at least one batch limit must be set")
         return self
+
+
+def relative_glob(value: str) -> str:
+    """A glob on relative paths, unchanged.
+
+    Raises:
+        ValueError: it could match no path, or is too long.
+    """
+    if (
+        not value.strip()
+        or value.startswith("/")
+        or "\\" in value
+        or "\x00" in value
+        or any(part in {".", ".."} for part in value.split("/"))
+    ):
+        raise ValueError(f"{value!r}: globs must be non-empty relative paths")
+    compile_glob(value)
+    return value

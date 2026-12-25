@@ -16,6 +16,7 @@ from sqlalchemy import and_, case, exists, func, literal, select
 from sqlalchemy.orm import InstrumentedAttribute, Session
 from sqlalchemy.sql.elements import ColumnElement
 
+from heliopuddle.globs import LIKE_ESCAPE, like_escape
 from heliopuddle.server.database.orm import (
     File,
     FileStorageLocation,
@@ -24,9 +25,11 @@ from heliopuddle.server.database.orm import (
     StorageLocation,
     utcnow,
 )
-from heliopuddle.server.models.files import _LIKE_ESCAPE, _file_options, like_escape
+from heliopuddle.server.models.analysis import analysis_state, analysis_totals, get_progress
+from heliopuddle.server.models.files import _file_options
 from heliopuddle.server.models.index import index_problem_count, index_state
 from heliopuddle.server.schemas import (
+    AnalysisTotals,
     FileState,
     ProjectSummary,
     StorageLocationSummary,
@@ -63,7 +66,7 @@ def _contains(
     column: ColumnElement[str] | InstrumentedAttribute[str], word: str
 ) -> ColumnElement[bool]:
     """``column LIKE '%word%'`` with ``word`` matched literally."""
-    return column.like("%" + like_escape(word) + "%", escape=_LIKE_ESCAPE)
+    return column.like("%" + like_escape(word) + "%", escape=LIKE_ESCAPE)
 
 
 def search_files(
@@ -132,7 +135,7 @@ def search_files(
     first = words[0]
     rank = case(
         (name == literal(first), 0),
-        (name.like(like_escape(first) + "%", escape=_LIKE_ESCAPE), 1),
+        (name.like(like_escape(first) + "%", escape=LIKE_ESCAPE), 1),
         (_contains(name, first), 2),
         else_=3,
     )
@@ -168,7 +171,9 @@ def _copy_in(states: Sequence[FileState]) -> ColumnElement[bool]:
     )
 
 
-def project_summary(session: Session, project: str, configured: Sequence[str]) -> ProjectSummary:
+def project_summary(
+    session: Session, project: str, configured: Sequence[str], *, analysed: bool = False
+) -> ProjectSummary:
     """Return aggregate figures for one project (API-17).
 
     Storage locations come in ``configured`` order (all active), then any
@@ -179,6 +184,7 @@ def project_summary(session: Session, project: str, configured: Sequence[str]) -
         session: an open session.
         project: project name (an unknown project has all zeros).
         configured: the project's storage location names, in config order.
+        analysed: whether the project's config sets ``file_analysis``.
 
     Returns:
         The summary.
@@ -199,6 +205,7 @@ def project_summary(session: Session, project: str, configured: Sequence[str]) -
                 for name in configured
             ],
             views=ViewCounts(needs_attention=0, in_progress=0, ignored=0),
+            analysis=AnalysisTotals() if analysed else None,
         )
     live = File.deleted_at.is_(None)
     in_project = File.project_id == project_id
@@ -276,6 +283,7 @@ def project_summary(session: Session, project: str, configured: Sequence[str]) -
                 index_problems=index_problem_count(progress_of.get(row.id) if row else None),
             )
         )
+    found = analysis_totals(session, project_id) if analysed else None
     return ProjectSummary(
         project=project,
         files=int(files),
@@ -284,6 +292,13 @@ def project_summary(session: Session, project: str, configured: Sequence[str]) -
         deleted_files=int(deleted),
         storage_locations=locations,
         views=ViewCounts(
-            needs_attention=int(attention), in_progress=int(progress), ignored=int(ignored)
+            needs_attention=int(attention),
+            in_progress=int(progress),
+            ignored=int(ignored),
+            data_issues=found.issues if found else 0,
         ),
+        analysis=found,
+        analysis_state=analysis_state(get_progress(session, project_id), now)
+        if analysed
+        else "never",
     )

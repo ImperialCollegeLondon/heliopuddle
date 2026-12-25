@@ -10,6 +10,7 @@ import sys
 import types
 import uuid
 from collections.abc import Iterator
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, call
@@ -165,6 +166,12 @@ def test_embedded_command_and_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert "PREFECT_API_URL" not in env
     assert env["PREFECT_HOME"] == str(tmp_path)
     assert env["PREFECT_SERVER_API_PORT"] == "4321"
+    # On disk: in memory, a killed server would hold its concurrency slots for ever.
+    lease_storage = "PREFECT_SERVER_CONCURRENCY_LEASE_STORAGE"
+    assert env[lease_storage] == "prefect.server.concurrency.lease_storage.filesystem"
+    assert import_module(env[lease_storage]).ConcurrencyLeaseStorage
+    monkeypatch.setenv(lease_storage, "other.storage")
+    assert server.child_env()[lease_storage] == "other.storage"
 
 
 @pytest.mark.req("SVC-01")

@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
 from heliopuddle.server.database.orm import File, FileStorageLocation, Series, utcnow
+from heliopuddle.server.models.analysis.results import to_summary
 from heliopuddle.server.models.files.errors import NotFoundError
 from heliopuddle.server.models.series import lock_series_of_file, recompute_latest
 from heliopuddle.server.schemas import FileRead, FileState, FileStorageLocationRead
@@ -137,4 +138,5 @@ def to_file_read(file: File) -> FileRead:
         updated_by=file.updated_by,
         series_key=display_series_key(file.series.series_key),
         storage_locations=[_copy_read(c) for c in copies],
+        analysis=to_summary(file.analysis, file.hash),
     )

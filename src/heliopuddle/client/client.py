@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import httpx
 
+from heliopuddle.client._analysis import AnalysisMixin
 from heliopuddle.client._base import ClientBase
 from heliopuddle.client._content import ContentMixin
 from heliopuddle.client._retry import (
@@ -48,7 +49,15 @@ __all__ = [
 DEFAULT_TIMEOUT = 300.0
 
 
-class HelioPuddleClient(SyncMixin, UsersMixin, RulesMixin, UploadsMixin, ContentMixin, ClientBase):
+class HelioPuddleClient(
+    SyncMixin,
+    AnalysisMixin,
+    UsersMixin,
+    RulesMixin,
+    UploadsMixin,
+    ContentMixin,
+    ClientBase,
+):
     """Client bound to one project.
 
     Talks to the API over HTTP only and writes file content to the store with

@@ -41,16 +41,19 @@ EXISTING = {
 @pytest.fixture(scope="module")
 def hp_index_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Deployment]:
     """``server start`` with pre-existing files and index schedules in the project config."""
-    with _server(tmp_path_factory.mktemp("hp-index")) as deployment:
+    with running_server(tmp_path_factory.mktemp("hp-index")) as deployment:
         yield deployment
 
 
 @contextmanager
-def _server(root: Path, **extra_env: str) -> Iterator[Deployment]:
+def running_server(
+    root: Path, files: dict[str, bytes] = EXISTING, config: str = "", **extra_env: str
+) -> Iterator[Deployment]:
+    """``server start`` on a store with ``files``; ``config`` is added to the project file."""
     store, config_dir, data_dir, logs = (root / n for n in ("store", "config", "data", "logs"))
     for d in (store, config_dir, data_dir, logs):
         d.mkdir()
-    for rel, data in EXISTING.items():
+    for rel, data in files.items():
         (store / rel).parent.mkdir(parents=True, exist_ok=True)
         (store / rel).write_bytes(data)
     (config_dir / f"{PROJECT}.yaml").write_text(
@@ -63,7 +66,7 @@ def _server(root: Path, **extra_env: str) -> Iterator[Deployment]:
         "index:\n"
         "  schedule: '0 3 1 1 *'\n"
         "  recent: {folders: ['data/{date:%Y}'], schedule: '0 4 1 1 *'}\n"
-        "  settle_time: 0s\n"
+        "  settle_time: 0s\n" + config
     )
     # Older than the settle time anyway: the files were written before start.
     port, prefect_port = free_port(), free_port()
@@ -225,7 +228,7 @@ def test_a_run_waits_while_the_storage_location_is_held(hp_index_server: Deploym
 @pytest.mark.slow
 def test_runs_continue_at_once_until_everything_is_indexed(tmp_path: Path) -> None:
     # The time is up after every file, so it takes a run per file.
-    with _server(tmp_path, HELIOPUDDLE_INDEX_MAX_RUN_TIME="0.001s") as server:
+    with running_server(tmp_path, HELIOPUDDLE_INDEX_MAX_RUN_TIME="0.001s") as server:
         deadline = time.monotonic() + RUN_TIMEOUT_S
         status: dict[str, Any] = {}
         while time.monotonic() < deadline:

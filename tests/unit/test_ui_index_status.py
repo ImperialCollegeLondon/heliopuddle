@@ -9,7 +9,7 @@ import pytest
 
 from heliopuddle.server.schemas import IndexCounts, IndexProblem, IndexResult, IndexStatus
 from heliopuddle.server.schemas.indexing import IndexScope
-from heliopuddle.server.ui.pages.storage import routes
+from heliopuddle.server.ui.shared import refresh
 from tests.unit import _ui_helpers as _fixtures
 from tests.unit._ui_helpers import Factory, m3_storage_locations, sl_read, ui_client
 
@@ -149,13 +149,13 @@ def test_one_request_refreshes_the_whole_list() -> None:
 def test_only_a_few_refreshes_run_at_once() -> None:
     # Each waits for an API request that the same process may have to serve.
     client = ui_client(Factory())
-    held = [routes._refreshes.acquire(blocking=False) for _ in range(routes.MAX_REFRESHES)]
+    held = [refresh._refreshes.acquire(blocking=False) for _ in range(refresh.MAX_REFRESHES)]
     try:
         busy = client.get(LIST_URL)
         assert (busy.status_code, busy.headers["retry-after"]) == (503, "10")
     finally:
         for _ in filter(None, held):
-            routes._refreshes.release()
+            refresh._refreshes.release()
     assert client.get(LIST_URL).status_code == 200
 
 

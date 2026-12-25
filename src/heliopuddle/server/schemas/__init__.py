@@ -1,5 +1,23 @@
 """Pydantic API schemas, shared by the server and :mod:`heliopuddle.client`."""
 
+from heliopuddle.server.schemas.analysis import (
+    AnalysisCell,
+    AnalysisCounts,
+    AnalysisFilter,
+    AnalysisGroup,
+    AnalysisPeriod,
+    AnalysisRow,
+    AnalysisRows,
+    AnalysisRowsUpdate,
+    AnalysisRunResult,
+    AnalysisStatus,
+    AnalysisStep,
+    AnalysisTotals,
+    FileAnalysisRead,
+    FileAnalysisSummary,
+    ProjectAnalysis,
+    analysis_matches,
+)
 from heliopuddle.server.schemas.auth import (
     AuthConfig,
     Forbidden,
@@ -59,6 +77,7 @@ from heliopuddle.server.schemas.rules import (
     RuleTriggerResult,
 )
 from heliopuddle.server.schemas.runs import (
+    AnalysisRunRequest,
     ReconcileRunRequest,
     RuleOnceRunRequest,
     RuleRunRequest,
@@ -76,9 +95,24 @@ from heliopuddle.server.schemas.uploads import UploadMode, UploadRequest, Upload
 
 __all__ = [
     "AcceptRequest",
+    "AnalysisCell",
+    "AnalysisCounts",
+    "AnalysisFilter",
+    "AnalysisGroup",
+    "AnalysisPeriod",
+    "AnalysisRow",
+    "AnalysisRows",
+    "AnalysisRowsUpdate",
+    "AnalysisRunRequest",
+    "AnalysisRunResult",
+    "AnalysisStatus",
+    "AnalysisStep",
+    "AnalysisTotals",
     "AuthConfig",
     "Busy",
     "ContentDateUpdate",
+    "FileAnalysisRead",
+    "FileAnalysisSummary",
     "FileCheck",
     "FileCheckResult",
     "FileConflict",
@@ -101,6 +135,7 @@ __all__ = [
     "PreviewColumn",
     "PreviewTable",
     "PreviewVariable",
+    "ProjectAnalysis",
     "ProjectRead",
     "ProjectSummary",
     "ReconcileFailure",
@@ -133,4 +168,5 @@ __all__ = [
     "VersionResponse",
     "VersionType",
     "ViewCounts",
+    "analysis_matches",
 ]

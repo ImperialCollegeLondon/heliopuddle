@@ -11,6 +11,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from heliopuddle.config.models import RuleSpec
+from heliopuddle.globs import MAX_GLOB_LENGTH
 from heliopuddle.server.schemas.indexing import IndexScope
 
 
@@ -69,8 +70,25 @@ class ReconcileRunRequest(BaseModel):
     )
 
 
+class AnalysisRunRequest(BaseModel):
+    """Analyse the files that are new or changed; with ``file_ids`` or ``path``, those again too."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["analysis"]
+    file_ids: list[int] | None = Field(
+        default=None, max_length=1000, description="Analyse these files again, changed or not"
+    )
+    path: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_GLOB_LENGTH,
+        description="Analyse the files matching this path glob again, changed or not",
+    )
+
+
 RunSubmission = Annotated[
-    RunRequest | RuleRunRequest | RuleOnceRunRequest | ReconcileRunRequest,
+    RunRequest | RuleRunRequest | RuleOnceRunRequest | ReconcileRunRequest | AnalysisRunRequest,
     Field(discriminator="kind"),
 ]
 

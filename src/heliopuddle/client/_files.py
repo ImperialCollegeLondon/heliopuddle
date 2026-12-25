@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
+from enum import StrEnum
 from typing import Any
 
 from heliopuddle.client._base import ClientBase
-from heliopuddle.client.errors import NotFoundError
+from heliopuddle.client.errors import HelioPuddleError, NotFoundError
 from heliopuddle.client.paging import FindAllMixin, Order
 from heliopuddle.server.schemas import (
     AcceptRequest,
+    AnalysisFilter,
     ContentDateUpdate,
     FileList,
     FileRead,
@@ -48,7 +50,7 @@ class FilesMixin(FindAllMixin, ClientBase):
 
     def find(
         self,
-        path: str | None = None,
+        path: str | Sequence[str] | None = None,
         latest_only: bool = False,
         state: FileState | str | Sequence[FileState | str] | None = None,
         storage_location: str | None = None,
@@ -61,12 +63,15 @@ class FilesMixin(FindAllMixin, ClientBase):
         offset: int = 0,
         order: Order = "-created_at",
         ignored_from_all_rules: bool | None = None,
+        analysis: AnalysisFilter | str | Sequence[AnalysisFilter | str] | None = None,
+        data_from: datetime | None = None,
+        data_to: datetime | None = None,
     ) -> FileList:
         """Return one page of the project's files matching every given filter.
 
         Args:
             path: path glob: ``*`` matches within one segment, ``**`` any
-                depth, ``?`` one character.
+                depth, ``?`` one character. A list: files matching any of them.
             latest_only: only the latest version of each series.
             state: only files with a copy in this state, or in any of a
                 list of states (in ``storage_location`` if given).
@@ -80,15 +85,22 @@ class FilesMixin(FindAllMixin, ClientBase):
             offset: number of matching files to skip.
             order: ``-created_at`` (newest first) or ``path``.
             ignored_from_all_rules: only ignored or non-ignored files; None means both.
+            analysis: only files in which file analysis found this, or any of a
+                list: ``issues`` (any of the next four), ``gaps``, ``bad_data``,
+                ``missing_data``, ``failed``, ``incomplete``, ``clean``, ``analysed`` or
+                ``not_analysed``.
+            data_from: only files with data at or after this time, as file
+                analysis found. A file without known times counts by its content date.
+            data_to: only files with data at or before this time.
 
         Returns:
             The page, with the ``total`` number of matching files.
         """
         params: dict[str, Any] = {
-            "path": path,
+            "path": path if path is None or isinstance(path, str) else list(path),
             "series_id": series_id,
             "latest_only": latest_only,
-            "state": state_values(state),
+            "state": query_values(FileState, state),
             "storage_location": storage_location,
             "content_date_from": iso(content_date_from),
             "content_date_to": iso(content_date_to),
@@ -98,13 +110,23 @@ class FilesMixin(FindAllMixin, ClientBase):
             "offset": offset,
             "order": order,
             "ignored_from_all_rules": ignored_from_all_rules,
+            "analysis": query_values(AnalysisFilter, analysis),
+            "data_from": iso(data_from),
+            "data_to": iso(data_to),
         }
         response = self._request(
             "GET",
             f"/projects/{self._project()}/files",
             params={k: v for k, v in params.items() if v is not None},
         )
-        return FileList.model_validate(response.json())
+        found = response.json()
+        several = params["path"] is not None and not isinstance(params["path"], str)
+        is_new = several or params["analysis"] or params["data_from"] or params["data_to"]
+        if is_new and any("analysis" not in item for item in found["items"]):
+            raise HelioPuddleError(
+                501, "the server is older than file analysis: it ignored a filter"
+            )
+        return FileList.model_validate(found)
 
     def list_versions(
         self, path_or_series_id: str | int, include_deleted: bool = False
@@ -274,13 +296,11 @@ class FilesMixin(FindAllMixin, ClientBase):
         return FileRead.model_validate(response.json())
 
 
-def state_values(state: FileState | str | Sequence[FileState | str] | None) -> list[str] | None:
-    """Return a ``state`` filter as a list of query values (repeated params), or None."""
-    if state is None:
+def query_values(kind: type[StrEnum], value: str | Sequence[str] | None) -> list[str] | None:
+    """Return a filter as a list of query values (repeated params), or None."""
+    if value is None:
         return None
-    if isinstance(state, str):
-        return [FileState(state).value]
-    return [FileState(s).value for s in state] or None
+    return [kind(v).value for v in ([value] if isinstance(value, str) else value)] or None
 
 
 def iso(value: datetime | None) -> str | None:

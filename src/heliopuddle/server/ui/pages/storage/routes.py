@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from threading import BoundedSemaphore
 from typing import Any
 from urllib.parse import urlencode
 
@@ -16,11 +15,10 @@ from heliopuddle.server.ui.shared.context import Ui, UiContext
 from heliopuddle.server.ui.shared.errors import BadRequestError
 from heliopuddle.server.ui.shared.format import scheme
 from heliopuddle.server.ui.shared.forms import FormData, SameOrigin
+from heliopuddle.server.ui.shared.refresh import refreshing
 
 router = APIRouter()
 INDEX_SCOPES = ("all", "recent")
-MAX_REFRESHES = 4
-_refreshes = BoundedSemaphore(MAX_REFRESHES)
 
 
 def storage_context(
@@ -107,17 +105,14 @@ def index_status_fragments(
     """What indexing is doing, as HTML fragments that the page keeps up to date.
 
     One full fragment for ``storage_location``, or a short one for each active
-    storage location. The page asks again by itself, and every request waits for
-    an API request that this process may serve too. So only a few run at once;
-    the others are told to come back (``503``).
+    storage location. The page asks again by itself; if too many do at once,
+    some are told to come back (``503``).
     """
-    if not _refreshes.acquire(blocking=False):
-        return HTMLResponse("Busy", status_code=503, headers={"Retry-After": "10"})
-    try:
+    with refreshing() as free:
+        if not free:
+            return HTMLResponse("Busy", status_code=503, headers={"Retry-After": "10"})
         with ui.client_for(request, project) as client:
             found = client.list_storage_locations()
-    finally:
-        _refreshes.release()
     if storage_location is None:
         found = [sl for sl in found if sl.active]
     else:

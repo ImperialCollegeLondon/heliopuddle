@@ -1,0 +1,19 @@
+{# What file analysis is doing: on the analysis page, and fetched again by hp.js (UI-18). #}
+{% import "_macros.html" as m with context %}
+{%- set x = status.status -%}
+<div class="ix" id="analysis-status" data-name="File analysis" data-live="{{ path_for('ui_analysis_status', project=project) }}" data-refresh="{{ status.refresh }}">
+  <p class="ix-line"><span class="pill st-{{ status.tone }}">{{ status.label }}</span> <span>{{ status.sentence }}</span></p>
+  {% if x.error %}<p class="alert mono wrap ix-error">{{ x.error }}</p>{% endif %}
+  {% if status.active and x.percent is not none %}
+  <div class="segbar" role="progressbar" aria-label="File analysis" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ x.percent }}"><span class="seg seg-pending" style="width: {{ x.percent }}%"></span></div>
+  {% endif %}
+  {% if status.counts %}
+  <ul class="ix-counts" aria-label="{{ 'This analysis so far' if x.started_at else 'Last analysis' }}">{% for value, label in status.counts %}<li><b class="mono">{{ value }}</b> {{ label }}</li>{% endfor %}{% if x.started_at and x.total %}<li>of <b class="mono">{{ x.total | number }}</b></li>{% endif %}</ul>
+  {% endif %}
+  <dl class="kv">
+    {% if x.position %}<dt>Now at</dt><dd class="mono wrap">{{ x.position }}</dd>{% endif %}
+    {% if x.started_at %}<dt>Started</dt><dd>{{ x.started_at | datetime }} UTC <span class="muted">· run {{ x.runs }}</span></dd>{% endif %}
+    <dt>Starts</dt><dd>within a minute after files change{% if x.schedule %}, and at <span class="mono">{{ x.schedule }}</span>{% if x.next_at %} <span class="muted">· next {{ x.next_at | datetime }} UTC, unless paused in Prefect</span>{% endif %}{% endif %}</dd>
+    {% if x.flow_run_url %}<dt>Last run</dt><dd><a href="{{ x.flow_run_url }}" target="_blank" rel="noopener">logs in Prefect ↗</a></dd>{% endif %}
+  </dl>
+</div>

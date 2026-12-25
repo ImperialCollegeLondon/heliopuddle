@@ -21,9 +21,13 @@ from heliopuddle.client.errors import (
 )
 from heliopuddle.config.models import RuleSpec
 from heliopuddle.server.schemas import (
+    AnalysisFilter,
+    AnalysisRow,
+    AnalysisRows,
     AuthConfig,
     FilePreview,
     Me,
+    ProjectAnalysis,
     ProjectSummary,
     RuleRead,
     RuleTriggerResult,
@@ -33,16 +37,21 @@ from heliopuddle.server.schemas import (
     UserRead,
     ViewCounts,
 )
+from heliopuddle.server.schemas import FileAnalysisRead as FileAnalysis
 from heliopuddle.server.schemas import FileRead as FileRecord
 from heliopuddle.server.schemas.preview import Cell, PreviewColumn, PreviewTable, PreviewVariable
 from heliopuddle.storage.hashing import file_digest
 
 __all__ = [
+    "AnalysisFilter",
+    "AnalysisRow",
+    "AnalysisRows",
     "AuthConfig",
     "AuthenticationError",
     "BusyError",
     "Cell",
     "ConflictError",
+    "FileAnalysis",
     "FilePreview",
     "FileRecord",
     "HelioPuddleClient",
@@ -56,6 +65,7 @@ __all__ = [
     "PreviewColumn",
     "PreviewTable",
     "PreviewVariable",
+    "ProjectAnalysis",
     "ProjectSummary",
     "RuleRead",
     "RuleSpec",

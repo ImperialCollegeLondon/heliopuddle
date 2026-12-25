@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from heliopuddle.globs import like_escape
 from heliopuddle.server import models
 from heliopuddle.server.context import AppContext
 from heliopuddle.server.database.orm import File
@@ -155,10 +156,10 @@ def test_list_validation(client: TestClient) -> None:
 
 @pytest.mark.req("API-09")
 def test_like_prefix_is_escaped(ctx: AppContext, golden: list[int]) -> None:
-    assert models.like_escape("a%b_c\\d") == "a\\%b\\_c\\\\d"
+    assert like_escape("a%b_c\\d") == "a\\%b\\_c\\\\d"
     with ctx.sessionmaker() as session:
         rows = session.scalars(
-            select(File.path).where(File.path.like(models.like_escape("odd/100%_") + "%", "\\"))
+            select(File.path).where(File.path.like(like_escape("odd/100%_") + "%", "\\"))
         ).all()
     assert rows == ["odd/100%_done_v1.txt"]
 

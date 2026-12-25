@@ -73,3 +73,10 @@ Downgrading forgets the unfinished index and keeps `last_full_at`. The same
 migration adds `file_storage_location.problem`, why the last index could not read
 a copy (SVC-35).
 *Verify:* migration up/down test with each kind of position.
+
+**DB-11 (M8)** **`file_analysis` holds at most one analysis per file**, and
+`file_analysis_progress` and `analysis_rows` one row per project
+([data model](../../design/data-model.md#file_analysis-m8)). Migration `0007` adds
+the first two and `0008` the last; deleting a file's row deletes its analysis.
+Downgrading drops them, and an upgrade fills the first two again.
+*Verify:* migration up/down test; schema comparison on both databases.

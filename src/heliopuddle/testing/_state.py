@@ -211,6 +211,9 @@ class FakeState:
         )
         latest = record.deleted_at is None and any(c.state in LATEST_ELIGIBLE for c in copies)
         update: dict[str, Any] = {"storage_locations": copies, "is_latest": latest}
+        before = self._files.get(record.id)
+        if record.analysis is not None and before is not None and before.hash != record.hash:
+            update["analysis"] = record.analysis.model_copy(update={"out_of_date": True})
         if latest != record.is_latest and record.id in self._files:
             update["updated_at"] = utcnow()
         record = record.model_copy(update=update)

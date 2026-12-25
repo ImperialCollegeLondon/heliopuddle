@@ -16,9 +16,14 @@ from pydantic import (
     model_validator,
 )
 
-from heliopuddle.config.models.common import NAME_PATTERN, BatchConfig, Size, validate_cron
+from heliopuddle.config.models.common import (
+    NAME_PATTERN,
+    BatchConfig,
+    Size,
+    relative_glob,
+    validate_cron,
+)
 from heliopuddle.durations import Duration, format_duration, parse_duration
-from heliopuddle.globs import compile_glob
 
 _AGE_LIMIT_HINT = (
     "use a duration such as 3d, 1h30m or 1y6mo, or an ISO date/time such as 2025-01-01"
@@ -158,15 +163,7 @@ class RuleMatch(BaseModel):
     @classmethod
     def _globs(cls, values: list[str]) -> list[str]:
         for value in values:
-            if (
-                not value.strip()
-                or value.startswith("/")
-                or "\\" in value
-                or "\x00" in value
-                or any(part in {".", ".."} for part in value.split("/"))
-            ):
-                raise ValueError(f"{value!r}: globs must be non-empty relative paths")
-            compile_glob(value)
+            relative_glob(value)
         return values
 
 

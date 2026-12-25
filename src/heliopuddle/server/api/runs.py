@@ -1,4 +1,4 @@
-"""Submit background index, configured-rule and unsaved-rule runs (API-04/API-10)."""
+"""Submit background index, rule, reconcile and file analysis runs (API-04/API-10)."""
 
 from __future__ import annotations
 
@@ -13,8 +13,9 @@ from heliopuddle.server.api.errors import rule_errors
 from heliopuddle.server.auth.principal import Principal
 from heliopuddle.server.auth.roles import ROLE_DELETER, ROLE_OPERATOR
 from heliopuddle.server.context import AppContext
-from heliopuddle.server.schemas import RunInfo, RunSubmission
-from heliopuddle.server.services import rule_control, runs
+from heliopuddle.server.models import analysis as analysis_db
+from heliopuddle.server.schemas import AnalysisRunRequest, RunInfo, RunSubmission
+from heliopuddle.server.services import analysis_submit, rule_control, runs
 
 router = APIRouter(tags=["runs"])
 
@@ -41,7 +42,7 @@ def removes_copies(spec: RuleSpec) -> bool:
         },
         422: {
             "description": "Invalid one-off specification, unsupported run overrides, "
-            "a recent index without index.recent "
+            "a recent index without index.recent, an analysis without file_analysis "
             "or unknown reconcile rule names"
         },
         503: {"description": "The deployment is missing or Prefect is unreachable"},
@@ -77,6 +78,12 @@ def submit_run(
         if removes_copies(body.spec):
             require_also(request, ctx, principal, ROLE_DELETER, project)
         return _submit_rule_once(ctx, project, body.spec)
+    if body.kind == "analysis":
+        if cfg.file_analysis is None:
+            raise HTTPException(
+                status_code=422, detail=f"project {project!r} does not set file_analysis"
+            )
+        return _submit_analysis(ctx, project, body)
     name = body.storage_location or cfg.storage_locations[0].name
     with ctx.sessionmaker() as session:
         row = models.get_storage_location(session, project, name)
@@ -92,6 +99,23 @@ def submit_run(
         raise HTTPException(status_code=422, detail=f"project {project!r} sets no index.recent")
     try:
         return runs.submit_index_run(project, name, body.scope, settings=ctx.settings)
+    except runs.RunSubmitError as e:
+        raise HTTPException(status_code=503, detail=str(e)) from None
+
+
+def _submit_analysis(ctx: AppContext, project: str, body: AnalysisRunRequest) -> RunInfo:
+    """Mark the named files to be analysed again, then submit a run for them and all others."""
+    with ctx.sessionmaker() as session:
+        row = models.get_project(session, project)
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"project {project!r} not found")
+        unknown = analysis_db.unknown_files(session, row.id, body.file_ids or ())
+    if unknown:
+        raise HTTPException(status_code=404, detail=f"file {unknown[0]} not found")
+    if body.file_ids or body.path:
+        analysis_submit.ask_for_files(ctx, row.id, body.file_ids or (), body.path)
+    try:
+        return runs.submit_analysis_run(project, row.id, settings=ctx.settings)
     except runs.RunSubmitError as e:
         raise HTTPException(status_code=503, detail=str(e)) from None
 

@@ -13,6 +13,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, computed_field, model_validator
 
+from heliopuddle.server.schemas.analysis import FileAnalysisSummary
+
 MAX_VERSION_NUMBER = 2**63 - 1
 """The largest ``version_number`` (a signed 64-bit integer)."""
 MAX_VERSION_TEXT = 255
@@ -167,6 +169,9 @@ class FileRead(BaseModel):
     series_key: str | None = None
     storage_locations: list[FileStorageLocationRead] = Field(
         default_factory=list, description="Copies, ordered by storage location"
+    )
+    analysis: FileAnalysisSummary | None = Field(
+        default=None, description="What file analysis found; null: not analysed"
     )
 
     @computed_field  # type: ignore[prop-decorator]

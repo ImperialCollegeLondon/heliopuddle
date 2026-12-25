@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import (
@@ -16,6 +16,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    Interval,
     String,
     TypeDecorator,
     UniqueConstraint,
@@ -157,6 +158,7 @@ class File(Base):
     copies: Mapped[list[FileStorageLocation]] = relationship(
         back_populates="file", order_by="FileStorageLocation.storage_location_id"
     )
+    analysis: Mapped[FileAnalysis | None] = relationship(back_populates="file", viewonly=True)
 
 
 # Paths are unique among non-deleted files of a project.
@@ -263,6 +265,86 @@ Index(
     FileStorageLocation.updated_at,
     FileStorageLocation.id,
 )
+
+
+class FileAnalysis(Base):
+    """What file analysis found in a file: one row each (ANA-02, DB-11)."""
+
+    __tablename__ = "file_analysis"
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True)
+    file_id: Mapped[int] = mapped_column(ForeignKey("file.id", ondelete="CASCADE"), unique=True)
+    indexed_date: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=utcnow, server_default=func.now()
+    )
+    # The content and settings it was made from; other ones now: analyse the file again.
+    file_hash: Mapped[str] = mapped_column(String(128))
+    config_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    pattern: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    error: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    notes: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    # Something was to be checked and could not be: the notes say what.
+    incomplete: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    record_count: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    first_timestamp: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    last_timestamp: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    has_gaps: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    has_missing_data: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    has_bad_data: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    total_time_without_gaps: Mapped[timedelta | None] = mapped_column(Interval, nullable=True)
+    total_gap_duration: Mapped[timedelta | None] = mapped_column(Interval, nullable=True)
+    min_delta_between_timestamps: Mapped[timedelta | None] = mapped_column(Interval, nullable=True)
+    max_delta_between_timestamps: Mapped[timedelta | None] = mapped_column(Interval, nullable=True)
+    avg_delta_between_timestamps: Mapped[timedelta | None] = mapped_column(Interval, nullable=True)
+    median_delta_between_timestamps: Mapped[timedelta | None] = mapped_column(
+        Interval, nullable=True
+    )
+    gaps: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    gap_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    nan_gaps: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    nan_gap_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    missing_data_gaps: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    missing_data_gap_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    cdf_attributes: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    column_stats: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+
+    file: Mapped[File] = relationship(back_populates="analysis")
+
+
+class AnalysisProgress(Base):
+    """What analysing a project's files is doing and last did: one row each (ANA-08).
+
+    ``pass_started_at`` to ``counts`` describe the unfinished analysis
+    (``pass_started_at`` is null when there is none), ``status`` to ``error``
+    its latest run.
+    """
+
+    __tablename__ = "file_analysis_progress"
+
+    project_id: Mapped[int] = mapped_column(ForeignKey("project.id"), primary_key=True)
+    pass_started_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    runs: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    total: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    position: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    counts: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    # Files that are not as indexed, by id, with what was indexed: left out until that changes.
+    left_out: Mapped[dict[str, str] | None] = mapped_column(JSON, nullable=True)
+    status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    flow_run_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    updated_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    error: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    last_result: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+
+
+class AnalysisRowSet(Base):
+    """The rows that people set for a project's analysis page (ANA-10): none, one per pattern."""
+
+    __tablename__ = "analysis_rows"
+
+    project_id: Mapped[int] = mapped_column(ForeignKey("project.id"), primary_key=True)
+    rows: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
 
 class RuleState(Base):

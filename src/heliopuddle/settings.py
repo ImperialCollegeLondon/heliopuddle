@@ -166,6 +166,34 @@ class Settings(BaseSettings):
         "it is on, and the next run starts at once if there is more to do (SVC-23)",
     )
 
+    analysis_max_run_time: Duration = Field(
+        default=timedelta(minutes=15),
+        gt=timedelta(),
+        description="How long one file analysis run works, for every project. It stops after the "
+        "file it is on, and the next run continues if there is more to do (ANA-08)",
+    )
+
+    analysis_timeout: Duration = Field(
+        default=timedelta(minutes=4),
+        gt=timedelta(),
+        description="How long analysing one file may take before it is stopped and the file "
+        "reported as failed (ANA-06)",
+    )
+
+    analysis_memory: Size = Field(
+        default=ByteSize(4_000_000_000),
+        gt=0,
+        description="Memory that analysing one file may use, in its own process; a file that "
+        "needs more is reported as failed (ANA-06)",
+    )
+
+    analysis_max_bytes: Size = Field(
+        default=ByteSize(4_000_000_000),
+        gt=0,
+        description="The largest file copied to a temporary file to analyse it from a storage "
+        "location without local file paths (ANA-06)",
+    )
+
     preview_max_bytes: Size = Field(
         default=ByteSize(1_000_000_000),
         gt=0,

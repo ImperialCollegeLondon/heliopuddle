@@ -10,6 +10,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from heliopuddle.server.schemas import (
+    AnalysisRows,
+    FileAnalysisRead,
     FilePreview,
     FileRead,
     FileState,
@@ -17,6 +19,7 @@ from heliopuddle.server.schemas import (
     IndexCounts,
     IndexResult,
     IndexStatus,
+    ProjectAnalysis,
     RuleRead,
     StorageLocationRead,
 )
@@ -54,6 +57,9 @@ class Factory:
     previews: dict[int, FilePreview] = field(default_factory=dict)
     preview_error: Exception | None = None
     content: bytes | None = None
+    analyses: dict[int, FileAnalysisRead] = field(default_factory=dict)
+    analysis: ProjectAnalysis | None = None
+    rows: AnalysisRows | None = None
 
     def configure(self, client: StubClient) -> StubClient:
         if self.storage_locations is not None:
@@ -63,6 +69,11 @@ class Factory:
         if self.content is not None:
             client.content = self.content
         client.action_error = self.action_error
+        client.analyses = self.analyses
+        if self.analysis is not None:
+            client.analysis = self.analysis
+        if self.rows is not None:
+            client.rows = self.rows
         client.rules = self.rules
         client.summary_error = self.summary_error
         self.made.append(client)

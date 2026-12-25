@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Rows of the Analysis page · {{ project }} · heliopuddle{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div class="page-title">
+    <h1>Rows of the Analysis page</h1>
+    <span class="sub">for everyone who opens {{ project }}{% if saved.updated_at %} · last changed {{ saved.updated_at | ago }}{% if saved.updated_by %} by {{ saved.updated_by }}{% endif %}{% endif %}</span>
+  </div>
+  <a class="btn" href="{{ path_for('ui_analysis', project=project) }}">Back without saving</a>
+</div>
+{% if problem %}<p class="alert" role="alert">{{ problem }}</p>{% endif %}
+
+<form class="card card-pad stack an-rows" method="post" action="{{ path_for('ui_analysis_rows_set', project=project) }}">
+  <button class="visually-hidden" type="submit" name="do" value="save" tabindex="-1" aria-hidden="true">Save</button>
+  <input type="hidden" name="seen" value="{{ seen }}">
+  <p class="muted">Each row shows the analysed files that match any of its paths. A path can pick out one set of files, whatever the patterns in the config are. Which files are analysed, and how, does not change. <span class="mono">*</span> matches within a folder, <span class="mono">**</span> any depth, <span class="mono">?</span> one character. With <strong>Latest versions only</strong>, a file that has a newer version is left out.</p>
+  <ol class="an-row-list">
+    {% for r in rows %}
+    <li class="an-row{% if r.error %} an-row-wrong{% endif %}">
+      <label class="field">Name <input type="text" name="name" value="{{ r.name }}" maxlength="200" placeholder="the first path"></label>
+      <label class="field">Paths, one per line <textarea class="mono" name="paths" rows="2" spellcheck="false" placeholder="e.g. science/**/*_norm_*.cdf"{% if r.error %} aria-invalid="true" aria-describedby="row-{{ loop.index0 }}-error"{% endif %}>{{ r.paths }}</textarea></label>
+      <label class="check an-row-latest"><input type="checkbox" name="latest_only" value="{{ loop.index0 }}"{% if r.latest_only %} checked{% endif %}> Latest versions only</label>
+      <div class="an-row-tools" role="group" aria-label="Row {{ loop.index }}">
+        <button class="btn btn-sm" name="do" value="up-{{ loop.index0 }}" aria-label="Move row {{ loop.index }} up" title="Move up"{% if loop.first %} disabled{% endif %}>↑</button>
+        <button class="btn btn-sm" name="do" value="down-{{ loop.index0 }}" aria-label="Move row {{ loop.index }} down" title="Move down"{% if loop.last %} disabled{% endif %}>↓</button>
+        <button class="btn btn-sm" name="do" value="remove-{{ loop.index0 }}" aria-label="Remove row {{ loop.index }}">Remove</button>
+      </div>
+      {% if r.error %}<p class="an-row-note an-row-error" id="row-{{ loop.index0 }}-error">{{ r.error }}</p>
+      {% elif r.matches is not none %}<p class="an-row-note{% if r.matches %} muted{% else %} an-row-error{% endif %}">{% if r.matches %}Matches {{ r.matches | number }} analysed file{{ "" if r.matches == 1 else "s" }}{% if r.latest_only %}, older versions left out{% endif %}.{% else %}Matches no analysed file.{% endif %}</p>{% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+  <div class="an-row-foot">
+    <button class="btn" name="do" value="add">Add a row</button>
+    <button class="btn" name="do" value="check">Count matching files</button>
+    <button class="btn btn-pri" name="do" value="save">Save for everyone</button>
+  </div>
+</form>
+{% if saved.rows %}
+<form class="inline" method="post" action="{{ path_for('ui_analysis_rows_set', project=project) }}" data-confirm="Remove these rows for everyone, and show one row per pattern of the config?">
+  <button class="btn" name="do" value="reset">Go back to one row per pattern</button>
+</form>
+{% endif %}
+{% endblock %}

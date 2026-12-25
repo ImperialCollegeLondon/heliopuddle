@@ -44,6 +44,25 @@ index:
     folders:
       - "science/{date:%Y/%m/%d}"        # strftime placeholder, one folder per day
 
+# --8<-- [start:file_analysis]
+file_analysis:                           # look inside the data files for gaps and bad data
+  paths_to_match: ["science/**/*.cdf", "housekeeping/**/*.csv"]  # which files; .cdf, .csv and .parquet
+  default_gap_threshold_seconds: 60      # longer without a record is a gap, unless the pattern says
+  nan_sentinel: -9.999999848243207e+30   # a number that stands for "not measured"
+  schedule: "15 5 * * *"                 # cron (UTC): also look for files to analyse then
+  file_patterns:                         # the first pattern that matches a file is used
+    - pattern: "science/**/*_1s_*.cdf"   # glob on the relative path
+      datetime_column: epoch             # unset: the first column with a name like a time
+      expected_time_between_records: "00:00:01"  # HH:MM:SS; a gap is more than twice as long
+      cdf_attributes_to_index: [Data_version, Generation_date]  # global attributes to keep
+      columns_to_check:
+        - column_name: field_vector
+          check_for_empty: true          # count empty and not-a-number values
+          check_for_bad_data: true       # count fill values, the texts below and values out of range
+          match_as_bad_data: ["N/A", "-"]  # texts in CSV and Parquet files that stand for bad data
+          expected_range: [-100000, 100000]  # lowest and highest good value
+# --8<-- [end:file_analysis]
+
 # --8<-- [start:versioning]
 versioning:                              # the first rule whose paths and pattern match wins
   - paths: ["calibration/**", "models/**"]   # globs on the relative path

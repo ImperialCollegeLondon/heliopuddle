@@ -28,9 +28,6 @@ from heliopuddle.server.models.index.copies import (
 )
 from heliopuddle.server.models.index.progress import (
     MAX_PROBLEMS,
-    RETRIES,
-    RETRY_DELAY,
-    STALLED_AFTER,
     IndexPass,
     RunMark,
     finish_index_pass,
@@ -41,7 +38,6 @@ from heliopuddle.server.models.index.progress import (
     last_finished,
     may_continue,
     save_index_pass,
-    short_error,
     unfinished_pass,
 )
 from heliopuddle.server.models.index.prune import (
@@ -68,6 +64,7 @@ from heliopuddle.server.models.index.targets import (
     get_index_targets,
     lock_index_target,
 )
+from heliopuddle.server.models.run_state import RETRIES, RETRY_DELAY, STALLED_AFTER, short_error
 
 __all__ = [
     "MAX_PROBLEMS",

@@ -28,6 +28,7 @@ from heliopuddle.server.services.deploy_adopt import (
     choose_start_key,
     submit_index_runs,
 )
+from heliopuddle.server.services.deploy_analysis import analysis_deployments
 from heliopuddle.server.services.deploy_prepare import (
     LIMIT_ATTEMPTS,
     is_conflict,
@@ -419,4 +420,6 @@ def build_deployments(
             entrypoint_type=EntrypointType.MODULE_PATH,
         )
         deployments.append(cast("RunnerDeployment", deployment))
+    if projects:
+        deployments += analysis_deployments(projects, ids or {})
     return deployments

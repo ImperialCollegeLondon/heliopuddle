@@ -398,6 +398,18 @@ def find_filters_order_and_paging(h: Harness) -> None:
 
 
 @scenario
+def files_without_an_analysis(h: Harness) -> None:
+    added = h.client.add_file(h.local("a.csv", b"a"), h.p("a.csv"))
+    assert added.analysis is None and h.client.get_file_analysis(added.id) is None
+    assert h.client.get_file_analysis(h.p("a.csv")) is None
+    every = h.p("**")
+    assert h.client.find(path=every, analysis="not_analysed").total == 1
+    assert h.client.find(path=every, analysis=["issues", "clean"]).total == 0
+    with pytest.raises(NotFoundError):
+        h.client.get_file_analysis(h.p("nothing.csv"))
+
+
+@scenario
 def find_by_content_date(h: Harness) -> None:
     for day in (1, 2, 3):
         h.client.add_file(

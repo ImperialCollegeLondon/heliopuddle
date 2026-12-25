@@ -18,6 +18,7 @@ def view_counts(summary: Any) -> dict[str, int]:
         "progress": summary.views.in_progress,
         "ignored": summary.views.ignored,
         "deleted": summary.deleted_files,
+        "issues": summary.views.data_issues,
     }
 
 
@@ -34,7 +35,7 @@ class Cell:
 
 @dataclass(frozen=True)
 class AttentionItem:
-    """One "needs attention" entry: copies in one state on one storage location, or its index."""
+    """One "needs attention" entry: copies in one state, an index, or files with data issues."""
 
     project: str
     storage_location: str
@@ -56,7 +57,7 @@ _INDEX_TROUBLE = {
 
 
 def attention_items(
-    summary: Any, link: Any, storage_link: Any, *, include_progress: bool = False
+    summary: Any, link: Any, storage_link: Any, analysis_url: str, *, include_progress: bool = False
 ) -> list[AttentionItem]:
     """What needs someone, per storage location: its index first, then missing, unknown copies.
 
@@ -64,6 +65,7 @@ def attention_items(
         summary: a project summary (API-17).
         link: ``link(view, storage_location, state)`` gives the Files URL.
         storage_link: ``storage_link(storage_location)`` gives its page.
+        analysis_url: the project's Analysis page.
         include_progress: also list copies in progress (pending, overwriting, deleting).
 
     Returns:
@@ -74,6 +76,7 @@ def attention_items(
         for sl in summary.storage_locations
         for item in _index_items(summary.project, sl, storage_link(sl.name))
     ]
+    items += _analysis_items(summary, link, analysis_url)
     groups: list[tuple[str, tuple[FileState, ...]]] = [
         ("attention", (FileState.MISSING, FileState.UNKNOWN))
     ]
@@ -96,6 +99,33 @@ def attention_items(
                         )
                     )
     return items
+
+
+def _analysis_items(summary: Any, link: Any, analysis_url: str) -> list[AttentionItem]:
+    """The files in which file analysis found something."""
+    totals = summary.analysis
+    if totals is None:
+        return []
+    items = []
+    if summary.analysis_state in _INDEX_TROUBLE:
+        what = "failed" if summary.analysis_state == "failed" else "stopped"
+        text = f"The last file analysis {what}"
+        note = "the next change of a file continues it"
+        items.append(
+            AttentionItem(summary.project, "", "failed", text, note, analysis_url, "missing")
+        )
+    if not totals.issues:
+        return items
+    kinds = (
+        (totals.gaps, "with gaps"),
+        (totals.bad_data, "with bad data"),
+        (totals.missing_data, "with missing data"),
+        (totals.failed, "not readable"),
+    )
+    title = f"{totals.issues:,} {'file' if totals.issues == 1 else 'files'} with data issues"
+    note = ", ".join(f"{count:,} {what}" for count, what in kinds if count)
+    found = AttentionItem(summary.project, "", "unknown", title, note, link("issues"), "unknown")
+    return [*items, found]
 
 
 def _noun(count: int) -> str:

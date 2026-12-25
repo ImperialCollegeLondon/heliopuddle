@@ -179,3 +179,40 @@ whose index failed, stalled or has problems is in the "Needs attention" lists,
 and a file that could not be read says why on its page.
 *Verify:* UI tests of every state, of the fragments that are refreshed, and of
 withheld errors; e2e test of the refresh, a signed-out page and errors.
+
+**UI-18 (M8)** **What is wrong inside the files is easy to find and to see.** The
+**Analysis** page of a project shows the number of files with each kind of issue
+(each leads to those files), per row (ANA-10) one cell per day of data coloured by
+what was found, which leads to those files (with issues, if there are any), the newest files with issues, and what the analysis is doing,
+which refreshes itself (as UI-17). The **file page** shows all that was found in the
+file: headline, figures, a timeline of its gaps and of its bad and missing data,
+statistics per column, the lists behind the timeline, attributes and notes, or why
+it could not be analysed; an operator can have it analysed again. **Files** has a
+"Data issues" view, a filter and a column; the inspector has the headline; the
+Overview counts files with issues and lists them under "Needs attention". Each kind
+of finding has one colour everywhere, always with a word. What is not known is shown
+as such: a file that was not fully checked is "partly checked", one that is to be
+analysed again "out of date", a check that is off "not checked", and the timeline is
+hatched from where the list behind it ends. All of it works without
+JavaScript, and none of it shows in a project without file analysis, except a page
+that says how to switch it on.
+*Verify:* UI tests of each part and state; e2e test with a file that has a gap.
+
+**UI-19 (M8)** **The Analysis page shows any period**: the last 30 days, 90 days or
+year, all time, or any first and last day. All of the page is of that period, the links
+into Files included, and it is in the address, so it can be bookmarked and sent. The
+page says when it moved to older data because the last 90 days have none, when the
+chosen period has none and where the latest is, and how many files have no known date.
+**Files** can be filtered by the days of the data in the files, and by several paths.
+*Verify:* UI tests of each choice, of the notes and of the links.
+
+**UI-20 (M8)** **The rows of the Analysis page can be edited there** by an operator:
+add, remove, reorder and rename rows, give each its paths, limit it to the latest
+versions, count the files that match before saving, and go back to one row per pattern. It starts from the rows shown now.
+What is wrong is said at the row, and nothing is saved until all of it is right. Nor is
+it saved without a word if someone else changed the rows in the meantime, or if no row is
+left. Who cannot save is told so instead of being shown the form.
+It works without JavaScript. On the Analysis page a row of latest versions is marked as
+such, its links lead to those only, and the page says how many older versions the rows
+leave out.
+*Verify:* UI tests of each action, of wrong input and of the roles.

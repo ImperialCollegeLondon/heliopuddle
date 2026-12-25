@@ -114,7 +114,7 @@ def test_an_outage_flags_no_files(
 def _attention(ctx: AppContext) -> list[tuple[str, str]]:
     with ctx.sessionmaker() as session:
         summary = project_summary(session, "demo", ["primary", "secondary"])
-    items = attention_items(summary, lambda *a: "files", lambda name: f"storage/{name}")
+    items = attention_items(summary, lambda *a: "files", lambda name: f"storage/{name}", "analysis")
     return [(item.title, item.url) for item in items]
 
 

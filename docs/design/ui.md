@@ -22,6 +22,8 @@ project, chosen in the header's project switcher.
 | Preview | `/projects/{p}/files/{id}/preview`, `/projects/{p}/files/{id}/raw` | The preview as an HTML fragment (loaded after the page with JavaScript; without it the file page's "Show preview" link renders it in the page with `?preview=1`), and an image's bytes for `<img>`. |
 | Storage | `/projects/{p}/storage`, `/projects/{p}/storage/{name}` | Storage-location list and a page per storage location: config, what indexing is doing and its buttons, copy-state bar, rules touching it. An incomplete storage location (STO-18) gets a warning banner on both pages listing its problems, with a link to Prefect's `/blocks` page when the Prefect UI URL is known (plain HTML, no JavaScript). |
 | Index status | `/projects/{p}/index-status` | What indexing is doing (SVC-34), as the HTML fragments the storage pages include: a short one per active storage location, or with `?storage_location=` the full one of that. `hp.js` fetches them again, one request per page, every 5 seconds while an index runs and every 10 otherwise (`data-live`, `data-refresh`), and not while the page is hidden. After errors it waits longer and says since when the page is not up to date; signed out, it stops and says so. At most 4 are answered at once (`503` otherwise): each waits for an API request that the same process may serve. |
+| Rows of the Analysis page | `/projects/{p}/analysis/rows` | The form with a name and paths per row; `POST` saves, or with another button adds, removes, moves or counts and shows the form again |
+| Analysis | `/projects/{p}/analysis?range=…` or `?from=…&to=…`, `/projects/{p}/analysis-status` | What [file analysis](analysis.md) found: files per kind of issue, days of data per row, the newest files with issues; and what it is doing, as a fragment kept up to date like the index status. |
 | Rules | `/projects/{p}/rules` | Data-flow diagram, rules table with enable/disable and Run (each row shows the complete selection and options, wrapped, never truncated), one-off run form. |
 | Search | `/search?q=&project=` | Search results grouped by project (API-16). |
 | Login, error | `/login`, error pages | As in M5A. |
@@ -47,7 +49,7 @@ the exact Files view they were made from.
 - the user menu (`<details>`): username, roles, log out;
 - on the login page only the logo: no Projects or Runs links, which need a
   signed-in user;
-- on project pages, the tabs Overview, Files, Storage and Rules, the current
+- on project pages, the tabs Overview, Files, Storage, Analysis and Rules, the current
   one underlined in the accent colour, and an Actions menu (`<details>`) for
   operators.
 
@@ -109,6 +111,37 @@ grid; controls at least 36px high (44px touch targets for the main actions).
 Layout breakpoints: below 900px the inspector stacks under the table and
 grids become one column; below 600px the header wraps (search full width) and
 the tabs scroll horizontally.
+
+### File analysis
+
+Each kind of finding has one colour, on cards, pills, timelines, bars and day cells,
+always next to its name or in a legend:
+
+| Finding | Colour | Token |
+|---|---|---|
+| none | green | `--available-solid` |
+| gaps | orange | `--unknown-solid` |
+| bad data | magenta | `--bad-solid` |
+| missing data | indigo | `--pending-solid` |
+| not readable | red | `--missing-solid` |
+
+They were checked for the common kinds of colour blindness. A timeline
+(`pages/analysis/timeline.py`) is plain HTML: marks placed in percent, at least
+0.4% wide so that a short gap in a long file is seen, and marks too close to tell
+apart drawn as one that says so. Hovering a mark gives its times; the tables below
+hold the same for the keyboard and screen readers. A day cell has the colour of the
+most serious finding of that day (not readable, which is striped, bad data, gaps,
+missing data), and its hover text all of them.
+
+A cell is a link to the files behind it: Files filtered by the paths of the row and the
+days of the cell. The cells are left out of the tab order, since a page can have hundreds;
+the row says in words how many cells are of each kind, and its name and the number with
+issues are links that the keyboard reaches.
+
+The period is in the address (`pages/analysis/period.py`): `range=30d|90d|1y|all`, which
+moves with the calendar, or `from` and `to`, which do not. The rows editor
+(`pages/analysis/rows.py`) is one form: every button posts all of it, and only Save and
+"Go back to one row per pattern" change anything.
 
 ## JavaScript
 
@@ -177,6 +210,8 @@ Three aggregate queries per request, no caching:
 3. view counts with `EXISTS` subqueries over copy states, and the ignored
    count.
 
+With `file_analysis` in config a fourth counts the files with each kind of issue.
+
 `FILTER` is written as `sum(case when … then 1 else 0 end)` so it runs on
 SQLite and Postgres alike.
 
@@ -208,6 +243,7 @@ server/ui/
     summary.py        view counts, attention items, heatmap/bar cells
     rules_text.py     one-line rule route and match summaries
     links.py          files_url
+    refresh.py        at most a few self-refreshing fragments at once
   auth/               login (M5A)
     session.py        signed session cookie, SessionUser, guard
     oidc.py           PKCE, external URLs, provider cache

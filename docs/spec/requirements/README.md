@@ -26,6 +26,7 @@ has no passing test. The current milestone is set in `pyproject.toml`
 | [deploy.md](deploy.md) | `DEP` | CLI, Docker, settings |
 | [auth.md](auth.md) | `AUTH` | authentication and authorization (M5A) |
 | [../reviews/](../reviews) | — | approved milestone plans |
-| [later.md](later.md) | `ANA`, `ING` | M8–M9 (draft) |
+| [analysis.md](analysis.md) | `ANA` | `heliopuddle.analysis` and its services (M8) |
+| [later.md](later.md) | `ING` | M9 (draft) |
 
 Format: `ID (milestone)` then the requirement, then how it is verified.

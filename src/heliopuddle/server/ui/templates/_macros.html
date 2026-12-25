@@ -22,12 +22,16 @@
 {% if f.ignored_from_all_rules %}<span class="pill pill-ignored" title="Ignored from all rules">ignored by rules</span>{% endif %}
 {%- endmacro %}
 
+{% macro verdict_pills(a) -%}
+{% for kind, text in a | verdict %}<span class="pill an-pill an-pill-{{ kind }}">{{ text }}</span>{% endfor %}
+{%- endmacro %}
+
 {% macro notice(n) -%}
 {% if n %}
 <div class="notice" role="status">
   <span class="notice-icon" aria-hidden="true">◷</span>
   <span>
-    {% if n.kind == "reconcile" %}Reconcile run submitted{% elif n.kind == "index" %}Index run submitted{% if n.scope == "recent" %} (recent folders){% endif %}{% else %}Rule run submitted{% endif %}:
+    {% if n.kind == "reconcile" %}Reconcile run submitted{% elif n.kind == "index" %}Index run submitted{% if n.scope == "recent" %} (recent folders){% endif %}{% elif n.kind == "analysis" %}File analysis submitted{% else %}Rule run submitted{% endif %}:
     {% if n.url %}<a href="{{ n.url }}" target="_blank" rel="noopener">view run {{ n.run_id }} in Prefect ↗</a>{% else %}flow run <span class="mono">{{ n.run_id }}</span>{% endif %}
   </span>
 </div>

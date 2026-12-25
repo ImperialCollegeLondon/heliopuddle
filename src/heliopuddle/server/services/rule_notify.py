@@ -1,6 +1,6 @@
-"""Best-effort rule notification after a file mutation commits (SVC-25).
+"""Tell rules and file analysis of a file mutation, best effort, once it commits (SVC-25, ANA-07).
 
-See docs/design/rules.md. The notification runs on a short-lived thread and
+See docs/design/rules.md and analysis.md. The notification runs on a short-lived thread and
 never raises to the caller.
 """
 
@@ -17,6 +17,7 @@ from sqlalchemy.orm import aliased
 from heliopuddle.server import models
 from heliopuddle.server.context import AppContext
 from heliopuddle.server.database.orm import File, RuleState, utcnow
+from heliopuddle.server.services.analysis_submit import trigger_analysis
 from heliopuddle.server.services.rule_lookup import _project_id
 from heliopuddle.server.services.rule_prefect import RuleDisabledError
 from heliopuddle.server.services.run_logging import run_logger
@@ -93,7 +94,9 @@ def notify_file_changes(
     *,
     storage_locations: Collection[str] | None = None,
 ) -> None:
-    """Best-effort fire-and-forget rule notification after a mutation commits.
+    """Best-effort fire-and-forget notification of rules and file analysis.
+
+    Call it after a mutation commits.
 
     Selection uses the same matcher as rule execution and re-evaluates series
     siblings, including every latest flip when a batch changes several versions.
@@ -113,7 +116,7 @@ def notify_file_changes(
     """
     try:
         cfg = ctx.projects.get(project)
-        if cfg is None or not cfg.rules:
+        if cfg is None or not (cfg.rules or cfg.file_analysis):
             return
         ids = tuple(set(file_ids))
         sources = frozenset(storage_locations) if storage_locations is not None else None
@@ -124,7 +127,9 @@ def notify_file_changes(
 
         def dispatch() -> None:
             with settings_context:
-                _notify(ctx, project, ids, sources)
+                if cfg.rules:
+                    _notify(ctx, project, ids, sources)
+                trigger_analysis(ctx, project, ids)
 
         # Preserve settings, not clients that close when the caller's context ends.
         # Not a daemon: a flow-run process (or any process) that exits right after
