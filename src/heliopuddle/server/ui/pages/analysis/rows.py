@@ -15,7 +15,13 @@ from pydantic import ValidationError
 
 from heliopuddle.client import HelioPuddleClient
 from heliopuddle.server.auth.roles import ROLE_OPERATOR
-from heliopuddle.server.schemas import AnalysisFilter, AnalysisRow, AnalysisRows, AnalysisRowsUpdate
+from heliopuddle.server.schemas import (
+    AnalysisFilter,
+    AnalysisGroup,
+    AnalysisRow,
+    AnalysisRows,
+    AnalysisRowsUpdate,
+)
 from heliopuddle.server.ui.shared.context import Ui
 from heliopuddle.server.ui.shared.errors import BadRequestError
 from heliopuddle.server.ui.shared.forms import FormLists, SameOrigin
@@ -29,6 +35,7 @@ class RowForm:
 
     name: str = ""
     paths: str = ""
+    latest_only: bool = False
     error: str = ""
     matches: int | None = None
     row: AnalysisRow | None = field(default=None, repr=False)
@@ -44,7 +51,7 @@ class RowForm:
             self.error = "Give at least one path."
             return
         try:
-            self.row = AnalysisRow(name=self.name, paths=globs)
+            self.row = AnalysisRow(name=self.name, paths=globs, latest_only=self.latest_only)
         except ValidationError as error:
             self.error = _message(error)
 
@@ -57,17 +64,23 @@ def _typed(form: dict[str, list[str]]) -> list[RowForm]:
     names, paths = form.get("name", []), form.get("paths", [])
     if len(names) != len(paths):
         raise BadRequestError("The form is incomplete. Reload the page.")
-    return [RowForm(name, globs) for name, globs in zip(names, paths, strict=True)]
+    # A browser only sends the boxes that are ticked: each has the number of its row.
+    latest = set(form.get("latest_only", []))
+    return [
+        RowForm(name, globs, latest_only=str(index) in latest)
+        for index, (name, globs) in enumerate(zip(names, paths, strict=True))
+    ]
 
 
-def _filled(name: str, paths: Sequence[str]) -> RowForm:
+def _filled(row: AnalysisRow | AnalysisGroup) -> RowForm:
     """A row to change. One called by its first path has no name, so it follows that path."""
-    return RowForm("" if name == paths[0] else name, "\n".join(paths))
+    name = "" if row.name == row.paths[0] else row.name
+    return RowForm(name, "\n".join(row.paths), row.latest_only)
 
 
 def _current(client: HelioPuddleClient, saved: AnalysisRows) -> list[RowForm]:
     """The rows that the page has now."""
-    return [_filled(row.name, row.paths) for row in saved.rows or client.project_analysis().groups]
+    return [_filled(row) for row in saved.rows or client.project_analysis().groups]
 
 
 def _change(rows: list[RowForm], action: str) -> list[RowForm]:
@@ -188,7 +201,12 @@ def _count(client: HelioPuddleClient, rows: list[RowForm]) -> None:
         if not row.blank:
             row.check()
         if row.row is not None:
-            found = client.find(path=row.row.paths, analysis=AnalysisFilter.ANALYSED, limit=1)
+            found = client.find(
+                path=row.row.paths,
+                latest_only=row.row.latest_only,
+                analysis=AnalysisFilter.ANALYSED,
+                limit=1,
+            )
             row.matches = found.total
 
 

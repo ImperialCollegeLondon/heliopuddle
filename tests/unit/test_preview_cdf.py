@@ -6,6 +6,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Iterator
+from multiprocessing.util import get_temp_dir
 from pathlib import Path
 from typing import Any
 
@@ -215,6 +216,7 @@ def test_remote_cdf_within_the_limit_is_copied_then_removed(
     fs, path, size = memory_cdf
     temp_dir = tmp_path / "temp"
     temp_dir.mkdir()
+    get_temp_dir()  # else the sockets of child processes go there too, for all later tests
     monkeypatch.setattr(tempfile, "tempdir", str(temp_dir))
     p = build_preview(
         file_id=1, name=path, opener=lambda: fs.open(path, "rb"), size=size, max_bytes=size
@@ -240,6 +242,7 @@ def test_remote_damaged_cdf_hides_the_temporary_path(
     fs = fsspec.filesystem("memory")
     path = f"/hp-preview-{uuid.uuid4().hex}/bad.cdf"
     fs.pipe_file(path, b"not a CDF")
+    get_temp_dir()  # else the sockets of child processes go there too, for all later tests
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     try:
         p = build_preview(

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_right
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -75,6 +75,7 @@ class _File:
     """What the figures need of one analysed file."""
 
     path: str
+    latest: bool
     records: int
     first: datetime | None
     last: datetime | None
@@ -129,7 +130,7 @@ def add_figures(
     project_id: int,
     answer: ProjectAnalysis,
     *,
-    rows: Mapping[str, Sequence[str]],
+    rows: Sequence[AnalysisGroup],
     wanted: Wanted | None = None,
 ) -> None:
     """Add the figures of a period to ``answer``: totals, groups and cells.
@@ -138,7 +139,7 @@ def add_figures(
         session: an open session.
         project_id: the project.
         answer: what to fill in.
-        rows: the globs of each row, by its name. A file counts in every row it matches.
+        rows: the rows, still without figures. A file counts in every row it matches.
         wanted: the period. By default the last :data:`period.DAYS` days, or, if they
             have no data, as many up to the latest day that has.
     """
@@ -150,16 +151,17 @@ def add_figures(
     answer.first_day, answer.last_day, answer.all_time = first, last, wanted.all_time
     if first is not None and last is not None:
         answer.step, answer.periods = period.cells(first, last)
-    groups = [_Figures(AnalysisGroup(name=name, paths=list(rows[name]))) for name in rows]
+    groups = [_Figures(row) for row in rows]
     starts = [p.start for p in answer.periods]
     for file in _files(session, project_id, None if wanted.all_time else (first, last)):
         _add(answer.totals, file)
         at = _cells_of(file, starts, last)
-        found = [g for g in groups if any(glob_match(file.path, p) for p in g.group.paths)]
+        matched = [g for g in groups if any(glob_match(file.path, p) for p in g.group.paths)]
+        found = [g for g in matched if file.latest or not g.group.latest_only]
         for figures in found:
             figures.add(file, at, answer.periods)
         if not found:
-            _add(answer.other, file)
+            _add(answer.older if matched else answer.other, file)
     answer.groups = [figures.finished() for figures in groups]
     answer.undated = _undated(session, project_id)
 
@@ -184,6 +186,7 @@ def _files(
     query = (
         select(
             File.path,
+            File.is_latest,
             FileAnalysis.record_count,
             FileAnalysis.first_timestamp,
             FileAnalysis.last_timestamp,
@@ -200,9 +203,9 @@ def _files(
     if ends is not None:
         query = query.where(period.analysed_between(*period.day_bounds(*ends)))
     rows: Any = session.execute(query.execution_options(yield_per=1000))
-    for path, records, first, last, content_date, *found in rows:
+    for path, latest, records, first, last, content_date, *found in rows:
         yield _File(
-            path, records or 0, first or content_date, last or first or content_date,
+            path, latest, records or 0, first or content_date, last or first or content_date,
             *(bool(value) for value in found),
         )  # fmt: skip
 

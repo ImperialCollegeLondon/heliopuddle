@@ -207,10 +207,12 @@ chosen period has none and where the latest is, and how many files have no known
 *Verify:* UI tests of each choice, of the notes and of the links.
 
 **UI-20 (M8)** **The rows of the Analysis page can be edited there** by an operator:
-add, remove, reorder and rename rows, give each its paths, count the files that match
-before saving, and go back to one row per pattern. It starts from the rows shown now.
+add, remove, reorder and rename rows, give each its paths, limit it to the latest
+versions, count the files that match before saving, and go back to one row per pattern. It starts from the rows shown now.
 What is wrong is said at the row, and nothing is saved until all of it is right. Nor is
 it saved without a word if someone else changed the rows in the meantime, or if no row is
 left. Who cannot save is told so instead of being shown the form.
-It works without JavaScript.
+It works without JavaScript. On the Analysis page a row of latest versions is marked as
+such, its links lead to those only, and the page says how many older versions the rows
+leave out.
 *Verify:* UI tests of each action, of wrong input and of the roles.

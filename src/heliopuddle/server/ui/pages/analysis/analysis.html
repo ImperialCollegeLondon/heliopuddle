@@ -64,7 +64,7 @@
     {% for g in groups %}
     <div class="an-group">
       <div class="an-group-head">
-        <a class="{% if not overview.customised %}mono {% endif %}wrap strong" href="{{ g.url }}" title="{{ g.group.paths | join('\n') }}">{{ g.group.name }}</a>
+        <a class="{% if not overview.customised %}mono {% endif %}wrap strong" href="{{ g.url }}" title="{{ g.group.paths | join('\n') }}">{{ g.group.name }}</a>{% if g.group.latest_only %} <span class="pill pill-latest" title="Older versions are left out of this row">latest only</span>{% endif %}
         <span class="small muted">{{ g.totals.analysed | number }} file{{ "" if g.totals.analysed == 1 else "s" }} · {{ g.group.records | number }} records{% if g.totals.incomplete %} · {{ g.totals.incomplete | number }} partly checked{% endif %}{% if g.totals.failed %} · {{ g.totals.failed | number }} not readable{% endif %} · {% if g.issues_url %}<a href="{{ g.issues_url }}">{{ g.totals.issues | number }} with issues</a>{% else %}{{ g.totals.issues | number }} with issues{% endif %}</span>
       </div>
       {% if g.cells %}<div class="an-days" role="group" aria-label="{{ g.summary }}">{% for c in g.cells %}{% if c.url %}<a class="an-day an-{{ c.kind }}" href="{{ c.url }}" title="{{ c.title }}" tabindex="-1"></a>{% else %}<span class="an-day an-{{ c.kind }}" title="{{ c.title }}"></span>{% endif %}{% endfor %}</div>{% endif %}
@@ -72,6 +72,7 @@
     {% endfor %}
   </div>
   {% if overview.other.analysed %}<p class="muted small an-hint">{{ overview.other.analysed | number }} more analysed file{{ " is" if overview.other.analysed == 1 else "s are" }} in none of these rows, {{ overview.other.issues | number }} with issues.</p>{% endif %}
+  {% if overview.older.analysed %}<p class="muted small an-hint">{{ overview.older.analysed | number }} older version{{ " is" if overview.older.analysed == 1 else "s are" }} left out of these rows, {{ overview.older.issues | number }} with issues.</p>{% endif %}
 </section>
 
 <div class="grid-2 grid-top">

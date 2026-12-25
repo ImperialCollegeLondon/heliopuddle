@@ -203,7 +203,7 @@ row here shows one per pattern of its config.
 | Column | Type | Notes |
 |---|---|---|
 | `project_id` | int, PK, FK → `project.id` | |
-| `rows` | JSON | In order: `{"name": …, "paths": [glob, …]}`; checked by the API (API-27) |
+| `rows` | JSON | In order: `{"name": …, "paths": [glob, …], "latest_only": bool}`; checked by the API (API-27) |
 | `updated_at` | timestamp | |
 | `updated_by` | text, null | Who set them |
 

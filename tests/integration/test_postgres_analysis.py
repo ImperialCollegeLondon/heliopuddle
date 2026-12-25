@@ -17,7 +17,13 @@ from heliopuddle.server.database.migrate import schema_diffs, upgrade_to_head
 from heliopuddle.server.database.orm import AnalysisRowSet
 from heliopuddle.server.models import analysis, list_files
 from heliopuddle.server.models.search import project_summary
-from heliopuddle.server.schemas import AnalysisFilter, AnalysisRow, FileState, ProjectAnalysis
+from heliopuddle.server.schemas import (
+    AnalysisFilter,
+    AnalysisGroup,
+    AnalysisRow,
+    FileState,
+    ProjectAnalysis,
+)
 from heliopuddle.settings import Settings
 from tests.golden_files import add_file
 
@@ -83,12 +89,24 @@ def test_file_analysis_on_postgres(ctx: AppContext) -> None:
         assert project_summary(session, "demo", ["primary"], analysed=True).views.data_issues == 3
         week = analysis.Wanted(DAY.date() - timedelta(days=6), DAY.date())
         last_week, overview = ProjectAnalysis(enabled=True), ProjectAnalysis(enabled=True)
-        analysis.add_figures(session, 1, last_week, rows={"Science": ["sci/**"]}, wanted=week)
+        analysis.add_figures(
+            session,
+            1,
+            last_week,
+            rows=[AnalysisGroup(name="Science", paths=["sci/**"])],
+            wanted=week,
+        )
         assert (last_week.totals.analysed, last_week.undated.analysed) == (2, 1)
         during = {"data_from": DAY - timedelta(days=6), "data_to": DAY + timedelta(days=1)}
         assert list_files(session, "demo", path=["sci/a/*", "sci/2*"], **during)[1] == 2
         everything = analysis.Wanted(all_time=True)
-        analysis.add_figures(session, 1, overview, rows={"Science": ["sci/**"]}, wanted=everything)
+        analysis.add_figures(
+            session,
+            1,
+            overview,
+            rows=[AnalysisGroup(name="Science", paths=["sci/**"])],
+            wanted=everything,
+        )
         groups = overview.groups
         assert overview.latest_day == DAY.date()
         assert [(g.name, g.records) for g in groups] == [("Science", 5_000_000_007)]
@@ -103,7 +121,7 @@ def test_file_analysis_on_postgres(ctx: AppContext) -> None:
             assert ([f.id for f in files], total) == (expected, len(expected)), wanted
 
     with ctx.write_session() as session:
-        shown = [AnalysisRow(name="One", paths=["sci/a/*"])]
+        shown = [AnalysisRow(name="One", paths=["sci/a/*"], latest_only=True)]
         analysis.set_display_rows(session, 1, shown, "ann")
         assert analysis.get_display_rows(session, 1).rows == shown
         rows = analysis.rows_to_ask_for(session, 1, path="h_k/*")

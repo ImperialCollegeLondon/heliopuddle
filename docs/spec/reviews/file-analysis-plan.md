@@ -83,3 +83,6 @@ API-27, UI-19, UI-20). Another review tried to break it. Fixed, with tests:
 | The most rows allowed took 81 s for 100,000 files | At most 100 paths, 9 s |
 | Two people who saved the first rows at once: an error. Later: the first one's work was lost | One waits; the second is told, and can save again |
 | Saving an empty form removed the rows of everyone | Refused |
+
+Then rows of the latest versions only. Found while trying to break it: older versions that such a row
+leaves out looked like files that nobody has a row for, so the page counts them separately.

@@ -181,6 +181,7 @@ class AnalysisGroup(BaseModel):
 
     name: str
     paths: list[str] = Field(description="Globs of its files")
+    latest_only: bool = Field(default=False, description="Only the latest version of each file")
     totals: AnalysisTotals = Field(default_factory=AnalysisTotals)
     records: int = 0
     cells: list[AnalysisCell] = Field(
@@ -220,6 +221,9 @@ class AnalysisRow(BaseModel):
         min_length=1,
         max_length=MAX_ROW_PATHS,
         description="Path globs; a file belongs to the row if any matches",
+    )
+    latest_only: bool = Field(
+        default=False, description="Leave out files that are not the latest version"
     )
 
     @field_validator("paths")
@@ -316,7 +320,11 @@ class ProjectAnalysis(BaseModel):
     )
     customised: bool = Field(default=False, description="Whether people set the rows")
     other: AnalysisTotals = Field(
-        default_factory=AnalysisTotals, description="The files that are in none of the rows"
+        default_factory=AnalysisTotals, description="The files that no row has a path for"
+    )
+    older: AnalysisTotals = Field(
+        default_factory=AnalysisTotals,
+        description="The files that are in no row only because they are not the latest version",
     )
     first_day: date | None = Field(default=None, description="The first day of the period")
     last_day: date | None = Field(default=None, description="The last day of the period")

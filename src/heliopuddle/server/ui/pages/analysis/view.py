@@ -207,7 +207,8 @@ def groups_view(overview: ProjectAnalysis, files: str) -> list[dict[str, Any]]:
 
 
 def _files(files: str, group: AnalysisGroup, params: list[tuple[str, str]]) -> str:
-    return files_url(files, [*params, *(("path", path) for path in group.paths)])
+    latest = [("latest_only", "1")] if group.latest_only else []
+    return files_url(files, [*params, *latest, *(("path", path) for path in group.paths)])
 
 
 def _summary(cells: list[dict[str, Any]], step: str) -> str:

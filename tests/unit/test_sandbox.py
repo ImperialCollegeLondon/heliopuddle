@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import time
+from multiprocessing.util import get_temp_dir
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -99,6 +100,7 @@ def test_a_link_is_not_followed_below_a_root(file: str, tmp_path: Path) -> None:
 
 
 def test_the_child_leaves_no_files_behind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    get_temp_dir()  # else the sockets of child processes go there too, for all later tests
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     with pytest.raises(LimitExceeded):
         run_limited(HERE + "unpack_and_hang", "x", limits=Limits(LIMITS.memory, 1.5))

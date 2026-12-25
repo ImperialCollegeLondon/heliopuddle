@@ -103,7 +103,10 @@ future, do not move the period.
 **ANA-10 (M8)** **People choose the rows.** The figures are shown in one row per
 pattern of the config (without patterns, per glob of `paths_to_match`), or in the rows that an operator set for the project: each with a
 name and one or more path globs, so that a row can pick out one set of files where a
-pattern covers many. A file counts in every row it matches; how many match none is
-given. The rows are kept in the database (DB-11), are the same for everyone, and change
+pattern covers many. A row can be limited to the latest version of each file
+(`is_latest`), so that problems which a newer version solved do not show; until that
+version is analysed, the row has neither. A file counts in every row it matches; how many
+match none is given, and apart from them how many are in no row only because they are
+older versions. The rows are kept in the database (DB-11), are the same for everyone, and change
 nothing about which files are analysed or how.
 *Verify:* API tests (API-27) and UI tests (UI-20).

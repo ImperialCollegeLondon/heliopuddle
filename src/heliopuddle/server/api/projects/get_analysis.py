@@ -13,7 +13,7 @@ from heliopuddle.server.api.deps import Ctx, CurrentPrincipal, require_project, 
 from heliopuddle.server.api.problems import sees_paths
 from heliopuddle.server.auth.roles import ROLE_READER
 from heliopuddle.server.models import analysis as analysis_db
-from heliopuddle.server.schemas import ProjectAnalysis
+from heliopuddle.server.schemas import AnalysisGroup, ProjectAnalysis
 from heliopuddle.server.schemas.analysis import FIRST_DAY, LAST_DAY
 from heliopuddle.server.services.analysis_status import analysis_status
 
@@ -65,11 +65,12 @@ def get_project_analysis(
             chosen = analysis_db.get_display_rows(session, row.id).rows
             answer.customised = bool(chosen)
             globs = [p.pattern for p in config.file_patterns] or config.paths_to_match
+            patterns = [AnalysisGroup(name=g, paths=[g]) for g in dict.fromkeys(globs)]
             analysis_db.add_figures(
                 session,
                 row.id,
                 answer,
-                rows={r.name: r.paths for r in chosen} or {glob: [glob] for glob in globs},
+                rows=[AnalysisGroup(**row.model_dump()) for row in chosen] or patterns,
                 wanted=analysis_db.Wanted(data_from, data_to, all_time),
             )
         return answer

@@ -179,6 +179,10 @@ figures and once for the file list, so that a cell and the list behind it agree:
   than its files.
 - a row, also one of a config pattern, has the files that match its paths, whichever
   pattern they were analysed with: so it equals the list behind it.
+- a row with `latest_only` leaves out files without `is_latest`, as `latest_only` of the
+  file list does. `is_latest` does not wait for the analysis, so a new version leaves its
+  cell empty until it is analysed. Files that match a row but are in none for this reason
+  add up in `older`, those that match no row in `other`.
 - a gap marks every cell of its file, not only the day of the gap: the file's own page
   shows where it is.
 - data later than today (a clock that was wrong) does not move the latest day.

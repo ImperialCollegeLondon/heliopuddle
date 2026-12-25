@@ -7,11 +7,13 @@ from itertools import pairwise
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 
 from heliopuddle.client import AnalysisRow, HelioPuddleClient, HelioPuddleError
+from heliopuddle.config.models import VersionRule
 from heliopuddle.config.models.analysis import FileAnalysisPatternConfig
 from heliopuddle.server.context import AppContext
-from heliopuddle.server.database.orm import File
+from heliopuddle.server.database.orm import AnalysisRowSet, File
 from heliopuddle.server.models.analysis import period
 from heliopuddle.server.schemas import AnalysisStep, ProjectAnalysis
 from heliopuddle.testing import FakeHelioPuddleClient
@@ -235,6 +237,57 @@ def test_people_can_set_the_rows(
     assert client.find(path=paths).total == 2
     assert client.set_analysis_rows([]).rows == []
     assert [g.name for g in client.project_analysis().groups] == ["a/**", "b/**"]
+
+
+@pytest.mark.req("ANA-10", "API-27")
+def test_a_row_can_have_the_latest_versions_only(
+    ctx: AppContext,
+    client: HelioPuddleClient,  # noqa: F811
+) -> None:
+    ctx.projects["demo"].versioning = [
+        VersionRule(paths=["**"], extraction_pattern=r"_v(?P<version>\d+)\.csv$")
+    ]
+    data = {"first_timestamp": ago(3), "last_timestamp": ago(3), "record_count": 1}
+    found(ctx, "a/x_v1.csv", "a/**", has_gaps=True, **data)
+    found(ctx, "a/x_v2.csv", "a/**", **data)
+    found(ctx, "a/plain.csv", "a/**", **data)  # without a version it is its own latest
+    found(ctx, "b/y_v1.csv", "b/**", error="OSError: no", **data)
+    found(ctx, "b/y_v2.csv", "b/**", **data)
+    found(ctx, "c.csv", None, **data)
+    rows = [
+        AnalysisRow(name="All", paths=["a/**"]),
+        AnalysisRow(name="Latest", paths=["a/**"], latest_only=True),
+        AnalysisRow(name="Latest b", paths=["b/**"], latest_only=True),
+    ]
+    assert client.set_analysis_rows(rows).rows == rows
+    overview = client.project_analysis()
+    figures = [(g.name, g.latest_only, g.totals.analysed, g.totals.issues, g.records,
+                [c.files for c in g.cells]) for g in overview.groups]  # fmt: skip
+    assert figures == [
+        ("All", False, 3, 1, 3, [3]), ("Latest", True, 2, 0, 2, [2]),
+        ("Latest b", True, 1, 0, 1, [1]),
+    ]  # fmt: skip
+    for g in overview.groups:  # as many as in the list behind it
+        listed = client.find(path=g.paths, latest_only=g.latest_only, analysis="analysed")
+        assert listed.total == g.totals.analysed
+    # a/x_v1 is in the first row; b/y_v1 is in none, but only for its version.
+    assert (overview.older.analysed, overview.older.failed) == (1, 1)
+    assert (overview.other.analysed, overview.totals.analysed) == (1, 6)
+    # A newer version takes over at once, also before it is analysed.
+    register(ctx, "primary", "a/x_v3.csv", b"3")
+    assert [g.totals.analysed for g in client.project_analysis().groups] == [3, 1, 1]
+
+
+@pytest.mark.req("ANA-10")
+def test_rows_saved_before_versions_could_be_chosen_have_them_all(
+    ctx: AppContext,
+    client: HelioPuddleClient,  # noqa: F811
+) -> None:
+    client.set_analysis_rows([AnalysisRow(name="One", paths=["a/**"])])
+    with ctx.write_session() as session:
+        session.scalars(select(AnalysisRowSet)).one().rows = [{"name": "One", "paths": ["a/**"]}]
+    assert client.analysis_rows().rows == [AnalysisRow(name="One", paths=["a/**"])]
+    assert not client.project_analysis().groups[0].latest_only
 
 
 @pytest.mark.req("API-27")

@@ -357,5 +357,5 @@ set them when. `PUT` (operator) replaces them all; `{"rows": []}` goes back to o
 pattern. `422` for more than 50 rows, 10 paths in a row or 100 in all, a name or path over
 200 characters or with characters that do not print, two rows of one name, or a path that
 is not a relative glob. A row without a name is called
-by its first path.
+by its first path. `latest_only` (default false) limits a row to the latest versions.
 *Verify:* API tests of the roles, the limits and the way back.

@@ -193,7 +193,8 @@ server.
 The Analysis page shows the last 90 days, or any other period you choose at the top of it,
 with a row of coloured cells per pattern. Patterns are often wide. To follow one set of
 files, select **Edit rows** on the page and give each row a name and its own paths, for
-example `science/**/*_norm_*.cdf`. The rows are the same for everyone, need the role
+example `science/**/*_norm_*.cdf`. Tick **Latest versions only** to leave out files that
+have a newer version, so that a row shows how the data stands now. The rows are the same for everyone, need the role
 `hp-operator` to change, and do not affect which files are analysed.
 
 ```yaml

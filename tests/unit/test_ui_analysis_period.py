@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -18,6 +19,7 @@ from heliopuddle.server.schemas import (
     AnalysisRows,
     AnalysisStep,
     AnalysisTotals,
+    FileAnalysisSummary,
     ProjectAnalysis,
 )
 from tests.unit._ui_helpers import SAME_ORIGIN, Factory, make_file, ui_client
@@ -132,11 +134,34 @@ def test_a_cell_leads_to_the_files_behind_it() -> None:
     }  # fmt: skip
 
 
+@pytest.mark.req("UI-20")
+def test_a_row_of_latest_versions_says_so_and_leads_to_them() -> None:
+    day = AnalysisPeriod(start=TODAY, end=TODAY)
+    found = {"paths": ["a/*"], "totals": AnalysisTotals(analysed=2, issues=1),
+             "cells": [AnalysisCell(start=TODAY, files=2, gaps=1)]}  # fmt: skip
+    groups = [
+        AnalysisGroup(name="New", latest_only=True, **found),
+        AnalysisGroup(name="All", **found),
+    ]
+    page = overview(groups=groups, periods=[day], customised=True,
+                    older=AnalysisTotals(analysed=3, issues=2))  # fmt: skip
+    html, _ = shown("", page)
+    new, every = html.split('class="an-group"')[1:]
+    assert ("latest only" in new, "latest only" in every.split("</section>")[0]) == (True, False)
+    links = re.findall(r'href="([^"]*path=[^"]*)"', new)
+    assert len(links) == 3 and all("latest_only=1" in link for link in links)
+    assert "latest_only" not in every.split("</section>")[0]
+    assert "3 older versions are left out of these rows, 2 with issues" in html
+
+
 # --- the rows -----------------------------------------------------------------------------
 
 
-def post(factory: Factory, do: str, *rows: tuple[str, str], seen: str = "") -> Any:
-    form = {"do": do, "seen": seen, "name": [r[0] for r in rows], "paths": [r[1] for r in rows]}
+def post(
+    factory: Factory, do: str, *rows: tuple[str, str], seen: str = "", latest: Sequence[str] = ()
+) -> Any:
+    form = {"do": do, "seen": seen, "name": [r[0] for r in rows], "paths": [r[1] for r in rows],
+            "latest_only": list(latest)}  # fmt: skip
     return ui_client(factory).post(ROWS, data=form, headers=SAME_ORIGIN, follow_redirects=False)
 
 
@@ -209,6 +234,41 @@ def test_rows_are_arranged_without_saving(do: str, names: list[str]) -> None:
     response = post(factory, do, ("1", "a"), ("2", "b"), ("3", "c"))
     assert (response.status_code, [name for name, _ in typed(response.text)]) == (200, names)
     assert saved(factory) == []
+
+
+def ticked(html: str) -> list[str]:
+    return re.findall(r'name="latest_only" value="(\d+)" checked', html)
+
+
+@pytest.mark.req("UI-20")
+@pytest.mark.parametrize(
+    ("do", "expected"),
+    [("add", ["1"]), ("remove-0", ["0"]), ("remove-1", []), ("up-1", ["0"]), ("down-1", ["2"]),
+     ("check", ["1"])],
+)  # fmt: skip
+def test_latest_only_stays_with_its_row(do: str, expected: list[str]) -> None:
+    html = post(Factory(analysis=overview()), do, ("1", "a"), ("2", "b"), ("3", "c"), latest="1")
+    assert ticked(html.text) == expected
+
+
+@pytest.mark.req("UI-20")
+def test_latest_only_is_counted_saved_and_shown_again() -> None:
+    summary = FileAnalysisSummary(indexed_date=datetime.now(UTC))
+    changes = {"path": "b/x.csv", "is_latest": True, "analysis": summary}
+    files = [make_file(1).model_copy(update=changes)]
+    factory = Factory(files=files, analysis=overview())
+    rows = ("One", "a/*"), ("", ""), ("Two", "b/*")
+    html = post(factory, "check", *rows, latest=["2"]).text
+    asked = [found for c in factory.made for name, found in c.calls if name == "find"]
+    assert [found["latest_only"] for found in asked] == [False, True]
+    assert html.count("older versions left out") == 1
+    # The blank row before it is dropped; the choice does not move to another row.
+    assert post(factory, "save", *rows, latest=["2"]).status_code == 303
+    expected = [AnalysisRow(name="One", paths=["a/*"]),
+                AnalysisRow(name="Two", paths=["b/*"], latest_only=True)]  # fmt: skip
+    assert saved(factory) == [expected]
+    factory = Factory(analysis=overview(), rows=AnalysisRows(rows=expected))
+    assert ticked(ui_client(factory).get(ROWS).text) == ["1"]
 
 
 @pytest.mark.req("UI-20")
